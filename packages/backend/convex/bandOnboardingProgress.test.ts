@@ -269,6 +269,43 @@ describe("Members a band already has", () => {
     expect((await onboardingRow(t, band.organizationId))?.membersCompletedAt).toBeTypeOf("number");
   });
 
+  test("staff re-sending a new band's admin invite leaves the step open", async () => {
+    const t = makeTest();
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const staff = await createUser(t, { role: "admin" });
+    await addMembership(t, staff._id, arbor.organizationId, "org_admin", true);
+    await setActiveOrg(t, staff._id, arbor.organizationId);
+    const now = Date.now();
+    const eventId = await t.run((ctx) =>
+      ctx.db.insert("events", {
+        title: "Show",
+        status: "tentative",
+        visibility: "internal",
+        startAt: now,
+        endAt: now + 3_600_000,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const { organizationId } = await asUser(t, staff).mutation(
+      api.eventBands.inviteBandFromEvent,
+      { eventId, email: "newband@band.test", artistName: "New Band", role: "headliner" },
+    );
+    await setActiveOrg(t, staff._id, organizationId);
+
+    await asUser(t, staff).mutation(api.users.inviteMemberToActiveOrganization, {
+      email: "newband@band.test",
+      role: "org_admin",
+    });
+
+    expect((await onboardingRow(t, organizationId))?.membersCompletedAt).toBeUndefined();
+  });
+
   test("an admin on their own still has the step open", async () => {
     const { t, band } = await bandWithOnboarding();
 

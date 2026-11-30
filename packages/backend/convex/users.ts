@@ -48,7 +48,6 @@ import {
 } from "./lib/bandOnboardingSteps";
 import {
   stampBandMembersIfPresent,
-  stampBandMembersInvited,
   stampBandRatesPayeeIfComplete,
 } from "./lib/bandOnboardingStamps";
 import { normalizeOptionalAssetReference } from "./lib/inventoryUpload";
@@ -3489,7 +3488,7 @@ export const inviteMemberToActiveOrganization = mutation({
         existingPending,
         submittedBandRole ? { bandRole: submittedBandRole } : undefined,
       );
-      await stampBandMembersInvited(ctx, context.organizationId);
+      await stampBandMembersIfPresent(ctx, context.organizationId);
       return { invitationId: resent.invitationId, resent: true };
     }
     const bandRole = args.bandRole?.trim() || undefined;
@@ -3539,7 +3538,7 @@ export const inviteMemberToActiveOrganization = mutation({
       expiresAt,
       isExistingUser: Boolean(existingUserId),
     });
-    await stampBandMembersInvited(ctx, context.organizationId);
+    await stampBandMembersIfPresent(ctx, context.organizationId);
     return { invitationId, resent: false };
     });
   },
