@@ -1,0 +1,145 @@
+// @vitest-environment edge-runtime
+import { describe, expect, test } from "vitest";
+import { api } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import { bandOnboardingProgress } from "./lib/bandOnboardingSteps";
+import { onboardingUrl } from "./email/constants";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  setActiveOrg,
+} from "./test/setup.helpers";
+
+async function onboardingRow(t: ReturnType<typeof makeTest>, organizationId: string) {
+  return await t.run(async (ctx) =>
+    ctx.db
+      .query("organizationOnboarding")
+      .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+      .unique(),
+  );
+}
+
+async function bandWithOnboarding() {
+  const t = makeTest();
+  const band = await createOrg(t, { type: "band" });
+  const now = Date.now();
+  await t.run(async (ctx) => {
+    await ctx.db.insert("organizationOnboarding", {
+      organizationId: band.organizationId,
+      status: "in_progress",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  const admin = await createUser(t);
+  await addMembership(t, admin._id, band.organizationId, "org_admin", true);
+  return { t, band, admin };
+}
+
+const COMPLETE_PAYEE = {
+  performerHourlyRateUsd: 150,
+  designatedPayeeName: "Band Payee",
+  designatedPayeeEmail: "payee@band.test",
+  designatedPayeeMailingAddress: "1 Main St\nStanford, CA",
+  designatedPayeePayoutMethod: "pickup" as const,
+};
+
+describe("Rates & payee saved outside the wizard", () => {
+  test("payout settings with a complete payee record the step", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    await asUser(t, admin).mutation(api.users.updateActiveBandProfile, COMPLETE_PAYEE);
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.ratesPayeeCompletedAt).toBeTypeOf("number");
+  });
+
+  test("an incomplete payee leaves the step open", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    await asUser(t, admin).mutation(api.users.updateActiveBandProfile, {
+      designatedPayeeName: "Band Payee",
+      designatedPayeeEmail: "payee@band.test",
+    });
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.ratesPayeeCompletedAt).toBeUndefined();
+  });
+});
+
+describe("getBandOnboardingTarget", () => {
+  test("points crew-active members at their band", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    await addMembership(t, admin._id, arbor.organizationId, "member", true);
+    await setActiveOrg(t, admin._id, arbor.organizationId);
+
+    const target = await asUser(t, admin).query(api.onboarding.getBandOnboardingTarget, {});
+    expect(target).toEqual({
+      activeOrganizationId: arbor.organizationId,
+      targetOrganizationId: band.organizationId,
+    });
+  });
+
+  test("keeps an active band and honours ?org= for another band", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    const other = await createOrg(t, { type: "band" });
+    await addMembership(t, admin._id, other.organizationId, "org_admin", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    const kept = await asUser(t, admin).query(api.onboarding.getBandOnboardingTarget, {});
+    expect(kept.targetOrganizationId).toBe(band.organizationId);
+
+    const requested = await asUser(t, admin).query(api.onboarding.getBandOnboardingTarget, {
+      organizationId: other.organizationId,
+    });
+    expect(requested.targetOrganizationId).toBe(other.organizationId);
+  });
+
+  test("ignores ?org= for a band the user isn't in", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    const stranger = await createOrg(t, { type: "band" });
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    const target = await asUser(t, admin).query(api.onboarding.getBandOnboardingTarget, {
+      organizationId: stranger.organizationId,
+    });
+    expect(target.targetOrganizationId).toBe(band.organizationId);
+  });
+});
+
+describe("bandOnboardingProgress", () => {
+  const base = {
+    organizationId: "org",
+    status: "in_progress",
+    createdAt: 1,
+    updatedAt: 1,
+  } as Doc<"organizationOnboarding">;
+
+  test("approval stamps alone don't count as starting", () => {
+    expect(
+      bandOnboardingProgress({ ...base, membersCompletedAt: 5, socialsCompletedAt: 5 }),
+    ).toEqual({ lastProgressAt: null, stoppedAtLabel: null });
+  });
+
+  test("reports the first open wizard step and the latest save", () => {
+    expect(
+      bandOnboardingProgress({
+        ...base,
+        identityCompletedAt: 10,
+        heroCompletedAt: 11,
+        socialsCompletedAt: 12,
+      }),
+    ).toEqual({ lastProgressAt: 12, stoppedAtLabel: "Members" });
+  });
+});
+
+test("band reminder links name the band", () => {
+  expect(onboardingUrl("/onboarding/artist", "jh7abc")).toMatch(/\/onboarding\/artist\?org=jh7abc$/);
+  expect(onboardingUrl("/onboarding/artist")).toMatch(/\/onboarding\/artist$/);
+});
