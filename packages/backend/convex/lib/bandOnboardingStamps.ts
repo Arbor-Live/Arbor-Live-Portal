@@ -50,13 +50,14 @@ async function firstPendingInviteFromMember(
 ) {
   const result = await ctx.runQuery(components.betterAuth.adapter.findMany, {
     model: "invitation",
-    where: [{ field: "organizationId", value: organizationId }],
+    where: [
+      { field: "organizationId", value: organizationId },
+      { connector: "AND", field: "status", value: "pending" },
+    ],
     paginationOpts: { cursor: null, numItems: 100 },
   });
-  const sentAt = (
-    (result?.page ?? []) as Array<{ status?: string; inviterId?: string; createdAt?: number }>
-  )
-    .filter((invite) => invite.status === "pending" && memberIds.has(invite.inviterId ?? ""))
+  const sentAt = ((result?.page ?? []) as Array<{ inviterId?: string; createdAt?: number }>)
+    .filter((invite) => memberIds.has(invite.inviterId ?? ""))
     .map((invite) => invite.createdAt ?? Date.now());
   return sentAt.length > 0 ? Math.min(...sentAt) : null;
 }
@@ -84,15 +85,5 @@ export async function stampBandMembersIfPresent(
   const doneAt = [secondJoinedAt, invitedAt].filter((at): at is number => at !== null);
   if (doneAt.length === 0) return false;
   await markStep(ctx, onboarding, { membersCompletedAt: Math.min(...doneAt) });
-  return true;
-}
-
-export async function stampBandMembersInvited(
-  ctx: MutationCtx,
-  organizationId: string,
-): Promise<boolean> {
-  const onboarding = await openOnboardingRow(ctx, organizationId);
-  if (!onboarding || membersStepDone(onboarding)) return false;
-  await markStep(ctx, onboarding, { membersCompletedAt: Date.now() });
   return true;
 }
