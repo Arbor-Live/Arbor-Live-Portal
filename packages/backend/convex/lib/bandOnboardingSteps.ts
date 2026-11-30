@@ -83,17 +83,13 @@ export type BandOnboardingProgress = {
   stoppedAtLabel: string | null;
 };
 
-const STAMPS_APPLICATION_APPROVAL_NEVER_SETS = [
-  "identityCompletedAt",
-  "ratesPayeeCompletedAt",
-  "paymentExplainedAt",
-] as const;
+const STAMPS_ONLY_THE_WIZARD_SETS = ["identityCompletedAt", "paymentExplainedAt"] as const;
 
 export function bandOnboardingProgress(
   row: Doc<"organizationOnboarding"> | null | undefined,
 ): BandOnboardingProgress {
   if (!row) return { lastProgressAt: null, stoppedAtLabel: null };
-  const bandOpenedWizard = STAMPS_APPLICATION_APPROVAL_NEVER_SETS.some((stamp) => row[stamp]);
+  const bandOpenedWizard = STAMPS_ONLY_THE_WIZARD_SETS.some((stamp) => row[stamp]);
   if (!bandOpenedWizard) return { lastProgressAt: null, stoppedAtLabel: null };
 
   const wizardSteps: Array<[label: string, done: boolean]> = [

@@ -347,6 +347,7 @@ export const approve = mutation({
       updatedAt: now,
     };
 
+    await ensureOrganizationOnboarding(ctx, resolved.id);
     if (existingProfile) {
       await ctx.db.patch(existingProfile._id, profileFields);
     } else {
@@ -356,7 +357,6 @@ export const approve = mutation({
       });
     }
 
-    await ensureOrganizationOnboarding(ctx, resolved.id);
     const onboarding = await ctx.db
       .query("organizationOnboarding")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", resolved.id))

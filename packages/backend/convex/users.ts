@@ -1464,6 +1464,9 @@ export const createOrganizationAdmin = mutation({
       .query("organizationProfiles")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", resolved.id))
       .unique();
+    if (isArtistOrganizationType(orgType)) {
+      await ensureOrganizationOnboarding(ctx, resolved.id);
+    }
     if (existingProfile) {
       await ctx.db.patch(existingProfile._id, {
         organizationType: orgType,
@@ -1476,9 +1479,6 @@ export const createOrganizationAdmin = mutation({
         displayName: resolved.name,
         updatedAt: now,
       });
-    }
-    if (isArtistOrganizationType(orgType)) {
-      await ensureOrganizationOnboarding(ctx, resolved.id);
     }
     return { ...resolved, organizationType: orgType };
     });

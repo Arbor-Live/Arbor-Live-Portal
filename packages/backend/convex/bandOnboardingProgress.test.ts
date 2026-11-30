@@ -107,6 +107,24 @@ describe("Rates & payee saved before onboarding was recorded", () => {
     expect(row?.ratesPayeeCompletedAt).toBe(savedLastMonth);
   });
 
+  test("staff re-saving an existing band keeps the payee's own date", async () => {
+    const t = makeTest();
+    const band = await createOrg(t, { type: "band" });
+    await setProfilePayee(t, band.organizationId, savedLastMonth);
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const staff = await createUser(t, { role: "admin" });
+    await addMembership(t, staff._id, arbor.organizationId, "org_admin", true);
+    await setActiveOrg(t, staff._id, arbor.organizationId);
+
+    await asUser(t, staff).mutation(api.users.createOrganizationAdmin, {
+      name: band.name,
+      organizationType: "band",
+    });
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.ratesPayeeCompletedAt).toBe(savedLastMonth);
+  });
+
   test("a backfill dates the step to the payee save, not to the backfill", async () => {
     const { t, band } = await bandWithOnboarding();
     await setProfilePayee(t, band.organizationId, savedLastMonth);
@@ -115,7 +133,16 @@ describe("Rates & payee saved before onboarding was recorded", () => {
 
     const row = await onboardingRow(t, band.organizationId);
     expect(row?.ratesPayeeCompletedAt).toBe(savedLastMonth);
-    expect(bandOnboardingProgress(row).lastProgressAt).toBe(savedLastMonth);
+  });
+
+  test("a payee saved outside the wizard doesn't read as the band starting it", async () => {
+    const { t, band } = await bandWithOnboarding();
+    await setProfilePayee(t, band.organizationId, savedLastMonth);
+
+    await t.run((ctx) => stampBandRatesPayeeIfComplete(ctx, band.organizationId));
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(bandOnboardingProgress(row)).toEqual({ lastProgressAt: null, stoppedAtLabel: null });
   });
 });
 
