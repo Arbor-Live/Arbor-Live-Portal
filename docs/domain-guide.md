@@ -974,7 +974,12 @@ Update `YEARS` there when the Registrar publishes new dates.
   needs-payee or needs-signature request based on payee completeness.
   Completing/waiving artist onboarding refreshes stuck payments immediately.
   **Users → Organizations** shows an **Onboarding** flag on incomplete artist
-  orgs; the org's panel lists missing steps with send reminder / recheck payouts. Admins
+  orgs; the org's panel lists missing steps (and whether the band never started
+  or where it stopped) with send reminder / recheck payouts. Rates & payee counts
+  as done once the profile has a complete payee, wherever it was saved (wizard,
+  payout settings, or staff). `/onboarding/artist` switches the active org to
+  the user's band first (`?org=` from reminder emails picks which one), so
+  people also on the crew don't land on a broken wizard. Admins
   can **View as artist** to temporarily activate that org (no membership) and
   see the artist portal; switch back via the sidebar. The payout side panel for
   pending-onboarding lists the missing steps and links to that org's panel.

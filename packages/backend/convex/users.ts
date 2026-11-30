@@ -43,6 +43,7 @@ import {
 import { isBandPayeeComplete } from "./lib/bandPayments";
 import {
   bandOnboardingIncompleteSteps,
+  bandOnboardingProgress,
   type BandOnboardingIncompleteStep,
 } from "./lib/bandOnboardingSteps";
 import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
@@ -746,6 +747,9 @@ export const listBandOrganizationsAdmin = query({
           onboardingStatus,
           awaitingOnboarding,
           onboardingIncompleteSteps,
+          onboardingProgress: awaitingOnboarding
+            ? bandOnboardingProgress(onboarding)
+            : { lastProgressAt: null, stoppedAtLabel: null },
           ...serializeBandListingProfileFields(profile),
         };
       })

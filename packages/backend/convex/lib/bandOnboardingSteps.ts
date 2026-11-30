@@ -78,6 +78,53 @@ export function bandOnboardingIncompleteSteps(
   return missing;
 }
 
+export type BandOnboardingProgress = {
+  /** Latest step save; null when the band hasn't touched the wizard. */
+  lastProgressAt: number | null;
+  /** First wizard step still open, in the order the wizard asks. */
+  stoppedAtLabel: string | null;
+};
+
+/**
+ * Where an artist stopped, so staff can tell "never started" from "stopped at
+ * Members". Approval stamps hero/socials/members from the application, so
+ * only identity, rates/payee and the payment ack count as the band starting.
+ */
+export function bandOnboardingProgress(
+  row: Doc<"organizationOnboarding"> | null | undefined,
+): BandOnboardingProgress {
+  if (!row) return { lastProgressAt: null, stoppedAtLabel: null };
+  const started = Boolean(
+    row.identityCompletedAt || row.ratesPayeeCompletedAt || row.paymentExplainedAt,
+  );
+  if (!started) return { lastProgressAt: null, stoppedAtLabel: null };
+
+  const wizardSteps: Array<[label: string, done: boolean]> = [
+    [BAND_ONBOARDING_STEP_LABELS.identity, Boolean(row.identityCompletedAt)],
+    ["Hero photo", Boolean(row.heroCompletedAt)],
+    ["Links", Boolean(row.socialsCompletedAt)],
+    [
+      BAND_ONBOARDING_STEP_LABELS.members,
+      Boolean(row.membersCompletedAt || row.soloAcknowledgedAt),
+    ],
+    [BAND_ONBOARDING_STEP_LABELS.rates_payee, Boolean(row.ratesPayeeCompletedAt)],
+    [BAND_ONBOARDING_STEP_LABELS.payment_explained, Boolean(row.paymentExplainedAt)],
+  ];
+  const stamps = [
+    row.identityCompletedAt,
+    row.heroCompletedAt,
+    row.socialsCompletedAt,
+    row.membersCompletedAt,
+    row.soloAcknowledgedAt,
+    row.ratesPayeeCompletedAt,
+    row.paymentExplainedAt,
+  ].filter((value): value is number => typeof value === "number");
+  return {
+    lastProgressAt: Math.max(...stamps),
+    stoppedAtLabel: wizardSteps.find(([, done]) => !done)?.[0] ?? null,
+  };
+}
+
 export const bandOnboardingIncompleteStepValidator = v.object({
   id: bandOnboardingStepIdValue,
   label: v.string(),
