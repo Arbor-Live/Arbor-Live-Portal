@@ -45,6 +45,7 @@ import {
   bandOnboardingIncompleteSteps,
   type BandOnboardingIncompleteStep,
 } from "./lib/bandOnboardingSteps";
+import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
 import { normalizeOptionalAssetReference } from "./lib/inventoryUpload";
 import { marketingDesignLinkValue, normalizeMarketingLinks } from "./lib/marketingLinks";
 import { buildArtistLinks } from "./lib/publicArtistProfile";
@@ -1145,6 +1146,7 @@ export const updateBandOrganizationProfileAdmin = mutation({
       if (args.publicHeroImageUrl !== undefined) {
         await releaseReplacedR2Reference(ctx, existing.publicHeroImageUrl, nextHeroImageUrl);
       }
+      await stampBandRatesPayeeIfComplete(ctx, args.organizationId);
       await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
         organizationId: args.organizationId,
       });
@@ -1171,6 +1173,7 @@ export const updateBandOrganizationProfileAdmin = mutation({
       ...patchBandListingProfileFields({}, args),
       updatedAt: now,
     });
+    await stampBandRatesPayeeIfComplete(ctx, args.organizationId);
     await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
       organizationId: args.organizationId,
     });
@@ -3326,6 +3329,7 @@ export const updateActiveBandProfile = mutation({
       if (args.publicHeroImageUrl !== undefined) {
         await releaseReplacedR2Reference(ctx, existing.publicHeroImageUrl, nextHeroImageUrl);
       }
+      await stampBandRatesPayeeIfComplete(ctx, context.organizationId);
       await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
         organizationId: context.organizationId,
       });
@@ -3352,6 +3356,7 @@ export const updateActiveBandProfile = mutation({
       ...patchBandListingProfileFields({}, args),
       updatedAt: now,
     });
+    await stampBandRatesPayeeIfComplete(ctx, context.organizationId);
     await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
       organizationId: context.organizationId,
     });

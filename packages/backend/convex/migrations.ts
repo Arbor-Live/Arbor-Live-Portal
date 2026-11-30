@@ -35,6 +35,7 @@ import { uniqueBandMemberNames } from "./lib/bandMembers";
 import { decideBookingPriceBackfill } from "./lib/bookingPrice";
 import { payPayoutAtPrice, syncEventBandsCost } from "./lib/bookingPriceSync";
 import { listAdditionalInvoiceIds } from "./lib/eventInvoiceLinks";
+import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
 
 /**
  * Official @convex-dev/migrations runner.
@@ -1030,6 +1031,18 @@ export const backfillBookingPrices = migrations.define({
 /**
  * never reorder or remove completed ones (reset requires an explicit reset:true).
  */
+/**
+ * Bands that saved payee details from payout settings (not the wizard) never
+ * got the Rates & payee step recorded, so staff saw it as missing.
+ */
+export const stampRatesPayeeFromSavedPayee = migrations.define({
+  table: "organizationOnboarding",
+  migrateOne: async (ctx, row) => {
+    if (row.ratesPayeeCompletedAt) return;
+    await stampBandRatesPayeeIfComplete(ctx, row.organizationId);
+  },
+});
+
 const MIGRATION_SERIES = [
   internal.migrations.backfillHostOrgNormalizedNames,
   internal.migrations.backfillInvoicePeople,
@@ -1075,6 +1088,7 @@ const MIGRATION_SERIES = [
   internal.migrations.dedupeBandMembers,
   internal.migrations.backfillBookingPrices,
   internal.migrations.backfillInviteNotionChecklists,
+  internal.migrations.stampRatesPayeeFromSavedPayee,
 ] as const;
 
 export const runAll = migrations.runner([...MIGRATION_SERIES]);
