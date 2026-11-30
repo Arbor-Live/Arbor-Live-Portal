@@ -132,8 +132,12 @@ export function signInUrl(email?: string, callbackPath?: string) {
   return qs ? `${SITE_URL}/sign-in?${qs}` : `${SITE_URL}/sign-in`;
 }
 
-export function onboardingUrl(path: "/onboarding" | "/onboarding/artist" = "/onboarding") {
-  return `${SITE_URL}${path}`;
+export function onboardingUrl(
+  path: "/onboarding" | "/onboarding/artist" = "/onboarding",
+  organizationId?: string,
+) {
+  const query = organizationId ? `?org=${encodeURIComponent(organizationId)}` : "";
+  return `${SITE_URL}${path}${query}`;
 }
 
 export function bandApplicationsAdminUrl() {

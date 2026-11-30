@@ -148,6 +148,7 @@ import type * as lib_assetScan from "../lib/assetScan.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_bandIdentity from "../lib/bandIdentity.js";
 import type * as lib_bandMembers from "../lib/bandMembers.js";
+import type * as lib_bandOnboardingStamps from "../lib/bandOnboardingStamps.js";
 import type * as lib_bandOnboardingSteps from "../lib/bandOnboardingSteps.js";
 import type * as lib_bandOrgInvite from "../lib/bandOrgInvite.js";
 import type * as lib_bandPayments from "../lib/bandPayments.js";
@@ -494,6 +495,7 @@ declare const fullApi: ApiFromModules<{
   "lib/auth": typeof lib_auth;
   "lib/bandIdentity": typeof lib_bandIdentity;
   "lib/bandMembers": typeof lib_bandMembers;
+  "lib/bandOnboardingStamps": typeof lib_bandOnboardingStamps;
   "lib/bandOnboardingSteps": typeof lib_bandOnboardingSteps;
   "lib/bandOrgInvite": typeof lib_bandOrgInvite;
   "lib/bandPayments": typeof lib_bandPayments;

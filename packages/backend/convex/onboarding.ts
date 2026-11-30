@@ -43,6 +43,10 @@ import { isArtistOrganizationType } from "./lib/organizationType";
 import { assertUsernameAvailable, normalizeUsername } from "./lib/username";
 import { loadAllAdminProfiles } from "./lib/userProfiles";
 import { appError, withReportableErrors } from "./lib/errors";
+import {
+  stampBandMembersIfJoined,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 
 const onboardingStatusValue = v.union(
   v.literal("not_started"),
@@ -294,12 +298,15 @@ export async function ensureOrganizationOnboarding(
     .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
     .unique();
   if (existing) return existing._id;
-  return await ctx.db.insert("organizationOnboarding", {
+  const onboardingId = await ctx.db.insert("organizationOnboarding", {
     organizationId,
     status: "not_started",
     createdAt: now,
     updatedAt: now,
   });
+  await stampBandRatesPayeeIfComplete(ctx, organizationId);
+  await stampBandMembersIfJoined(ctx, organizationId);
+  return onboardingId;
 }
 
 async function resolveOrgType(
@@ -338,6 +345,7 @@ export async function ensureOnboardingForOrgMembership(
     }
   } else {
     await ensureOrganizationOnboarding(ctx, args.organizationId);
+    await stampBandMembersIfJoined(ctx, args.organizationId);
   }
   return orgType;
 }
@@ -1132,6 +1140,50 @@ export const getMyBandOnboarding = query({
       soloAcknowledgedAt: row.soloAcknowledgedAt,
       completedAt: row.completedAt,
     };
+  },
+});
+
+export const getBandOnboardingTarget = query({
+  args: { organizationId: v.optional(v.string()) },
+  returns: v.object({
+    activeOrganizationId: v.union(v.string(), v.null()),
+    targetOrganizationId: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
+    const active = await getActiveOrganizationContextOrNull(ctx);
+    const activeOrganizationId = active?.organizationId ?? null;
+    const activeIsArtist = Boolean(active && isArtistOrganizationType(active.organizationType));
+
+    const memberships = await ctx.db
+      .query("userOrganizationMemberships")
+      .withIndex("by_userId", (q) => q.eq("userId", getUserId(user)))
+      .take(100);
+    const artistOrgs: Array<{ organizationId: string; pending: boolean }> = [];
+    for (const membership of memberships) {
+      if (!membership.active) continue;
+      if (!isArtistOrganizationType(await resolveOrgType(ctx, membership.organizationId))) {
+        continue;
+      }
+      const row = await ctx.db
+        .query("organizationOnboarding")
+        .withIndex("by_organizationId", (q) => q.eq("organizationId", membership.organizationId))
+        .unique();
+      artistOrgs.push({
+        organizationId: membership.organizationId,
+        pending: row?.status !== "completed" && row?.status !== "waived",
+      });
+    }
+
+    const requested = args.organizationId
+      ? artistOrgs.find((org) => org.organizationId === args.organizationId)
+      : undefined;
+    const targetOrganizationId =
+      requested?.organizationId ??
+      (activeIsArtist ? activeOrganizationId : null) ??
+      artistOrgs.find((org) => org.pending)?.organizationId ??
+      null;
+    return { activeOrganizationId, targetOrganizationId };
   },
 });
 

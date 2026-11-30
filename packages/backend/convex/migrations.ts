@@ -35,6 +35,10 @@ import { uniqueBandMemberNames } from "./lib/bandMembers";
 import { decideBookingPriceBackfill } from "./lib/bookingPrice";
 import { payPayoutAtPrice, syncEventBandsCost } from "./lib/bookingPriceSync";
 import { listAdditionalInvoiceIds } from "./lib/eventInvoiceLinks";
+import {
+  stampBandMembersIfJoined,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 
 /**
  * Official @convex-dev/migrations runner.
@@ -983,6 +987,14 @@ async function findBookingLine(
   return null;
 }
 
+export const stampBandStepsFromSavedData = migrations.define({
+  table: "organizationOnboarding",
+  migrateOne: async (ctx, row) => {
+    await stampBandRatesPayeeIfComplete(ctx, row.organizationId);
+    await stampBandMembersIfJoined(ctx, row.organizationId);
+  },
+});
+
 /**
  * Prices live on the booking (`eventArtistNeeds.price`). Each position
  * without one takes the quote line billing it (the quote wins, so billed =
@@ -1075,6 +1087,7 @@ const MIGRATION_SERIES = [
   internal.migrations.dedupeBandMembers,
   internal.migrations.backfillBookingPrices,
   internal.migrations.backfillInviteNotionChecklists,
+  internal.migrations.stampBandStepsFromSavedData,
 ] as const;
 
 export const runAll = migrations.runner([...MIGRATION_SERIES]);

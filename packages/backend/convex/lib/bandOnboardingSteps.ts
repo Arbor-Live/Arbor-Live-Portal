@@ -78,6 +78,46 @@ export function bandOnboardingIncompleteSteps(
   return missing;
 }
 
+export type BandOnboardingProgress = {
+  lastProgressAt: number | null;
+  stoppedAtLabel: string | null;
+};
+
+const STAMPS_ONLY_THE_WIZARD_SETS = ["identityCompletedAt", "paymentExplainedAt"] as const;
+
+export function bandOnboardingProgress(
+  row: Doc<"organizationOnboarding"> | null | undefined,
+): BandOnboardingProgress {
+  if (!row) return { lastProgressAt: null, stoppedAtLabel: null };
+  const bandOpenedWizard = STAMPS_ONLY_THE_WIZARD_SETS.some((stamp) => row[stamp]);
+  if (!bandOpenedWizard) return { lastProgressAt: null, stoppedAtLabel: null };
+
+  const wizardSteps: Array<[label: string, done: boolean]> = [
+    [BAND_ONBOARDING_STEP_LABELS.identity, Boolean(row.identityCompletedAt)],
+    ["Hero photo", Boolean(row.heroCompletedAt)],
+    ["Links", Boolean(row.socialsCompletedAt)],
+    [
+      BAND_ONBOARDING_STEP_LABELS.members,
+      Boolean(row.membersCompletedAt || row.soloAcknowledgedAt),
+    ],
+    [BAND_ONBOARDING_STEP_LABELS.rates_payee, Boolean(row.ratesPayeeCompletedAt)],
+    [BAND_ONBOARDING_STEP_LABELS.payment_explained, Boolean(row.paymentExplainedAt)],
+  ];
+  const stamps = [
+    row.identityCompletedAt,
+    row.heroCompletedAt,
+    row.socialsCompletedAt,
+    row.membersCompletedAt,
+    row.soloAcknowledgedAt,
+    row.ratesPayeeCompletedAt,
+    row.paymentExplainedAt,
+  ].filter((value): value is number => typeof value === "number");
+  return {
+    lastProgressAt: Math.max(...stamps),
+    stoppedAtLabel: wizardSteps.find(([, done]) => !done)?.[0] ?? null,
+  };
+}
+
 export const bandOnboardingIncompleteStepValidator = v.object({
   id: bandOnboardingStepIdValue,
   label: v.string(),

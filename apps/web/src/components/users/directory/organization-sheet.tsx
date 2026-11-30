@@ -367,7 +367,10 @@ function ArtistOnboardingSection({ artist, archived }: { artist: BandOrgRow; arc
   return (
     <SheetSection title="Payout onboarding">
       {artist.onboardingIncompleteSteps.length > 0 ? (
-        <OnboardingIncompleteStepsList steps={artist.onboardingIncompleteSteps} />
+        <OnboardingIncompleteStepsList
+          steps={artist.onboardingIncompleteSteps}
+          progress={artist.onboardingProgress}
+        />
       ) : (
         <p className="text-sm text-muted-foreground">Onboarding hasn&apos;t started yet.</p>
       )}

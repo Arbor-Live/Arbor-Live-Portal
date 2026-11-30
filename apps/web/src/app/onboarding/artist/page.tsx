@@ -1,5 +1,10 @@
-import { BandOnboardingWizard } from "@/components/onboarding/artist-onboarding-wizard";
+import { BandOnboardingGate } from "@/components/onboarding/artist/band-onboarding-gate";
 
-export default function BandOnboardingPage() {
-  return <BandOnboardingWizard />;
+export default async function BandOnboardingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ org?: string | string[] }>;
+}) {
+  const { org } = await searchParams;
+  return <BandOnboardingGate organizationId={typeof org === "string" && org ? org : undefined} />;
 }

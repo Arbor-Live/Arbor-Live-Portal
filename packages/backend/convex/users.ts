@@ -43,8 +43,13 @@ import {
 import { isBandPayeeComplete } from "./lib/bandPayments";
 import {
   bandOnboardingIncompleteSteps,
+  bandOnboardingProgress,
   type BandOnboardingIncompleteStep,
 } from "./lib/bandOnboardingSteps";
+import {
+  stampBandMembersInvited,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 import { normalizeOptionalAssetReference } from "./lib/inventoryUpload";
 import { marketingDesignLinkValue, normalizeMarketingLinks } from "./lib/marketingLinks";
 import { buildArtistLinks } from "./lib/publicArtistProfile";
@@ -745,6 +750,9 @@ export const listBandOrganizationsAdmin = query({
           onboardingStatus,
           awaitingOnboarding,
           onboardingIncompleteSteps,
+          onboardingProgress: awaitingOnboarding
+            ? bandOnboardingProgress(onboarding)
+            : { lastProgressAt: null, stoppedAtLabel: null },
           ...serializeBandListingProfileFields(profile),
         };
       })
@@ -1145,6 +1153,7 @@ export const updateBandOrganizationProfileAdmin = mutation({
       if (args.publicHeroImageUrl !== undefined) {
         await releaseReplacedR2Reference(ctx, existing.publicHeroImageUrl, nextHeroImageUrl);
       }
+      await stampBandRatesPayeeIfComplete(ctx, args.organizationId);
       await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
         organizationId: args.organizationId,
       });
@@ -1171,6 +1180,7 @@ export const updateBandOrganizationProfileAdmin = mutation({
       ...patchBandListingProfileFields({}, args),
       updatedAt: now,
     });
+    await stampBandRatesPayeeIfComplete(ctx, args.organizationId);
     await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
       organizationId: args.organizationId,
     });
@@ -1457,6 +1467,9 @@ export const createOrganizationAdmin = mutation({
       .query("organizationProfiles")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", resolved.id))
       .unique();
+    if (isArtistOrganizationType(orgType)) {
+      await ensureOrganizationOnboarding(ctx, resolved.id);
+    }
     if (existingProfile) {
       await ctx.db.patch(existingProfile._id, {
         organizationType: orgType,
@@ -1469,9 +1482,6 @@ export const createOrganizationAdmin = mutation({
         displayName: resolved.name,
         updatedAt: now,
       });
-    }
-    if (isArtistOrganizationType(orgType)) {
-      await ensureOrganizationOnboarding(ctx, resolved.id);
     }
     return { ...resolved, organizationType: orgType };
     });
@@ -3326,6 +3336,7 @@ export const updateActiveBandProfile = mutation({
       if (args.publicHeroImageUrl !== undefined) {
         await releaseReplacedR2Reference(ctx, existing.publicHeroImageUrl, nextHeroImageUrl);
       }
+      await stampBandRatesPayeeIfComplete(ctx, context.organizationId);
       await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
         organizationId: context.organizationId,
       });
@@ -3352,6 +3363,7 @@ export const updateActiveBandProfile = mutation({
       ...patchBandListingProfileFields({}, args),
       updatedAt: now,
     });
+    await stampBandRatesPayeeIfComplete(ctx, context.organizationId);
     await ctx.runMutation(internal.bandPayments.refreshPendingPayeePaymentsForOrg, {
       organizationId: context.organizationId,
     });
@@ -3522,6 +3534,7 @@ export const inviteMemberToActiveOrganization = mutation({
       expiresAt,
       isExistingUser: Boolean(existingUserId),
     });
+    await stampBandMembersInvited(ctx, context.organizationId);
     return { invitationId, resent: false };
     });
   },
