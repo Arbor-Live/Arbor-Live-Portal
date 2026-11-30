@@ -136,7 +136,6 @@ export function onboardingUrl(
   path: "/onboarding" | "/onboarding/artist" = "/onboarding",
   organizationId?: string,
 ) {
-  // `org` picks the band when the recipient also belongs to Arbor Live or another band.
   const query = organizationId ? `?org=${encodeURIComponent(organizationId)}` : "";
   return `${SITE_URL}${path}${query}`;
 }

@@ -79,25 +79,22 @@ export function bandOnboardingIncompleteSteps(
 }
 
 export type BandOnboardingProgress = {
-  /** Latest step save; null when the band hasn't touched the wizard. */
   lastProgressAt: number | null;
-  /** First wizard step still open, in the order the wizard asks. */
   stoppedAtLabel: string | null;
 };
 
-/**
- * Where an artist stopped, so staff can tell "never started" from "stopped at
- * Members". Approval stamps hero/socials/members from the application, so
- * only identity, rates/payee and the payment ack count as the band starting.
- */
+const STAMPS_APPLICATION_APPROVAL_NEVER_SETS = [
+  "identityCompletedAt",
+  "ratesPayeeCompletedAt",
+  "paymentExplainedAt",
+] as const;
+
 export function bandOnboardingProgress(
   row: Doc<"organizationOnboarding"> | null | undefined,
 ): BandOnboardingProgress {
   if (!row) return { lastProgressAt: null, stoppedAtLabel: null };
-  const started = Boolean(
-    row.identityCompletedAt || row.ratesPayeeCompletedAt || row.paymentExplainedAt,
-  );
-  if (!started) return { lastProgressAt: null, stoppedAtLabel: null };
+  const bandOpenedWizard = STAMPS_APPLICATION_APPROVAL_NEVER_SETS.some((stamp) => row[stamp]);
+  if (!bandOpenedWizard) return { lastProgressAt: null, stoppedAtLabel: null };
 
   const wizardSteps: Array<[label: string, done: boolean]> = [
     [BAND_ONBOARDING_STEP_LABELS.identity, Boolean(row.identityCompletedAt)],

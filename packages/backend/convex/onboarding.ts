@@ -1135,11 +1135,6 @@ export const getMyBandOnboarding = query({
   },
 });
 
-/**
- * Which artist org `/onboarding/artist` should run for. People in crew and a
- * band often land here with Arbor Live active (reminder emails, sign-in
- * redirects); the wizard switches to this org instead of failing to load.
- */
 export const getBandOnboardingTarget = query({
   args: { organizationId: v.optional(v.string()) },
   returns: v.object({

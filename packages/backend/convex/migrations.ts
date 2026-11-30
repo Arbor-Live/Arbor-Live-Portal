@@ -1031,10 +1031,6 @@ export const backfillBookingPrices = migrations.define({
 /**
  * never reorder or remove completed ones (reset requires an explicit reset:true).
  */
-/**
- * Bands that saved payee details from payout settings (not the wizard) never
- * got the Rates & payee step recorded, so staff saw it as missing.
- */
 export const stampRatesPayeeFromSavedPayee = migrations.define({
   table: "organizationOnboarding",
   migrateOne: async (ctx, row) => {

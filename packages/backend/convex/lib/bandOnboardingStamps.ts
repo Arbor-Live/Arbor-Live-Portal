@@ -1,11 +1,6 @@
 import type { MutationCtx } from "../_generated/server";
 import { isBandOrgOnboardingComplete, isBandPayeeComplete } from "./bandPayments";
 
-/**
- * Payee details can be saved outside the wizard (Payments → payout settings).
- * Record the Rates & payee step once they're complete, or staff keep seeing it
- * as missing and the wizard asks for it again.
- */
 export async function stampBandRatesPayeeIfComplete(
   ctx: MutationCtx,
   organizationId: string,

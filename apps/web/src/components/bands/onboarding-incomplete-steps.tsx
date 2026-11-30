@@ -19,7 +19,6 @@ export function OnboardingIncompleteStepsList({
   compact = false,
 }: {
   steps: Array<{ id: string; label: string }>;
-  /** Where the band stopped, so "never started" reads differently from a stall. */
   progress?: OnboardingProgress;
   /** Plain list for popovers / dense UI — no amber card chrome. */
   compact?: boolean;

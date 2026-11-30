@@ -16,11 +16,6 @@ function Loading() {
   );
 }
 
-/**
- * The wizard reads the active org. Someone in crew and a band can arrive with
- * Arbor Live active, so switch to their band first (`?org=` from reminder
- * emails picks which one) instead of letting the band queries fail.
- */
 export function BandOnboardingGate({ organizationId }: { organizationId?: string }) {
   const router = useRouter();
   const { ready, devPreview } = useDevPreviewReady();
