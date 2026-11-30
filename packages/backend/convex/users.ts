@@ -46,7 +46,10 @@ import {
   bandOnboardingProgress,
   type BandOnboardingIncompleteStep,
 } from "./lib/bandOnboardingSteps";
-import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
+import {
+  stampBandMembersInvited,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 import { normalizeOptionalAssetReference } from "./lib/inventoryUpload";
 import { marketingDesignLinkValue, normalizeMarketingLinks } from "./lib/marketingLinks";
 import { buildArtistLinks } from "./lib/publicArtistProfile";
@@ -3531,6 +3534,7 @@ export const inviteMemberToActiveOrganization = mutation({
       expiresAt,
       isExistingUser: Boolean(existingUserId),
     });
+    await stampBandMembersInvited(ctx, context.organizationId);
     return { invitationId, resent: false };
     });
   },

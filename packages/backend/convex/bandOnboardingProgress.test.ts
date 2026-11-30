@@ -4,7 +4,10 @@ import { api } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { bandOnboardingProgress } from "./lib/bandOnboardingSteps";
 import { onboardingUrl } from "./email/constants";
-import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
+import {
+  stampBandMembersIfJoined,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 import {
   addMembership,
   asUser,
@@ -143,6 +146,73 @@ describe("Rates & payee saved before onboarding was recorded", () => {
 
     const row = await onboardingRow(t, band.organizationId);
     expect(bandOnboardingProgress(row)).toEqual({ lastProgressAt: null, stoppedAtLabel: null });
+  });
+});
+
+describe("Members a band already has", () => {
+  test("an invite sent from the Team page records the step", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    await asUser(t, admin).mutation(api.users.inviteMemberToActiveOrganization, {
+      email: "drummer@band.test",
+      role: "org_member",
+    });
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.membersCompletedAt).toBeTypeOf("number");
+  });
+
+  test("a second member joining records the step at their join time", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    const drummer = await createUser(t);
+    await addMembership(t, drummer._id, band.organizationId, "org_member", true);
+    const joinedAt = Date.UTC(2026, 10, 19);
+    await t.run(async (ctx) => {
+      for (const [userId, createdAt] of [
+        [admin._id, Date.UTC(2026, 10, 3)],
+        [drummer._id, joinedAt],
+      ] as const) {
+        const membership = await ctx.db
+          .query("userOrganizationMemberships")
+          .withIndex("by_userId_and_organizationId", (q) =>
+            q.eq("userId", userId).eq("organizationId", band.organizationId),
+          )
+          .unique();
+        await ctx.db.patch(membership!._id, { createdAt });
+      }
+    });
+
+    await t.run((ctx) => stampBandMembersIfJoined(ctx, band.organizationId));
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.membersCompletedAt).toBe(joinedAt);
+  });
+
+  test("an admin on their own still has the step open", async () => {
+    const { t, band } = await bandWithOnboarding();
+
+    await t.run((ctx) => stampBandMembersIfJoined(ctx, band.organizationId));
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.membersCompletedAt).toBeUndefined();
+  });
+
+  test("creating the onboarding row records members who already joined", async () => {
+    const t = makeTest();
+    const band = await createOrg(t, { type: "band" });
+    const admin = await createUser(t);
+    await addMembership(t, admin._id, band.organizationId, "org_admin", true);
+    const drummer = await createUser(t);
+    await addMembership(t, drummer._id, band.organizationId, "org_member", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    await asUser(t, admin).mutation(api.onboarding.saveBandOnboardingStep, {
+      identityCompleted: true,
+    });
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.membersCompletedAt).toBeTypeOf("number");
   });
 });
 

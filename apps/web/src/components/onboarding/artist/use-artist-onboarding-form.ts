@@ -217,7 +217,8 @@ export function useArtistOnboardingForm() {
         );
         const sentSet = new Set(sentInviteEmails);
         const hasPendingOrSent = queued.length > 0 || sentSet.size > 0;
-        if (!form.isSolo && !hasPendingOrSent) {
+        const hasJoinedMembers = (members?.filter((member) => member.active).length ?? 0) > 1;
+        if (!form.isSolo && !hasPendingOrSent && !hasJoinedMembers) {
           setFieldError("Add at least one member email, or confirm you're performing solo.");
           return false;
         }
@@ -309,6 +310,7 @@ export function useArtistOnboardingForm() {
     currentStep,
     form,
     inviteMember,
+    members,
     pendingEmails,
     payoutReadOnly,
     previewOnly,

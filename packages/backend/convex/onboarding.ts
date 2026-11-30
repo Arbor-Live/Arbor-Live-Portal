@@ -43,7 +43,10 @@ import { isArtistOrganizationType } from "./lib/organizationType";
 import { assertUsernameAvailable, normalizeUsername } from "./lib/username";
 import { loadAllAdminProfiles } from "./lib/userProfiles";
 import { appError, withReportableErrors } from "./lib/errors";
-import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
+import {
+  stampBandMembersIfJoined,
+  stampBandRatesPayeeIfComplete,
+} from "./lib/bandOnboardingStamps";
 
 const onboardingStatusValue = v.union(
   v.literal("not_started"),
@@ -302,6 +305,7 @@ export async function ensureOrganizationOnboarding(
     updatedAt: now,
   });
   await stampBandRatesPayeeIfComplete(ctx, organizationId);
+  await stampBandMembersIfJoined(ctx, organizationId);
   return onboardingId;
 }
 
@@ -341,6 +345,7 @@ export async function ensureOnboardingForOrgMembership(
     }
   } else {
     await ensureOrganizationOnboarding(ctx, args.organizationId);
+    await stampBandMembersIfJoined(ctx, args.organizationId);
   }
   return orgType;
 }
