@@ -1135,6 +1135,55 @@ export const getMyBandOnboarding = query({
   },
 });
 
+/**
+ * Which artist org `/onboarding/artist` should run for. People in crew and a
+ * band often land here with Arbor Live active (reminder emails, sign-in
+ * redirects); the wizard switches to this org instead of failing to load.
+ */
+export const getBandOnboardingTarget = query({
+  args: { organizationId: v.optional(v.string()) },
+  returns: v.object({
+    activeOrganizationId: v.union(v.string(), v.null()),
+    targetOrganizationId: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
+    const active = await getActiveOrganizationContextOrNull(ctx);
+    const activeOrganizationId = active?.organizationId ?? null;
+    const activeIsArtist = Boolean(active && isArtistOrganizationType(active.organizationType));
+
+    const memberships = await ctx.db
+      .query("userOrganizationMemberships")
+      .withIndex("by_userId", (q) => q.eq("userId", getUserId(user)))
+      .take(100);
+    const artistOrgs: Array<{ organizationId: string; pending: boolean }> = [];
+    for (const membership of memberships) {
+      if (!membership.active) continue;
+      if (!isArtistOrganizationType(await resolveOrgType(ctx, membership.organizationId))) {
+        continue;
+      }
+      const row = await ctx.db
+        .query("organizationOnboarding")
+        .withIndex("by_organizationId", (q) => q.eq("organizationId", membership.organizationId))
+        .unique();
+      artistOrgs.push({
+        organizationId: membership.organizationId,
+        pending: row?.status !== "completed" && row?.status !== "waived",
+      });
+    }
+
+    const requested = args.organizationId
+      ? artistOrgs.find((org) => org.organizationId === args.organizationId)
+      : undefined;
+    const targetOrganizationId =
+      requested?.organizationId ??
+      (activeIsArtist ? activeOrganizationId : null) ??
+      artistOrgs.find((org) => org.pending)?.organizationId ??
+      null;
+    return { activeOrganizationId, targetOrganizationId };
+  },
+});
+
 export const saveBandOnboardingStep = mutation({
   args: {
     identityCompleted: v.optional(v.boolean()),
