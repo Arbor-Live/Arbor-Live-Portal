@@ -43,6 +43,7 @@ import { isArtistOrganizationType } from "./lib/organizationType";
 import { assertUsernameAvailable, normalizeUsername } from "./lib/username";
 import { loadAllAdminProfiles } from "./lib/userProfiles";
 import { appError, withReportableErrors } from "./lib/errors";
+import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
 
 const onboardingStatusValue = v.union(
   v.literal("not_started"),
@@ -294,12 +295,14 @@ export async function ensureOrganizationOnboarding(
     .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
     .unique();
   if (existing) return existing._id;
-  return await ctx.db.insert("organizationOnboarding", {
+  const onboardingId = await ctx.db.insert("organizationOnboarding", {
     organizationId,
     status: "not_started",
     createdAt: now,
     updatedAt: now,
   });
+  await stampBandRatesPayeeIfComplete(ctx, organizationId);
+  return onboardingId;
 }
 
 async function resolveOrgType(

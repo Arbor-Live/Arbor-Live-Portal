@@ -4,6 +4,7 @@ import { api } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { bandOnboardingProgress } from "./lib/bandOnboardingSteps";
 import { onboardingUrl } from "./email/constants";
+import { stampBandRatesPayeeIfComplete } from "./lib/bandOnboardingStamps";
 import {
   addMembership,
   asUser,
@@ -69,6 +70,52 @@ describe("Rates & payee saved outside the wizard", () => {
 
     const row = await onboardingRow(t, band.organizationId);
     expect(row?.ratesPayeeCompletedAt).toBeUndefined();
+  });
+});
+
+async function setProfilePayee(
+  t: ReturnType<typeof makeTest>,
+  organizationId: string,
+  updatedAt: number,
+) {
+  await t.run(async (ctx) => {
+    const profile = await ctx.db
+      .query("organizationProfiles")
+      .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+      .unique();
+    if (!profile) throw new Error("setup: band profile missing");
+    await ctx.db.patch(profile._id, { ...COMPLETE_PAYEE, updatedAt });
+  });
+}
+
+describe("Rates & payee saved before onboarding was recorded", () => {
+  const savedLastMonth = Date.UTC(2026, 9, 30);
+
+  test("creating the onboarding row records a payee saved earlier", async () => {
+    const t = makeTest();
+    const band = await createOrg(t, { type: "band" });
+    await setProfilePayee(t, band.organizationId, savedLastMonth);
+    const admin = await createUser(t);
+    await addMembership(t, admin._id, band.organizationId, "org_admin", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+
+    await asUser(t, admin).mutation(api.onboarding.saveBandOnboardingStep, {
+      identityCompleted: true,
+    });
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.ratesPayeeCompletedAt).toBe(savedLastMonth);
+  });
+
+  test("a backfill dates the step to the payee save, not to the backfill", async () => {
+    const { t, band } = await bandWithOnboarding();
+    await setProfilePayee(t, band.organizationId, savedLastMonth);
+
+    await t.run((ctx) => stampBandRatesPayeeIfComplete(ctx, band.organizationId));
+
+    const row = await onboardingRow(t, band.organizationId);
+    expect(row?.ratesPayeeCompletedAt).toBe(savedLastMonth);
+    expect(bandOnboardingProgress(row).lastProgressAt).toBe(savedLastMonth);
   });
 });
 

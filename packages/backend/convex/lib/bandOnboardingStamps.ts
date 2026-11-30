@@ -21,11 +21,10 @@ export async function stampBandRatesPayeeIfComplete(
     .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
     .unique();
   if (!profile || !isBandPayeeComplete(profile)) return false;
-  const now = Date.now();
   await ctx.db.patch(onboarding._id, {
-    ratesPayeeCompletedAt: now,
+    ratesPayeeCompletedAt: profile.updatedAt,
     ...(onboarding.status === "not_started" ? { status: "in_progress" as const } : {}),
-    updatedAt: now,
+    updatedAt: Date.now(),
   });
   return true;
 }
