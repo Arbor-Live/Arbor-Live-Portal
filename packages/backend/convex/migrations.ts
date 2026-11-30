@@ -36,7 +36,7 @@ import { decideBookingPriceBackfill } from "./lib/bookingPrice";
 import { payPayoutAtPrice, syncEventBandsCost } from "./lib/bookingPriceSync";
 import { listAdditionalInvoiceIds } from "./lib/eventInvoiceLinks";
 import {
-  stampBandMembersIfJoined,
+  stampBandMembersIfPresent,
   stampBandRatesPayeeIfComplete,
 } from "./lib/bandOnboardingStamps";
 
@@ -991,7 +991,7 @@ export const stampBandStepsFromSavedData = migrations.define({
   table: "organizationOnboarding",
   migrateOne: async (ctx, row) => {
     await stampBandRatesPayeeIfComplete(ctx, row.organizationId);
-    await stampBandMembersIfJoined(ctx, row.organizationId);
+    await stampBandMembersIfPresent(ctx, row.organizationId);
   },
 });
 

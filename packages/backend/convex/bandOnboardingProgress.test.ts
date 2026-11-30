@@ -5,7 +5,7 @@ import type { Doc } from "./_generated/dataModel";
 import { bandOnboardingProgress } from "./lib/bandOnboardingSteps";
 import { onboardingUrl } from "./email/constants";
 import {
-  stampBandMembersIfJoined,
+  stampBandMembersIfPresent,
   stampBandRatesPayeeIfComplete,
 } from "./lib/bandOnboardingStamps";
 import {
@@ -15,6 +15,7 @@ import {
   createUser,
   makeTest,
   setActiveOrg,
+  setVerticals,
 } from "./test/setup.helpers";
 
 async function onboardingRow(t: ReturnType<typeof makeTest>, organizationId: string) {
@@ -183,16 +184,95 @@ describe("Members a band already has", () => {
       }
     });
 
-    await t.run((ctx) => stampBandMembersIfJoined(ctx, band.organizationId));
+    await t.run((ctx) => stampBandMembersIfPresent(ctx, band.organizationId));
 
     const row = await onboardingRow(t, band.organizationId);
     expect(row?.membersCompletedAt).toBe(joinedAt);
   });
 
+  test("an invite already pending from the Team page counts, and re-sending records it", async () => {
+    const { t, band, admin } = await bandWithOnboarding();
+    await setActiveOrg(t, admin._id, band.organizationId);
+    await asUser(t, admin).mutation(api.users.inviteMemberToActiveOrganization, {
+      email: "drummer@band.test",
+      role: "org_member",
+    });
+    const clearMembers = () =>
+      t.run(async (ctx) => {
+        const row = await ctx.db
+          .query("organizationOnboarding")
+          .withIndex("by_organizationId", (q) => q.eq("organizationId", band.organizationId))
+          .unique();
+        await ctx.db.patch(row!._id, { membersCompletedAt: undefined });
+      });
+
+    await clearMembers();
+    await t.run((ctx) => stampBandMembersIfPresent(ctx, band.organizationId));
+    expect((await onboardingRow(t, band.organizationId))?.membersCompletedAt).toBeTypeOf("number");
+
+    await clearMembers();
+    await asUser(t, admin).mutation(api.users.inviteMemberToActiveOrganization, {
+      email: "drummer@band.test",
+      role: "org_member",
+    });
+    expect((await onboardingRow(t, band.organizationId))?.membersCompletedAt).toBeTypeOf("number");
+  });
+
+  test("a new band's own pending admin invite doesn't count as members", async () => {
+    const t = makeTest();
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const staff = await createUser(t);
+    await addMembership(t, staff._id, arbor.organizationId, "member", true);
+    await setActiveOrg(t, staff._id, arbor.organizationId);
+    await setVerticals(t, staff._id, ["Operations"]);
+    const now = Date.now();
+    const eventId = await t.run((ctx) =>
+      ctx.db.insert("events", {
+        title: "Show",
+        status: "tentative",
+        visibility: "internal",
+        startAt: now,
+        endAt: now + 3_600_000,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const { organizationId } = await asUser(t, staff).mutation(
+      api.eventBands.inviteBandFromEvent,
+      { eventId, email: "newband@band.test", artistName: "New Band", role: "headliner" },
+    );
+
+    await t.run((ctx) => stampBandMembersIfPresent(ctx, organizationId));
+
+    expect((await onboardingRow(t, organizationId))?.membersCompletedAt).toBeUndefined();
+  });
+
+  test("a member added by staff from the Users dashboard records the step", async () => {
+    const { t, band } = await bandWithOnboarding();
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const staff = await createUser(t, { role: "admin" });
+    await addMembership(t, staff._id, arbor.organizationId, "org_admin", true);
+    await setActiveOrg(t, staff._id, arbor.organizationId);
+    const drummer = await createUser(t);
+
+    await asUser(t, staff).mutation(api.users.addUserOrganizationMembershipAdmin, {
+      userId: drummer._id,
+      organizationId: band.organizationId,
+      role: "org_member",
+    });
+
+    expect((await onboardingRow(t, band.organizationId))?.membersCompletedAt).toBeTypeOf("number");
+  });
+
   test("an admin on their own still has the step open", async () => {
     const { t, band } = await bandWithOnboarding();
 
-    await t.run((ctx) => stampBandMembersIfJoined(ctx, band.organizationId));
+    await t.run((ctx) => stampBandMembersIfPresent(ctx, band.organizationId));
 
     const row = await onboardingRow(t, band.organizationId);
     expect(row?.membersCompletedAt).toBeUndefined();
