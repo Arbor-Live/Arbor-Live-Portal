@@ -47,6 +47,7 @@ import {
   type BandOnboardingIncompleteStep,
 } from "./lib/bandOnboardingSteps";
 import {
+  stampBandMembersIfPresent,
   stampBandMembersInvited,
   stampBandRatesPayeeIfComplete,
 } from "./lib/bandOnboardingStamps";
@@ -602,6 +603,17 @@ export async function upsertOrgMembership(
       q.eq("userId", args.userId).eq("organizationId", args.organizationId),
     )
     .unique();
+  const membershipId = existing
+    ? existing._id
+    : await ctx.db.insert("userOrganizationMemberships", {
+        userId: args.userId,
+        organizationId: args.organizationId,
+        role: args.role,
+        bandRole,
+        active: args.active,
+        createdAt: now,
+        updatedAt: now,
+      });
   if (existing) {
     await ctx.db.patch(existing._id, {
       role: args.role,
@@ -609,17 +621,9 @@ export async function upsertOrgMembership(
       ...(args.bandRole !== undefined ? { bandRole } : {}),
       updatedAt: now,
     });
-    return existing._id;
   }
-  return await ctx.db.insert("userOrganizationMemberships", {
-    userId: args.userId,
-    organizationId: args.organizationId,
-    role: args.role,
-    bandRole,
-    active: args.active,
-    createdAt: now,
-    updatedAt: now,
-  });
+  if (args.active) await stampBandMembersIfPresent(ctx, args.organizationId);
+  return membershipId;
 }
 
 /**
@@ -3485,6 +3489,7 @@ export const inviteMemberToActiveOrganization = mutation({
         existingPending,
         submittedBandRole ? { bandRole: submittedBandRole } : undefined,
       );
+      await stampBandMembersInvited(ctx, context.organizationId);
       return { invitationId: resent.invitationId, resent: true };
     }
     const bandRole = args.bandRole?.trim() || undefined;

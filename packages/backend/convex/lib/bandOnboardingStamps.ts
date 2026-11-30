@@ -1,3 +1,4 @@
+import { components } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { isBandOrgOnboardingComplete, isBandPayeeComplete } from "./bandPayments";
@@ -42,23 +43,47 @@ function membersStepDone(onboarding: Doc<"organizationOnboarding">) {
   return Boolean(onboarding.membersCompletedAt || onboarding.soloAcknowledgedAt);
 }
 
-export async function stampBandMembersIfJoined(
+async function firstPendingInviteFromMember(
+  ctx: MutationCtx,
+  organizationId: string,
+  memberIds: ReadonlySet<string>,
+) {
+  const result = await ctx.runQuery(components.betterAuth.adapter.findMany, {
+    model: "invitation",
+    where: [{ field: "organizationId", value: organizationId }],
+    paginationOpts: { cursor: null, numItems: 100 },
+  });
+  const sentAt = (
+    (result?.page ?? []) as Array<{ status?: string; inviterId?: string; createdAt?: number }>
+  )
+    .filter((invite) => invite.status === "pending" && memberIds.has(invite.inviterId ?? ""))
+    .map((invite) => invite.createdAt ?? Date.now());
+  return sentAt.length > 0 ? Math.min(...sentAt) : null;
+}
+
+export async function stampBandMembersIfPresent(
   ctx: MutationCtx,
   organizationId: string,
 ): Promise<boolean> {
   const onboarding = await openOnboardingRow(ctx, organizationId);
   if (!onboarding || membersStepDone(onboarding)) return false;
-  const joinTimes = (
+  const members = (
     await ctx.db
       .query("userOrganizationMemberships")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
       .take(100)
   )
     .filter((membership) => membership.active)
-    .map((membership) => membership.createdAt)
-    .sort((a, b) => a - b);
-  if (joinTimes.length < 2) return false;
-  await markStep(ctx, onboarding, { membersCompletedAt: joinTimes[1] });
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const secondJoinedAt = members[1]?.createdAt ?? null;
+  const invitedAt = await firstPendingInviteFromMember(
+    ctx,
+    organizationId,
+    new Set(members.map((membership) => membership.userId)),
+  );
+  const doneAt = [secondJoinedAt, invitedAt].filter((at): at is number => at !== null);
+  if (doneAt.length === 0) return false;
+  await markStep(ctx, onboarding, { membersCompletedAt: Math.min(...doneAt) });
   return true;
 }
 

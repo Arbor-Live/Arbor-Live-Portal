@@ -44,7 +44,7 @@ import { assertUsernameAvailable, normalizeUsername } from "./lib/username";
 import { loadAllAdminProfiles } from "./lib/userProfiles";
 import { appError, withReportableErrors } from "./lib/errors";
 import {
-  stampBandMembersIfJoined,
+  stampBandMembersIfPresent,
   stampBandRatesPayeeIfComplete,
 } from "./lib/bandOnboardingStamps";
 
@@ -305,7 +305,7 @@ export async function ensureOrganizationOnboarding(
     updatedAt: now,
   });
   await stampBandRatesPayeeIfComplete(ctx, organizationId);
-  await stampBandMembersIfJoined(ctx, organizationId);
+  await stampBandMembersIfPresent(ctx, organizationId);
   return onboardingId;
 }
 
@@ -345,7 +345,7 @@ export async function ensureOnboardingForOrgMembership(
     }
   } else {
     await ensureOrganizationOnboarding(ctx, args.organizationId);
-    await stampBandMembersIfJoined(ctx, args.organizationId);
+    await stampBandMembersIfPresent(ctx, args.organizationId);
   }
   return orgType;
 }
