@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { invoiceDueEndMs } from "./invoicePaymentStatus";
+import {
+  computeLateFeeSummary,
+  finalizeNeedsNewDueDate,
+  getPaymentDueAt,
+  invoiceDueEndMs,
+} from "./invoicePaymentStatus";
 
 describe("invoiceDueEndMs", () => {
   it("returns null when no due date is set", () => {
@@ -16,5 +21,89 @@ describe("invoiceDueEndMs", () => {
     expect(invoiceDueEndMs({ dueDate: "2026-01-15" }, "America/Los_Angeles")).toBe(
       Date.UTC(2026, 0, 16, 8, 0, 0),
     );
+  });
+});
+describe("getPaymentDueAt", () => {
+  const LA = { timezone: "America/Los_Angeles" };
+  // 2026-10-31 9am PDT = 16:00Z.
+  const oct31 = Date.UTC(2026, 9, 31, 16, 0, 0);
+
+  it("uses the invoice due date even when billing was finalized after it", () => {
+    const invoice = {
+      dueDate: "2026-10-31",
+      clientApprovalStatus: "approved" as const,
+      billingFinalizedAt: Date.UTC(2026, 11, 3, 3, 34, 0),
+    };
+    expect(getPaymentDueAt(invoice, LA)).toBe(oct31);
+  });
+
+  it("uses the invoice due date when it is after payment opened", () => {
+    const invoice = {
+      dueDate: "2026-10-31",
+      clientApprovalStatus: "approved" as const,
+      billingFinalizedAt: Date.UTC(2026, 9, 1, 0, 0, 0),
+    };
+    expect(getPaymentDueAt(invoice, LA)).toBe(oct31);
+  });
+
+  it("falls back to when payment opened without a due date", () => {
+    const finalizedAt = Date.UTC(2026, 11, 3, 3, 34, 0);
+    const invoice = { clientApprovalStatus: "approved" as const, billingFinalizedAt: finalizedAt };
+    expect(getPaymentDueAt(invoice, LA)).toBe(finalizedAt);
+  });
+});
+
+describe("computeLateFeeSummary from the invoice due date", () => {
+  const dueAt = Date.UTC(2026, 9, 31, 16, 0, 0);
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("charges the first $25 30 days after the due date, then $25 every 30 days", () => {
+    expect(computeLateFeeSummary(dueAt, dueAt + 29 * DAY)).toMatchObject({ lateFeeUsd: 0, isOverdue: false });
+    expect(computeLateFeeSummary(dueAt, dueAt + 30 * DAY)).toMatchObject({ lateFeeUsd: 25, isOverdue: true });
+    expect(computeLateFeeSummary(dueAt, dueAt + 60 * DAY).lateFeeUsd).toBe(50);
+  });
+
+  it("counts down to the first fee", () => {
+    expect(computeLateFeeSummary(dueAt, dueAt + 16 * DAY).weeksUntilLateFee).toBe(2);
+    expect(computeLateFeeSummary(dueAt, dueAt + 30 * DAY).weeksUntilLateFee).toBe(0);
+  });
+});
+
+describe("finalizeNeedsNewDueDate", () => {
+  const LA = "America/Los_Angeles";
+  // Oct 31, 2026 ends at midnight PDT = Nov 1 07:00Z.
+  const oct31End = Date.UTC(2026, 10, 1, 7, 0, 0);
+  const dec3 = Date.UTC(2026, 11, 4, 0, 50, 0);
+
+  it("asks for a new due date when it passed before payment ever opened", () => {
+    expect(
+      finalizeNeedsNewDueDate({ invoice: { dueDate: "2026-10-31" }, firstFinalizedAt: null, nowMs: dec3, timezone: LA }),
+    ).toBe(true);
+  });
+
+  it("keeps the due date when payment was open before it (re-finalizing after a discount)", () => {
+    expect(
+      finalizeNeedsNewDueDate({
+        invoice: { dueDate: "2026-10-31" },
+        firstFinalizedAt: Date.UTC(2026, 9, 3, 0, 49, 0),
+        nowMs: dec3,
+        timezone: LA,
+      }),
+    ).toBe(false);
+    expect(
+      finalizeNeedsNewDueDate({
+        invoice: { dueDate: "2026-10-31", paymentOpenedEarlyAt: oct31End - 1 },
+        firstFinalizedAt: null,
+        nowMs: dec3,
+        timezone: LA,
+      }),
+    ).toBe(false);
+  });
+
+  it("is fine while the due date is still ahead, or when there is none", () => {
+    expect(
+      finalizeNeedsNewDueDate({ invoice: { dueDate: "2026-10-31" }, firstFinalizedAt: null, nowMs: oct31End - 1, timezone: LA }),
+    ).toBe(false);
+    expect(finalizeNeedsNewDueDate({ invoice: {}, firstFinalizedAt: null, nowMs: dec3, timezone: LA })).toBe(false);
   });
 });

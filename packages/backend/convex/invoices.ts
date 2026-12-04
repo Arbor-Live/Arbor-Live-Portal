@@ -21,6 +21,8 @@ import {
 import { resolveArtistLineDayScope } from "./lib/invoiceArtistDays";
 import { isMultiDayGroup, isRecurringGroup } from "./lib/eventGroupKind";
 import { getActivePaymentProofSubmissionForInvoice } from "./lib/paymentProof";
+import { finalizeNeedsNewDueDate, invoiceDueEndMs } from "./lib/invoicePaymentStatus";
+import { formatDateKeyRange } from "@arbor/format";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
   computeInvoiceListLabels,
@@ -51,6 +53,7 @@ import { enforceRateLimit, HOUR_MS } from "./rateLimit";
 import {
   ensureApprovedRevision,
   ensureChangeRequestRevision,
+  firstFinalizedAt,
   latestInvoiceRevision,
   listInvoiceRevisions,
   recordInvoiceRevision,
@@ -2022,12 +2025,37 @@ export const resetApprovalToPending = mutation({
 });
 
 /**
+ * Whether finalizing needs a new due date first (see `finalizeNeedsNewDueDate`).
+ * `nowMs` comes from the client so the query doesn't read the clock.
+ */
+export const getFinalizeDueDateCheck = query({
+  args: { id: v.id("invoices"), nowMs: v.number() },
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const invoice = await ctx.db.get(args.id);
+    if (!invoice) return null;
+    return {
+      needsNewDueDate: finalizeNeedsNewDueDate({
+        invoice,
+        firstFinalizedAt: await firstFinalizedAt(ctx, invoice._id),
+        nowMs: args.nowMs,
+      }),
+    };
+  },
+});
+
+/**
  * Settle an approved estimate into the final invoice (after the event, once
  * hours are final): snapshots a `final` version and opens payment. The first
  * payment reminder then tells the client it's ready.
+ *
+ * If the due date passed before payment ever opened, staff must give a new
+ * `dueDate`: late fees count from the due date, and the client couldn't have
+ * paid by the old one.
  */
 export const finalizeBilling = mutation({
-  args: { id: v.id("invoices") },
+  args: { id: v.id("invoices"), dueDate: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -2040,6 +2068,30 @@ export const finalizeBilling = mutation({
       }
       if (invoice.billingFinalizedAt) return { number: null };
       const now = Date.now();
+      const newDueDate = args.dueDate?.trim();
+      if (newDueDate) {
+        const parsed = new Date(`${newDueDate}T00:00:00Z`);
+        const isCalendarDate =
+          /^\d{4}-\d{2}-\d{2}$/.test(newDueDate) &&
+          !Number.isNaN(parsed.getTime()) &&
+          parsed.toISOString().slice(0, 10) === newDueDate;
+        const dueEnd = isCalendarDate ? invoiceDueEndMs({ dueDate: newDueDate }) : null;
+        if (dueEnd == null || dueEnd <= now) {
+          appError("INVOICE_DUE_DATE_INVALID", "Pick a due date of today or later.");
+        }
+      } else if (
+        finalizeNeedsNewDueDate({
+          invoice,
+          firstFinalizedAt: await firstFinalizedAt(ctx, invoice._id),
+          nowMs: now,
+        })
+      ) {
+        const oldDueLabel = invoice.dueDate ? formatDateKeyRange(invoice.dueDate, invoice.dueDate) : "";
+        appError(
+          "INVOICE_DUE_DATE_PASSED",
+          `The due date (${oldDueLabel}) passed before payment opened, so the client couldn't have paid on time. Set a new due date to finalize.`,
+        );
+      }
       await ensureApprovedRevision(ctx, invoice);
       const snapshot = await snapshotInvoice(ctx, invoice);
       const { number } = await recordInvoiceRevision(ctx, args.id, snapshot, {
@@ -2051,6 +2103,7 @@ export const finalizeBilling = mutation({
       await ctx.db.patch(args.id, {
         billingFinalizedAt: now,
         billingFinalizedByName: viewer.name,
+        ...(newDueDate ? { dueDate: newDueDate } : {}),
         updatedAt: now,
       });
       return { number };

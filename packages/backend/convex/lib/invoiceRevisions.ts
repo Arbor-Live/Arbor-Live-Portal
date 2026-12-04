@@ -192,3 +192,12 @@ export async function listInvoiceRevisions(ctx: QueryCtx | MutationCtx, invoiceI
     .order("desc")
     .take(50);
 }
+
+/** When the invoice was first finalized, or null if it never was. Survives a reopen. */
+export async function firstFinalizedAt(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices">) {
+  const revisions = await ctx.db
+    .query("invoiceRevisions")
+    .withIndex("by_invoiceId_and_number", (q) => q.eq("invoiceId", invoiceId))
+    .take(50);
+  return revisions.find((revision) => revision.kind === "final")?.createdAt ?? null;
+}

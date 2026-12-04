@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
+import { addPacificCalendarDays, formatDateKeyRange, pacificDateKey } from "@arbor/format";
 import { Button } from "@/components/ui/button";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import {
@@ -12,11 +13,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/convex-api";
-import { getConvexErrorMessage } from "@/lib/convex-error";
+import { getConvexAppErrorData, getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
+import { INVOICE_DUE_DAYS_AFTER_EVENT } from "@/lib/invoice-due-date";
 import { notify } from "@/lib/notify";
 import type { InvoiceDraft } from "./use-invoice-draft";
 
@@ -31,9 +34,15 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
   const reopenBilling = useMutation(api.invoices.reopenBilling);
   const setPaymentOpenedEarly = useMutation(api.invoices.setPaymentOpenedEarly);
   const [earlyOpen, setEarlyOpen] = useState(false);
+  const [newDueDateOpen, setNewDueDateOpen] = useState(false);
   const [now] = useState(() => Date.now());
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;
+  // Late fees count from the due date, so one that passed before payment ever opened must move.
+  const dueDateCheck = useQuery(
+    api.invoices.getFinalizeDueDateCheck,
+    invoice.billingFinalizedAt ? "skip" : { id: invoiceId, nowMs: now },
+  );
   // A pending payment proof pins the amount: no reopening or closing payment under it.
   const payment = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
   const proofPending = Boolean(payment?.submission);
@@ -52,6 +61,10 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
       notify.error("Save or discard your changes before finalizing.");
       return;
     }
+    if (dueDateCheck?.needsNewDueDate) {
+      setNewDueDateOpen(true);
+      return;
+    }
     const confirmed = await confirm({
       title: `Finalize ${invoice.invoiceNumber} at ${formatUsd(invoice.totalUsd)}?`,
       description: eventEnded
@@ -66,6 +79,11 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
         result.number ? `Finalized as version ${result.number}. Payment is open.` : "Already finalized.",
       );
     } catch (error) {
+      // The due date can pass while the editor is open, after the check above ran.
+      if (getConvexAppErrorData(error)?.code === "INVOICE_DUE_DATE_PASSED") {
+        setNewDueDateOpen(true);
+        return;
+      }
       notify.error(getConvexErrorMessage(error, "Could not finalize the invoice."));
     }
   }
@@ -155,10 +173,36 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
         variant={eventEnded ? "default" : "outline"}
         className={eventEnded ? undefined : "bg-background"}
         data-testid="invoice-finalize-billing"
+        disabled={dueDateCheck === undefined}
         onClick={() => void finalize()}
       >
         Finalize invoice
       </Button>
+      <FinalizeWithNewDueDateDialog
+        key={String(newDueDateOpen)}
+        open={newDueDateOpen}
+        onOpenChange={setNewDueDateOpen}
+        title={`Finalize ${invoice.invoiceNumber} at ${formatUsd(invoice.totalUsd)}?`}
+        oldDueDate={invoice.dueDate}
+        onConfirm={async (dueDate) => {
+          // The dialog can open after a refused finalize, and staff may have edited since.
+          if (draft.isDraftDirty || draft.fields.dueDate !== (invoice.dueDate ?? "")) {
+            notify.error("Save or discard your changes before finalizing.");
+            return false;
+          }
+          try {
+            const result = await finalizeBilling({ id: invoiceId, dueDate });
+            draft.adoptSavedDueDate(dueDate);
+            notify.success(
+              result.number ? `Finalized as version ${result.number}. Payment is open.` : "Already finalized.",
+            );
+            return true;
+          } catch (error) {
+            notify.error(getConvexErrorMessage(error, "Could not finalize the invoice."));
+            return false;
+          }
+        }}
+      />
       <OpenPaymentEarlyDialog
         open={earlyOpen}
         onOpenChange={setEarlyOpen}
@@ -226,6 +270,70 @@ function OpenPaymentEarlyDialog({
             }}
           >
             Open payment
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Shown instead of the plain confirm when the due date passed before payment ever opened. */
+function FinalizeWithNewDueDateDialog({
+  open,
+  onOpenChange,
+  title,
+  oldDueDate,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  oldDueDate: string | undefined;
+  onConfirm: (dueDate: string) => Promise<boolean>;
+}) {
+  const [openedAt] = useState(() => Date.now());
+  const today = pacificDateKey(openedAt);
+  const [dueDate, setDueDate] = useState(() =>
+    pacificDateKey(addPacificCalendarDays(openedAt, INVOICE_DUE_DAYS_AFTER_EVENT)),
+  );
+  const [saving, setSaving] = useState(false);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && dueDate >= today;
+  return (
+    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-md" data-testid="finalize-new-due-date-dialog">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            The due date{oldDueDate ? ` (${formatDateKeyRange(oldDueDate, oldDueDate)})` : ""} passed before payment opened, so the client
+            couldn&apos;t have paid on time. Late fees count from the due date, so set a new one. Payment opens for
+            the client when you finalize.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1.5">
+          <Label htmlFor="finalize-new-due-date">New due date</Label>
+          <Input
+            id="finalize-new-due-date"
+            type="date"
+            min={today}
+            value={dueDate}
+            onChange={(event) => setDueDate(event.target.value)}
+          />
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={saving || !valid}
+            onClick={async () => {
+              setSaving(true);
+              const ok = await onConfirm(dueDate);
+              setSaving(false);
+              if (ok) onOpenChange(false);
+            }}
+          >
+            Finalize invoice
           </Button>
         </DialogFooter>
       </DialogContent>
