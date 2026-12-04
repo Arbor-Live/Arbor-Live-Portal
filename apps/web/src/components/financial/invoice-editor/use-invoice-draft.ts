@@ -686,6 +686,19 @@ export function useInvoiceDraft({
     setSection("artists", next);
   }, [artists, invoiceFieldsHydrated, isDraftDirty, serverArtistLines, setSection]);
 
+  /**
+   * Take a due date the server saved outside the editor (finalizing with a new
+   * one), so the next save doesn't put the old date back. A clean draft stays clean.
+   */
+  const adoptSavedDueDate = useCallback(
+    (dueDate: string) => {
+      if (!isDraftDirty) baselineSignaturePendingRef.current = true;
+      setDueDateTouched(true);
+      setField("dueDate", dueDate);
+    },
+    [isDraftDirty, setField],
+  );
+
   useEffect(() => {
     // Only a clean draft: then every row was in the save that produced these
     // ids, and a row the user added since can't take over a removed row's slot.
@@ -997,6 +1010,7 @@ export function useInvoiceDraft({
     invalidateCrewBuckets,
     dueDateTouched,
     setDueDateTouched,
+    adoptSavedDueDate,
     approvalToken,
     setApprovalToken,
     onManagerChange,

@@ -98,6 +98,60 @@ test.describe("approved estimate → final invoice", () => {
     });
   });
 
+  test("finalizing past a due date the client never had asks for a new one", async ({ page }) => {
+    const seeded = runConvex("e2eHelpers:seedPastDueInvoice", {
+      clientGroupName: `E2E Past Due ${Date.now()}`,
+      dueDaysAgo: 33,
+    }) as { invoiceId: string; dueDate: string };
+
+    await page.goto(`/dashboard/ops-center/invoices/${seeded.invoiceId}`);
+    const billing = page.getByTestId("invoice-billing-state");
+    await expect(billing).toContainText("The event is over", { timeout: 25_000 });
+    await billing.getByTestId("invoice-finalize-billing").click();
+
+    const dialog = page.getByTestId("finalize-new-due-date-dialog");
+    await expect(dialog).toContainText("passed before payment opened");
+    const newDueDate = dialog.getByLabel("New due date");
+    const proposed = await newDueDate.inputValue();
+    expect(proposed > seeded.dueDate).toBe(true);
+    await dialog.getByRole("button", { name: "Finalize invoice" }).click();
+
+    await expect(billing).toContainText("Final invoice since", { timeout: 25_000 });
+    await expect(page.locator("#invoice-due-date")).toHaveValue(proposed);
+  });
+
+  test("re-finalizing an invoice the client could already pay keeps its due date", async ({ page }) => {
+    const seeded = runConvex("e2eHelpers:seedPastDueInvoice", {
+      clientGroupName: `E2E Refinalize ${Date.now()}`,
+      dueDaysAgo: 33,
+      firstFinalizedDaysAgo: 60,
+    }) as { invoiceId: string; dueDate: string };
+
+    await page.goto(`/dashboard/ops-center/invoices/${seeded.invoiceId}`);
+    const billing = page.getByTestId("invoice-billing-state");
+    await expect(billing).toContainText("The event is over", { timeout: 25_000 });
+    await billing.getByTestId("invoice-finalize-billing").click();
+    await acceptAppDialog(page, "Finalize invoice");
+
+    await expect(billing).toContainText("Final invoice since", { timeout: 25_000 });
+    await expect(page.getByTestId("finalize-new-due-date-dialog")).toHaveCount(0);
+    await expect(page.locator("#invoice-due-date")).toHaveValue(seeded.dueDate);
+  });
+
+  test("late fees count from the due date, not from when the invoice was finalized", async ({ browser }) => {
+    const seeded = runConvex("e2eHelpers:seedPastDueInvoice", {
+      clientGroupName: `E2E Late Fee ${Date.now()}`,
+      dueDaysAgo: 33,
+      firstFinalizedDaysAgo: 60,
+      finalizedDaysAgo: 1,
+    }) as { path: string };
+
+    await asClient(browser, seeded.path, async (client) => {
+      await expect(client.getByRole("main").getByText("This payment is past due.")).toBeVisible({ timeout: 25_000 });
+      await expect(client.getByRole("main").getByText(/Accrued late fees: \$25/)).toBeVisible();
+    });
+  });
+
   test("a final invoice with pending payment proof can't be reopened", async ({ page }) => {
     const seeded = runConvex("e2eHelpers:seedInvoiceWithProofSubmission", {
       clientGroupName: `E2E Final Proof ${Date.now()}`,

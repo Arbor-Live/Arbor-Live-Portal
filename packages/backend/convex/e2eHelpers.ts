@@ -1365,6 +1365,109 @@ export const seedApprovedQuoteWithLinkedEvent = mutation({
 });
 
 /**
+ * Test-only: a client-approved invoice whose due date passed `dueDaysAgo` days
+ * ago, after an event that ended 40 days ago. `firstFinalizedDaysAgo` records an
+ * earlier final version (finalized, then reopened); `finalizedDaysAgo` leaves it
+ * finalized now, so payment is open.
+ */
+export const seedPastDueInvoice = mutation({
+  args: {
+    clientGroupName: v.string(),
+    dueDaysAgo: v.number(),
+    firstFinalizedDaysAgo: v.optional(v.number()),
+    finalizedDaysAgo: v.optional(v.number()),
+  },
+  returns: v.object({
+    invoiceId: v.id("invoices"),
+    invoiceNumber: v.string(),
+    dueDate: v.string(),
+    path: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const dueDate = pacificDateKey(addPacificCalendarDays(now, -args.dueDaysAgo));
+    const publicApprovalToken = makeToken();
+    const invoiceNumber = `ALINV-${makeInvoiceSuffix()}`;
+    const invoiceId = await ctx.db.insert("invoices", {
+      invoiceNumber,
+      status: "finalized",
+      issueDate: pacificDateKey(addPacificCalendarDays(now, -70)),
+      dueDate,
+      managerUserId: "e2e-manager",
+      managerName: "E2E Admin",
+      managerEmail: "e2e-admin@arborlive.test",
+      clientGroupName: args.clientGroupName,
+      clientContactName: "E2E Contact",
+      clientEmail: "e2e-client@example.com",
+      equipmentPricingMode: "nonSubsidized",
+      crewRateMode: "normal",
+      discountType: "amount",
+      discountValue: 0,
+      discountAmountUsd: 0,
+      equipmentSubtotalUsd: 200,
+      externalRentalsSubtotalUsd: 0,
+      artistsSubtotalUsd: 0,
+      crewSubtotalUsd: 0,
+      feesSubtotalUsd: 0,
+      subtotalUsd: 200,
+      totalUsd: 200,
+      clientApprovalStatus: "approved",
+      approvedAt: now - 70 * day,
+      clientApprovalSignedName: "E2E Signer",
+      clientIsPaymentSubmitter: true,
+      ...(args.finalizedDaysAgo != null
+        ? { billingFinalizedAt: now - args.finalizedDaysAgo * day, billingFinalizedByName: "E2E Admin" }
+        : {}),
+      publicApprovalToken,
+      publicApprovalTokenExpiresAt: now + 14 * day,
+      createdAt: now - 70 * day,
+      updatedAt: now,
+    });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "equipment_type",
+      order: 0,
+      label: "E2E Past Due Line",
+      quantity: 1,
+      rateUsd: 200,
+      amountUsd: 200,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("events", {
+      title: `E2E Past Due Event ${now}`,
+      status: "ready",
+      visibility: "public",
+      publicToken: makeToken(),
+      invoiceId,
+      startAt: now - 40 * day - 4 * 60 * 60 * 1000,
+      endAt: now - 40 * day,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: false,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: true,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      createdAt: now - 70 * day,
+      updatedAt: now,
+    });
+    const invoice = await ctx.db.get(invoiceId);
+    const snapshot = await snapshotInvoice(ctx, invoice!);
+    await recordInvoiceRevision(ctx, invoiceId, snapshot, { kind: "approved", at: now - 70 * day });
+    if (args.firstFinalizedDaysAgo != null) {
+      await recordInvoiceRevision(ctx, invoiceId, snapshot, { kind: "final", at: now - args.firstFinalizedDaysAgo * day });
+    }
+    if (args.finalizedDaysAgo != null && args.finalizedDaysAgo !== args.firstFinalizedDaysAgo) {
+      await recordInvoiceRevision(ctx, invoiceId, snapshot, { kind: "final", at: now - args.finalizedDaysAgo * day });
+    }
+    return { invoiceId, invoiceNumber, dueDate, path: `/event/${publicApprovalToken}` };
+  },
+});
+
+/**
  * Test-only: a client-approved quote with a discount and stamped crew lines
  * (crew names in the labels). Approved at $1,000 − $40 = $960, with its
  * approved version pinned, and still an estimate so the editor can change it.
