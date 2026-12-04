@@ -49,6 +49,11 @@ export function invoiceDueEndMs(
   return dueAt == null ? null : dueAt + 15 * 60 * 60 * 1000;
 }
 
+/**
+ * When payment is due. The invoice's due date always wins, even when it falls
+ * before payment opened: it is the date the client sees on the invoice, so it
+ * is what late fees count from. Without one, payment is due when it opens.
+ */
 export function getPaymentDueAt(
   invoice: Pick<
     Doc<"invoices">,
@@ -57,21 +62,21 @@ export function getPaymentDueAt(
   event: Pick<Doc<"events">, "timezone"> | null,
 ) {
   const timezone = event?.timezone || EVENT_TIMEZONE;
-  const opensAt = getPaymentProofOpensAt(invoice);
   const dueFromInvoice = invoice.dueDate ? parseDueDateString(invoice.dueDate, timezone) : null;
-  if (dueFromInvoice && opensAt != null && dueFromInvoice > opensAt) return dueFromInvoice;
-  if (opensAt != null) return opensAt;
-  if (dueFromInvoice) return dueFromInvoice;
-  return Date.now();
+  if (dueFromInvoice != null) return dueFromInvoice;
+  return getPaymentProofOpensAt(invoice) ?? Date.now();
 }
 
+/**
+ * $25 for every full 30 days past due: the first fee lands 30 days after the
+ * due date, which is also when the invoice turns overdue.
+ */
 export function computeLateFeeSummary(dueAt: number, nowMs: number = Date.now()): LateFeeSummary {
   const elapsed = Math.max(0, nowMs - dueAt);
-  const monthsSinceDue = Math.floor(elapsed / PAYMENT_GRACE_MONTH_MS);
-  const monthsLate = Math.max(0, monthsSinceDue - 1);
+  const monthsLate = Math.floor(elapsed / PAYMENT_GRACE_MONTH_MS);
   const lateFeeUsd = monthsLate * LATE_FEE_USD_PER_MONTH;
   const overdueStartsAt = dueAt + PAYMENT_GRACE_MONTH_MS;
-  const isOverdue = nowMs > overdueStartsAt;
+  const isOverdue = monthsLate > 0;
   const weeksUntilLateFee =
     nowMs < overdueStartsAt ? Math.max(0, Math.ceil((overdueStartsAt - nowMs) / WEEK_MS)) : 0;
 
@@ -82,6 +87,27 @@ export function computeLateFeeSummary(dueAt: number, nowMs: number = Date.now())
     weeksUntilLateFee,
     monthsLate,
   };
+}
+
+/**
+ * Finalizing needs a new due date when the current one passed before payment
+ * ever opened: the client couldn't have paid on time, and late fees count from
+ * the due date. Re-finalizing an invoice the client could already pay (say,
+ * after a discount) keeps its due date, so a late payer stays late.
+ */
+export function finalizeNeedsNewDueDate(args: {
+  invoice: Pick<Doc<"invoices">, "dueDate" | "paymentOpenedEarlyAt">;
+  /** When the invoice was first finalized, if ever; it may have been reopened since. */
+  firstFinalizedAt: number | null;
+  nowMs: number;
+  timezone?: string;
+}): boolean {
+  const dueEnd = invoiceDueEndMs(args.invoice, args.timezone);
+  if (dueEnd == null || dueEnd > args.nowMs) return false;
+  const openedAt = [args.firstFinalizedAt, args.invoice.paymentOpenedEarlyAt].filter(
+    (value): value is number => value != null,
+  );
+  return !openedAt.some((at) => at < dueEnd);
 }
 
 export function isSubmissionActive(
