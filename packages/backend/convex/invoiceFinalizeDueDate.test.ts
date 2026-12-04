@@ -76,9 +76,11 @@ test("first finalize after the due date passed needs a new due date", async () =
     staff.mutation(api.invoices.finalizeBilling, { id: invoiceId, dueDate: dayKey(-1) }),
   ).rejects.toThrow(/today or later/);
   const nextYear = new Date().getUTCFullYear() + 1;
-  await expect(
-    staff.mutation(api.invoices.finalizeBilling, { id: invoiceId, dueDate: `${nextYear}-02-31` }),
-  ).rejects.toThrow(/today or later/);
+  for (const impossible of [`${nextYear}-02-31`, `${nextYear}-13-01`, `${nextYear}-01-32`, `${nextYear}-02-00`]) {
+    await expect(
+      staff.mutation(api.invoices.finalizeBilling, { id: invoiceId, dueDate: impossible }),
+    ).rejects.toThrow(/today or later/);
+  }
 
   const newDue = dayKey(30);
   await staff.mutation(api.invoices.finalizeBilling, { id: invoiceId, dueDate: newDue });

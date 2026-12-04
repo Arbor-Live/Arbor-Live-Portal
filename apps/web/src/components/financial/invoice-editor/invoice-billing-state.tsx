@@ -185,6 +185,11 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
         title={`Finalize ${invoice.invoiceNumber} at ${formatUsd(invoice.totalUsd)}?`}
         oldDueDate={invoice.dueDate}
         onConfirm={async (dueDate) => {
+          // The dialog can open after a refused finalize, and staff may have edited since.
+          if (draft.isDraftDirty) {
+            notify.error("Save or discard your changes before finalizing.");
+            return false;
+          }
           try {
             const result = await finalizeBilling({ id: invoiceId, dueDate });
             draft.adoptSavedDueDate(dueDate);
