@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/convex-api";
-import { getConvexErrorMessage } from "@/lib/convex-error";
+import { getConvexAppErrorData, getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
 import { INVOICE_DUE_DAYS_AFTER_EVENT } from "@/lib/invoice-due-date";
 import { notify } from "@/lib/notify";
@@ -79,6 +79,11 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
         result.number ? `Finalized as version ${result.number}. Payment is open.` : "Already finalized.",
       );
     } catch (error) {
+      // The due date can pass while the editor is open, after the check above ran.
+      if (getConvexAppErrorData(error)?.code === "INVOICE_DUE_DATE_PASSED") {
+        setNewDueDateOpen(true);
+        return;
+      }
       notify.error(getConvexErrorMessage(error, "Could not finalize the invoice."));
     }
   }
@@ -174,11 +179,11 @@ export function InvoiceBillingState({ draft }: { draft: InvoiceDraft }) {
         Finalize invoice
       </Button>
       <FinalizeWithNewDueDateDialog
+        key={String(newDueDateOpen)}
         open={newDueDateOpen}
         onOpenChange={setNewDueDateOpen}
         title={`Finalize ${invoice.invoiceNumber} at ${formatUsd(invoice.totalUsd)}?`}
         oldDueDate={invoice.dueDate}
-        now={now}
         onConfirm={async (dueDate) => {
           try {
             const result = await finalizeBilling({ id: invoiceId, dueDate });
@@ -273,24 +278,23 @@ function FinalizeWithNewDueDateDialog({
   onOpenChange,
   title,
   oldDueDate,
-  now,
   onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   oldDueDate: string | undefined;
-  now: number;
   onConfirm: (dueDate: string) => Promise<boolean>;
 }) {
-  const today = pacificDateKey(now);
+  const [openedAt] = useState(() => Date.now());
+  const today = pacificDateKey(openedAt);
   const [dueDate, setDueDate] = useState(() =>
-    pacificDateKey(addPacificCalendarDays(now, INVOICE_DUE_DAYS_AFTER_EVENT)),
+    pacificDateKey(addPacificCalendarDays(openedAt, INVOICE_DUE_DAYS_AFTER_EVENT)),
   );
   const [saving, setSaving] = useState(false);
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && dueDate >= today;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <DialogContent className="sm:max-w-md" data-testid="finalize-new-due-date-dialog">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -311,7 +315,7 @@ function FinalizeWithNewDueDateDialog({
           />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button

@@ -2070,7 +2070,10 @@ export const finalizeBilling = mutation({
       const now = Date.now();
       const newDueDate = args.dueDate?.trim();
       if (newDueDate) {
-        const dueEnd = /^\d{4}-\d{2}-\d{2}$/.test(newDueDate) ? invoiceDueEndMs({ dueDate: newDueDate }) : null;
+        const isCalendarDate =
+          /^\d{4}-\d{2}-\d{2}$/.test(newDueDate) &&
+          new Date(`${newDueDate}T00:00:00Z`).toISOString().slice(0, 10) === newDueDate;
+        const dueEnd = isCalendarDate ? invoiceDueEndMs({ dueDate: newDueDate }) : null;
         if (dueEnd == null || dueEnd <= now) {
           appError("INVOICE_DUE_DATE_INVALID", "Pick a due date of today or later.");
         }
