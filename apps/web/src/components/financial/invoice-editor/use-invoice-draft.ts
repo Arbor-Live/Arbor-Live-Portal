@@ -692,11 +692,12 @@ export function useInvoiceDraft({
    */
   const adoptSavedDueDate = useCallback(
     (dueDate: string) => {
-      if (!isDraftDirty) baselineSignaturePendingRef.current = true;
+      // An invalid draft has no signature, so it can't be shown to match the save.
+      if (!isDraftDirty && draftSignature) baselineSignaturePendingRef.current = true;
       setDueDateTouched(true);
       setField("dueDate", dueDate);
     },
-    [isDraftDirty, setField],
+    [draftSignature, isDraftDirty, setField],
   );
 
   useEffect(() => {
