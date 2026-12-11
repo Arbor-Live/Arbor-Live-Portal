@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@arbor/rider-document": "workspace:*",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
