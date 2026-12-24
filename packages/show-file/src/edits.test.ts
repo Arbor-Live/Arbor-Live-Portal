@@ -252,6 +252,35 @@ describe("patch edits", () => {
     expect(live(plan, "vox.lead#0").label).toBe("Lead");
   });
 
+  it("seats a stereo row on box B's free pair before collapsing it on box A", () => {
+    const busy = band("Busy", "headliner", [
+      ...Array.from({ length: 15 }, (_, i) =>
+        input({ id: `m${i}`, channel: i + 1, source: `Vox ${i + 1}`, sourceKey: "vox.bgv" }),
+      ),
+      input({ id: "pb", channel: 16, source: "Tracks", sourceKey: "pb", stereo: true }),
+    ]);
+    const allocation = allocateEventPatch([busy], { secondSnake: true });
+    const tracks = portForRow(allocation, "pb#0")!;
+    expect(tracks.snake).toBe("B");
+    expect(tracks.stereo).toBe(true);
+    // Moving something afterwards keeps the pair where it is.
+    const plan = applyPatchEdit(
+      { secondSnake: true },
+      { type: "move", key: "vox.bgv#0", snake: "B", port: 16 },
+      allocation,
+    );
+    const after = portForRow(allocateEventPatch([busy], plan), "pb#0")!;
+    expect([after.snake, after.port, after.stereo]).toEqual(["B", tracks.port, true]);
+  });
+
+  it("keeps a pinned stereo row on its socket, mono, when no pair fits there", () => {
+    const plan: PatchPlan = { secondSnake: false, edits: { rows: [{ key: "keys#0", snake: "A", port: 16 }] } };
+    const allocation = allocate(plan);
+    const keys = portForRow(allocation, "keys#0")!;
+    expect([keys.port, keys.stereo]).toEqual([16, false]);
+    expect(allocation.warnings.some((w) => w.startsWith("Keys runs mono on socket 16"))).toBe(true);
+  });
+
   it("describes edits in plain words", () => {
     const allocation = allocate(DEFAULT_PATCH_PLAN);
     expect(describePatchEdit({ type: "rename", key: "vox.lead#0", name: "Maya" }, allocation)).toBe(

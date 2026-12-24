@@ -84,7 +84,8 @@ Rules worth knowing:
   all just patch.
 - **Stereo is honoured wherever the rider asked for it.** A stereo row takes a
   legal pair (adjacent, starting on an odd socket: 1-2, 3-4, 5-6 …) while one is
-  free. Only when no legal pair remains does a row collapse to mono, and the
+  free — on the second snake too, before anything on box A collapses. Only
+  when no legal pair remains does a row collapse to mono, and the
   allocator names what collapsed.
 - **Every socket owns a channel.** Socket N patches strip N (box A 1–16, box B
   17–32); a stereo pair shares the odd socket's strip. There are no "strip-less"

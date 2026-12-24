@@ -158,10 +158,15 @@ export function allocateEventPatch(
     const placed = placer.pin(row, row.pin.port);
     if (!placed) {
       warnings.push(
-        `${row.name} could not take socket ${portLabel(row.pin.snake, row.pin.port)}${row.stereo ? " (a stereo pair needs an odd socket and its neighbour free)" : " (already taken)"} — placed automatically.`,
+        `${row.name} could not take socket ${portLabel(row.pin.snake, row.pin.port)} (already taken) — placed automatically.`,
       );
       flowing.push(row);
       continue;
+    }
+    if (row.stereo && !placed.stereo) {
+      warnings.push(
+        `${row.name} runs mono on socket ${portLabel(row.pin.snake, row.pin.port)} — a stereo pair needs an odd socket with its neighbour free.`,
+      );
     }
     perSnake.get(row.pin.snake)!.push(placed);
   }
@@ -173,7 +178,9 @@ export function allocateEventPatch(
     const taken = perSnake.get(snake)!;
     while (cursor < flowing.length) {
       const row = flowing[cursor]!;
-      const placed = box.place(row);
+      // Only the last box breaks a stereo row to mono; an earlier one hands it
+      // on, so a free pair down the chain is used before anything collapses.
+      const placed = box.place(row, { collapse: snake === snakes[snakes.length - 1] });
       if (!placed) {
         // This box is full. A later box can take the row; the last one cannot.
         if (snake === snakes[snakes.length - 1]) {
@@ -547,7 +554,7 @@ class BoxPlacer {
   private readonly occupied = new Set<number>();
   constructor(private readonly snake: SnakeId) {}
 
-  place(row: NightRow): PlacedRow | undefined {
+  place(row: NightRow, options: { collapse?: boolean } = {}): PlacedRow | undefined {
     if (row.stereo) {
       // A stereo pair needs two adjacent sockets; A.8's talkback breaks the
       // 7–8 pair, so a stereo row slides to the next legal pair instead.
@@ -557,6 +564,7 @@ class BoxPlacer {
         this.occupied.add(start + 1);
         return this.row(row, start, true);
       }
+      if (options.collapse === false) return undefined;
     }
     const single = this.nextSingle();
     if (single === undefined) return undefined;
@@ -569,8 +577,11 @@ class BoxPlacer {
     if (!Number.isInteger(port) || port < 1 || port > BOX_CAPACITY) return undefined;
     if (this.occupied.has(port)) return undefined;
     if (row.stereo) {
+      // Pinned where no pair fits (an even socket, a taken neighbour): keep the
+      // socket and run mono, so a frozen layout never jumps.
       if (port % 2 === 0 || port + 1 > BOX_CAPACITY || this.occupied.has(port + 1)) {
-        return undefined;
+        this.occupied.add(port);
+        return this.row(row, port, false);
       }
       this.occupied.add(port);
       this.occupied.add(port + 1);
