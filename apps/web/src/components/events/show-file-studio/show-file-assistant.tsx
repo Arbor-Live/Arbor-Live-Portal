@@ -86,6 +86,8 @@ export function ShowFileAssistant({
       apply(quick, label);
       setText("");
       setProposal(null);
+      // Done: hand the keyboard back to the Studio rather than reopening tips.
+      inputRef.current?.blur();
       toast.success(label, { action: { label: "Undo", onClick: () => undo() } });
       return;
     }
@@ -117,6 +119,7 @@ export function ShowFileAssistant({
     );
     setProposal(null);
     setText("");
+    inputRef.current?.blur();
   }
 
   const open = Boolean(proposal || error || busy || (focused && !text && suggestions.length > 0));
@@ -151,7 +154,9 @@ export function ShowFileAssistant({
               setError(null);
             }}
             onFocus={() => setFocused(true)}
-            onBlur={() => setTimeout(() => setFocused(false), 150)}
+            // Suggestion buttons keep focus (mousedown is prevented), so any
+            // real blur — a dialog opening, a click elsewhere — closes the tips.
+            onBlur={() => setFocused(false)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 setProposal(null);
