@@ -10,8 +10,6 @@ import { sortScheduleBlocksByTime } from "@/lib/event-schedule-blocks";
 import { SCHEDULE_BLOCK_TYPES } from "@/lib/schedule-block-types";
 
 export {
-  applyScheduleBlockEndChange,
-  applyScheduleBlockStartChange,
   createScheduleBlockDraft,
   DEFAULT_SCHEDULE_BLOCK_DURATION_MS,
   sortScheduleBlocksByTime,

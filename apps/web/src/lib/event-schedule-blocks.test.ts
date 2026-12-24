@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyScheduleBlockEndChange,
-  applyScheduleBlockStartChange,
   createScheduleBlockDraft,
   sortScheduleBlocksByTime,
 } from "./event-schedule-blocks";
@@ -55,35 +53,6 @@ describe("createScheduleBlockDraft", () => {
       startsAt: "2026-10-15T10:00",
       endsAt: "2026-10-15T11:00",
     });
-  });
-});
-
-describe("schedule block start/end coupling", () => {
-  it("sets end to start + 1 hour when end is empty", () => {
-    const next = applyScheduleBlockStartChange(
-      block({ startsAt: "", endsAt: "" }),
-      "2026-10-15T18:00",
-    );
-    expect(next.startsAt).toBe("2026-10-15T18:00");
-    expect(next.endsAt).toBe("2026-10-15T19:00");
-  });
-
-  it("sets start to end - 1 hour when start is empty", () => {
-    const next = applyScheduleBlockEndChange(
-      block({ startsAt: "", endsAt: "" }),
-      "2026-10-15T21:00",
-    );
-    expect(next.startsAt).toBe("2026-10-15T20:00");
-    expect(next.endsAt).toBe("2026-10-15T21:00");
-  });
-
-  it("preserves a custom duration when start moves", () => {
-    const next = applyScheduleBlockStartChange(
-      block({ startsAt: "2026-10-15T18:00", endsAt: "2026-10-15T21:00" }),
-      "2026-10-15T19:00",
-    );
-    expect(next.startsAt).toBe("2026-10-15T19:00");
-    expect(next.endsAt).toBe("2026-10-15T22:00");
   });
 });
 

@@ -76,39 +76,3 @@ export function createScheduleBlockDraft(args: {
     notes: "",
   };
 }
-
-export function applyScheduleBlockStartChange<T extends ScheduleBlockTimeDraft>(
-  block: T,
-  nextStartsAt: string,
-): T {
-  const prevStart = pacificDateTimeInputToMs(block.startsAt);
-  const prevEnd = pacificDateTimeInputToMs(block.endsAt);
-  const nextStart = pacificDateTimeInputToMs(nextStartsAt);
-  if (nextStart == null) return { ...block, startsAt: nextStartsAt };
-  const durationMs =
-    prevStart != null && prevEnd != null && prevEnd > prevStart
-      ? prevEnd - prevStart
-      : DEFAULT_SCHEDULE_BLOCK_DURATION_MS;
-  return {
-    ...block,
-    startsAt: nextStartsAt,
-    endsAt: toPacificDateTimeInput(nextStart + durationMs),
-  };
-}
-
-export function applyScheduleBlockEndChange<T extends ScheduleBlockTimeDraft>(
-  block: T,
-  nextEndsAt: string,
-): T {
-  const prevStart = pacificDateTimeInputToMs(block.startsAt);
-  const nextEnd = pacificDateTimeInputToMs(nextEndsAt);
-  if (nextEnd == null) return { ...block, endsAt: nextEndsAt };
-  if (prevStart == null || nextEnd <= prevStart) {
-    return {
-      ...block,
-      startsAt: toPacificDateTimeInput(nextEnd - DEFAULT_SCHEDULE_BLOCK_DURATION_MS),
-      endsAt: nextEndsAt,
-    };
-  }
-  return { ...block, endsAt: nextEndsAt };
-}
