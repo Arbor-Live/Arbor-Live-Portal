@@ -30,7 +30,11 @@ export type PatchEditOp =
   | { type: "restore"; key: string }
   /** Drop every hand edit on one row. */
   | { type: "reset"; key: string }
-  | { type: "addCustom"; input: CustomInput }
+  /**
+   * Add a write-in. With `at`, it goes on that socket and the rest of the
+   * layout freezes where it is first, so nothing else shifts to make room.
+   */
+  | { type: "addCustom"; input: CustomInput; at?: { snake: SnakeId; port: number } }
   | { type: "updateCustom"; id: string; patch: Partial<Omit<CustomInput, "id">> }
   | { type: "setSecondSnake"; on: boolean }
   | { type: "setScopeScenes"; on: boolean }
@@ -88,11 +92,23 @@ export function applyPatchEdit(
       return finish(plan, { ...edits, rows: edits.rows.map(unpin) });
     case "resetAll":
       return finish(plan, { rows: [], custom: [] });
-    case "addCustom":
-      return finish(plan, {
-        ...edits,
-        custom: [...edits.custom.filter((entry) => entry.id !== op.input.id), sanitizeCustom(op.input)],
-      });
+    case "addCustom": {
+      const input = sanitizeCustom(op.input);
+      const custom = [...edits.custom.filter((entry) => entry.id !== input.id), input];
+      if (!op.at) return finish(plan, { ...edits, custom });
+      // Freeze what is on screen, then seat the write-in; a channel already on
+      // that socket is unpinned and finds the next free one.
+      const port = input.stereo && op.at.port % 2 === 0 ? op.at.port - 1 : op.at.port;
+      const width = input.stereo ? 2 : 1;
+      let rows = freezeLayout({ ...edits, custom }, allocation);
+      for (const live of allocation.ports) {
+        if (!live.used || live.snake !== op.at.snake) continue;
+        if (live.port < port || live.port >= port + width) continue;
+        rows = patchRow(rows, live.rowKey, unpin);
+      }
+      rows = patchRow(rows, customRowKey(input.id), (edit) => ({ ...edit, snake: op.at!.snake, port }));
+      return finish(plan, rows);
+    }
     case "updateCustom":
       return finish(plan, {
         ...edits,
@@ -181,11 +197,7 @@ function moveRow(
   const port = moving.stereo && op.port % 2 === 0 ? op.port - 1 : op.port;
   if (moving.snake === op.snake && moving.port === port) return edits;
 
-  const pins = new Map<string, { snake: SnakeId; port: number } | null>();
-  for (const live of allocation.ports) {
-    if (!live.used || live.strip === null || !live.rowKey) continue;
-    pins.set(live.rowKey, { snake: live.snake, port: live.port });
-  }
+  const pins = new Map<string, { snake: SnakeId; port: number } | null>(livePins(allocation));
 
   const width = moving.stereo ? 2 : 1;
   const target = new Set(Array.from({ length: width }, (_, i) => port + i));
@@ -210,6 +222,25 @@ function moveRow(
     next = patchRow(next, key, (edit) =>
       pin ? { ...edit, snake: pin.snake, port: pin.port } : unpin(edit),
     );
+  }
+  return next;
+}
+
+/** Every live row at the socket it sits on now. */
+function livePins(allocation: EventPatchAllocation): Array<[string, { snake: SnakeId; port: number }]> {
+  return allocation.ports
+    .filter((live) => live.used && live.strip !== null && live.rowKey)
+    .map((live) => [live.rowKey, { snake: live.snake, port: live.port }]);
+}
+
+/** Pin every live row where it sits, so the next change moves nothing else. */
+function freezeLayout(
+  edits: Required<PatchEdits>,
+  allocation: EventPatchAllocation,
+): Required<PatchEdits> {
+  let next = edits;
+  for (const [key, pin] of livePins(allocation)) {
+    next = patchRow(next, key, (edit) => ({ ...edit, snake: pin.snake, port: pin.port }));
   }
   return next;
 }
@@ -307,7 +338,9 @@ export function describePatchEdit(op: PatchEditOp, allocation?: EventPatchAlloca
     case "reset":
       return `Reset ${name(op.key)} to the rider`;
     case "addCustom":
-      return `Add ${op.input.name.trim() || "a write-in"}${op.input.stereo ? " (stereo)" : ""}`;
+      return `Add ${op.input.name.trim() || "a write-in"}${op.input.stereo ? " (stereo)" : ""}${
+        op.at ? ` on ${SNAKE_SHORT_LABEL[op.at.snake]} socket ${portLabel(op.at.snake, op.at.port)}` : ""
+      }`;
     case "updateCustom":
       return `Edit ${name(customRowKey(op.id))}`;
     case "setSecondSnake":

@@ -201,6 +201,20 @@ describe("patch edits", () => {
     expect(pkg.preview.some((row) => row.name === "Host mic")).toBe(true);
   });
 
+  it("adds a write-in on a socket without shifting anything else", () => {
+    const before = allocate(DEFAULT_PATCH_PLAN);
+    const plan = edit(DEFAULT_PATCH_PLAN, {
+      type: "addCustom",
+      input: { id: "host", name: "Host mic", sourceKey: "vox.mc" },
+      at: { snake: "A", port: 16 },
+    });
+    const after = allocate(plan);
+    expect(portForRow(after, "custom:host")!.port).toBe(16);
+    for (const port of before.ports.filter((p) => p.used && p.strip !== null)) {
+      expect(portForRow(after, port.rowKey)!.port).toBe(port.port);
+    }
+  });
+
   it("limits a write-in to the sets that use it", () => {
     const plan = edit(DEFAULT_PATCH_PLAN, {
       type: "addCustom",
