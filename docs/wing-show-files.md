@@ -2,11 +2,11 @@
 
 Arbor generates a Behringer WING show package for an event from the performers'
 technical riders: one `.show` index, a night baseline `Default.snap`, and one
-`.snap` scene per band. Crew download it from **Event → Night rider → Download
-show file**.
+`.snap` scene per band. Crew build, edit and download it on the event's
+**Show file** tab (the Show File Studio).
 
-Code lives in [`packages/show-file/`](../packages/show-file/); the Events UI is
-`apps/web/src/components/events/`; the download actions are
+Code lives in [`packages/show-file/`](../packages/show-file/); the Studio is
+`apps/web/src/components/events/show-file-studio/`; the download actions are
 `packages/backend/convex/eventShowFileDownload.ts` and
 `eventNightRiderDownload.ts`.
 
@@ -348,14 +348,12 @@ touch my EQ"). Gain protection does not depend on it.
 ## Other consoles (X32 / M32, X Air / XR18)
 
 The same allocation also renders for the two smaller desks. The **Show file**
-panel on the Night rider card picks the desk and shows a pre-download report —
-a summary line, any losses, and a channel-by-channel preview (span, name,
-target socket, stereo/48V flags, bands using it) — before the download. The
-report is the same build as the archive, run with `archive: false`
-(`previewByEventId`); the download packs `-show.zip`, `-x32.zip` or
-`-xr18.zip`. Code: `packages/show-file/src/x32.ts` and `xair.ts`, with
+tab's desk picker chooses the target; the Studio's night panel lists whatever
+that desk adds to the warnings (from `previewByEventId`, the same build as the
+archive run with `archive: false`), and Download packs `-show.zip`, `-x32.zip`
+or `-xr18.zip`. Code: `packages/show-file/src/x32.ts` and `xair.ts`, with
 colour/icon translation in `palette.ts`; UI in
-`apps/web/src/components/events/event-show-file-panel.tsx`.
+`apps/web/src/components/events/show-file-studio/`.
 
 - **X32 / M32** — the rig is already AES50 A, so a channel maps straight to its
   socket: Snake A ports 1–16 → channels 1–16, Snake B → 17–32, fed by

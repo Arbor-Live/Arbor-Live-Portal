@@ -242,7 +242,7 @@ export function ShowFileStudio({
             </ToggleGroup>
           </div>
 
-          {scene ? <SceneLegend /> : null}
+          {scene && view === "faceplate" ? <SceneLegend /> : null}
 
           {view === "faceplate" ? (
             <StageBoxFaceplate

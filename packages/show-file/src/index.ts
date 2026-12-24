@@ -52,6 +52,7 @@ export {
   countPatchEdits,
   customIdFromKey,
   describePatchEdit,
+  isLayoutPinned,
   newCustomInputId,
   portForRow,
 } from "./edits";
