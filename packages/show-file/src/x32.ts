@@ -172,7 +172,7 @@ export function x32Channels(
         used: port.used,
         muted: fileStem === null ? true : !port.bandLabels[fileStem],
         color: port.used
-          ? wingColToX32(style.col)
+          ? wingColToX32(port.color ?? style.col)
           : wingColToX32(sock?.col as number | undefined),
         icon: port.used
           ? wingIconToX32(style.icon)

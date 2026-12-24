@@ -64,6 +64,14 @@ export const GROUP_STYLE: Record<RiderSourceFamily, { col: number; icon: number 
   utility: { col: 18, icon: 0 },
 };
 
+/** Every desk group, in desk order — what a row can be moved into. */
+export const DESK_GROUP_ORDER: readonly RiderSourceFamily[] = GROUP_ORDER;
+
+/** The DCA name a group takes on the desk ("Tracks" for playback). */
+export function deskGroupLabel(id: RiderSourceFamily): string {
+  return GROUP_DCA_LABEL[id] ?? RIDER_SOURCE_FAMILY_LABELS[id];
+}
+
 export const VOCAL_FX_DCA_STYLE = { col: 5, icon: 6 };
 export const MELODY_DCA_STYLE = { col: 8, icon: 9 };
 
@@ -143,8 +151,12 @@ export function firstFreeDca(usedSlots: number[]): number {
  * numbering stays dense.
  */
 export function deskGroupsFor(inputs: RiderInputChannel[]): DeskGroup[] {
-  const present = new Set<RiderSourceFamily>();
-  for (const input of inputs) present.add(sourceFamilyFor(input));
+  return deskGroupsForFamilies(inputs.map(sourceFamilyFor));
+}
+
+/** Desk groups for the families present (a hand-moved row counts where it went). */
+export function deskGroupsForFamilies(families: Iterable<RiderSourceFamily>): DeskGroup[] {
+  const present = new Set<RiderSourceFamily>(families);
 
   const groups: DeskGroup[] = [];
   let nextDca = 1;

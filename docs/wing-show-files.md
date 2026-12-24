@@ -71,7 +71,10 @@ Ports are box-relative; on the second, daisy-chained box add 16 for the socket.
 
 Rules worth knowing:
 
-- **48V only on overheads.** A rider asking for phantom on a kick does not get it.
+- **48V defaults to overheads only.** A rider asking for phantom on a kick does
+  not get it. The crew can switch 48V on for any other row in the Studio (a
+  condenser on an acoustic, a choir mic) — but never on a kick or snare; the
+  allocator refuses that and says so.
 - **Inputs pack in the rider's own order.** The night list is the union of every
   band's channels, merged by role and instance and laid out in the order the
   bands wrote them — not a fixed template. Free-text labels never split a shared
@@ -94,6 +97,36 @@ Rules worth knowing:
   16-socket box even so, the one-snake control is disabled and the crew is told
   to drop an input or run the second snake. `EventPatchAllocation.fitsOneBox`
   carries this.
+
+### Hand edits
+
+The patch starts generated and stays editable. `events.patchPlan.edits`
+(`PatchEdits` in `types.ts`) layers the crew's changes over the allocation —
+the riders still drive it, so a rider change flows through and an edit whose
+row disappeared simply stops applying.
+
+- **Rows are addressed by key**, `PortAssignment.rowKey`: `sourceKey#instance`
+  for a mapped input (`vox.lead#0`), `name:<normalized>` for an unmapped one,
+  `custom:<id>` for a write-in.
+- **Row edits**: desk name (16 chars), pinned socket, forced stereo/mono, 48V,
+  desk group (DCA), WING colour, or removed from tonight's patch (reported in
+  `EventPatchAllocation.removed` so it can be put back).
+- **Write-ins** (`CustomInput`) are inputs no rider lists — a host mic, a
+  laptop. Each is a synthetic rider channel with an optional catalogue
+  `sourceKey`, so it classifies, groups, colours and packs like any rider row,
+  and is live in every set unless limited to some bands.
+- **Pins seat first**, in packing order; everything else packs around them. A
+  pin that cannot land (taken, an even socket for a stereo row, a box not out
+  tonight) falls back to automatic placement with a warning.
+- **Moving freezes the layout.** `applyPatchEdit` (`edits.ts`) pins every live
+  row to its current socket on the first move, so one drag never reshuffles the
+  rest; a same-width occupant swaps into the vacated socket. `repack` clears
+  pins; `resetAll` returns to exactly what the riders generate.
+
+All edits are plain data (`PatchEditOp`) so the Studio, its undo stack and the
+assistant apply them the same way. Because the edits live in `patchPlan`, the
+brief, the night rider PDF, the faceplates and every desk download read them
+with no extra plumbing.
 
 ### Groups and desk pages
 

@@ -110,8 +110,9 @@ function applyAllocation(
   for (const port of allocation.ports) {
     // Flex sockets carry anything (horns, percussion, tracks), so they wear
     // their group's colour rather than one catch-all swatch.
-    const style =
+    const base =
       port.family === "flex" ? GROUP_STYLE[port.groupId] : FAMILY_STYLE[port.family];
+    const style = { ...base, col: port.color ?? base.col };
     const socket = socketFor(snap, port);
     if (socket) {
       if (port.used) {
@@ -119,8 +120,9 @@ function applyAllocation(
         socket.mode = port.stereo ? "ST" : "M";
         socket.col = style.col;
         socket.icon = style.icon;
-        // Hard rule: phantom only on OH ports.
-        socket.vph = port.family === "oh" && port.phantom;
+        // The allocator owns the 48V rule (overheads, plus what the crew
+        // switched on — never a kick or snare).
+        socket.vph = port.phantom;
       } else {
         socket.name = "";
         socket.mode = "M";

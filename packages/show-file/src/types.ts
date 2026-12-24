@@ -1,8 +1,8 @@
 import type {
   RiderInputChannel,
+  RiderSourceFamily,
   RiderMonitorMix,
   RiderBacklineItem,
-  RiderSourceFamily,
   RiderStage,
   RiderStageItem,
 } from "@arbor/rider-document";
@@ -84,9 +84,75 @@ export type PatchPlan = {
    * full recall — the escape hatch if a desk ignores the scope block.
    */
   scopeScenes?: boolean;
+  /**
+   * Hand edits layered over the auto-allocation: renames, socket pins, width,
+   * 48V, desk group, colour, dropped rows and write-in inputs. The patch is
+   * still generated from the riders every time; edits only steer it, so a rider
+   * change flows through and an edit whose row disappeared simply stops
+   * applying. See `edits.ts`.
+   */
+  edits?: PatchEdits;
+};
+
+/** One night row's hand edits. Unset fields keep the generated value. */
+export type PatchRowEdit = {
+  /** Night row key (`PortAssignment.rowKey`). */
+  key: string;
+  /** Desk / faceplate name. */
+  name?: string;
+  /** Pinned socket. The rest of the bill packs around it. */
+  snake?: SnakeId;
+  port?: number;
+  /** Force a stereo pair (true) or a mono socket (false). */
+  stereo?: boolean;
+  /**
+   * 48V. Overheads default on; any other row may be switched on except a kick
+   * or snare, which never get phantom.
+   */
+  phantom?: boolean;
+  /** Desk group (DCA) the row rolls up into. */
+  group?: RiderSourceFamily;
+  /** WING colour index (1–18) for the strip and socket. */
+  color?: number;
+  /** Left off the patch tonight (the socket frees up). */
+  removed?: boolean;
+};
+
+/**
+ * An input no rider lists — a host mic, a laptop, a spare vocal — written in by
+ * the crew. It patches like any rider row.
+ */
+export type CustomInput = {
+  /** Stable id; its night row key is `custom:<id>`. */
+  id: string;
+  name: string;
+  /** Role from the rider sources catalogue; drives family, group and colour. */
+  sourceKey?: string;
+  stereo?: boolean;
+  phantom?: boolean;
+  /** Captured by DI rather than a mic (faceplate tag). */
+  di?: boolean;
+  /** Band fileStems live on it; absent or empty means every set. */
+  bands?: string[];
+};
+
+export type PatchEdits = {
+  rows?: PatchRowEdit[];
+  custom?: CustomInput[];
 };
 
 export type PortAssignment = {
+  /**
+   * Night row this socket carries (`sourceKey#instance`, `name:…`, or
+   * `custom:<id>`) — what a `PatchRowEdit` targets. Empty on an unused socket.
+   */
+  rowKey: string;
+  /** True for a crew write-in rather than a rider channel. */
+  custom: boolean;
+  /** Which fields a hand edit changed on this row. */
+  edited: PatchEditField[];
+  /** WING colour override; absent means the family/group colour. */
+  color?: number;
   snake: SnakeId;
   port: number;
   /**
@@ -127,8 +193,21 @@ export type PortAssignment = {
   used: boolean;
 };
 
+export type PatchEditField =
+  | "name"
+  | "socket"
+  | "stereo"
+  | "phantom"
+  | "group"
+  | "color";
+
+/** A night row the crew took off the patch, so it can be put back. */
+export type RemovedRow = { key: string; name: string; bands: string[] };
+
 export type EventPatchAllocation = {
   ports: PortAssignment[];
+  /** Rows a hand edit dropped from tonight's patch. */
+  removed: RemovedRow[];
   warnings: string[];
   /** Bands in show order (support → other → headliner). */
   bandOrder: Array<{ bandName: string; fileStem: string }>;
