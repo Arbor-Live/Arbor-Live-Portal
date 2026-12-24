@@ -65,7 +65,7 @@ export function NightPanel({
               : plan.secondSnake
                 ? "Box A fills first; the rest continues on box B (A.17–32)."
                 : allocation.monoToFit.length > 0
-                  ? `${allocation.monoToFit.join(", ")} runs mono to fit one box.`
+                  ? `${allocation.monoToFit.join(", ")} run${allocation.monoToFit.length === 1 ? "s" : ""} mono to fit one box.`
                   : "Everything fits on one SD16."}
           </p>
         </div>
