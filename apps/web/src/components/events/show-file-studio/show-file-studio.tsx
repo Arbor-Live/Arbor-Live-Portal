@@ -10,6 +10,7 @@ import {
   CircleNotchIcon,
   DownloadSimpleIcon,
   FadersIcon,
+  FileArrowUpIcon,
   KeyboardIcon,
   WarningIcon,
 } from "@phosphor-icons/react";
@@ -40,6 +41,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ChannelInspector } from "@/components/events/show-file-studio/channel-inspector";
 import { ChannelList } from "@/components/events/show-file-studio/channel-list";
+import { DeskImportDialog } from "@/components/events/show-file-studio/desk-import-dialog";
 import { DeskLayersPreview, NightPanel } from "@/components/events/show-file-studio/night-panel";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
 import {
@@ -80,6 +82,11 @@ export function ShowFileStudio({
     target: null,
   });
   const [target, setTarget] = useState<ShowTarget>("wing");
+  const [deskImport, setDeskImport] = useState<{ open: boolean; file: File | null }>({
+    open: false,
+    file: null,
+  });
+  const [fileOver, setFileOver] = useState(false);
 
   const selectedPort = useMemo(
     () =>
@@ -154,7 +161,27 @@ export function ShowFileStudio({
   ].join(" · ");
 
   return (
-    <div className="space-y-4" data-testid="show-file-studio">
+    <div
+      className={cn("relative space-y-4", fileOver && "outline-2 outline-offset-4 outline-primary outline-dashed")}
+      data-testid="show-file-studio"
+      onDragOver={(event) => {
+        // A desk file dragged in from the desktop (not a channel being moved).
+        if (!canEdit || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setFileOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        setFileOver(false);
+      }}
+      onDrop={(event) => {
+        const file = event.dataTransfer.files?.[0];
+        if (!file) return;
+        event.preventDefault();
+        setFileOver(false);
+        setDeskImport({ open: true, file });
+      }}
+    >
       <div className="flex flex-wrap items-center gap-2 border bg-card px-3 py-2">
         <div className="flex items-center gap-1">
           <Button
@@ -188,6 +215,19 @@ export function ShowFileStudio({
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <ShortcutsHelp />
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Import names and settings from a desk file"
+              title="Import from the desk (.snap / .scn) — or drop the file here"
+              onClick={() => setDeskImport({ open: true, file: null })}
+              data-testid="desk-import-open"
+            >
+              <FileArrowUpIcon />
+            </Button>
+          ) : null}
           <Select value={target} onValueChange={(value) => setTarget(value as ShowTarget)}>
             <SelectTrigger className="h-8 w-[13.5rem] max-w-full" aria-label="Console">
               <SelectValue />
@@ -309,6 +349,15 @@ export function ShowFileStudio({
           )}
         </aside>
       </div>
+
+      <DeskImportDialog
+        open={deskImport.open}
+        onOpenChange={(open) => setDeskImport((current) => ({ open, file: open ? current.file : null }))}
+        eventId={eventId}
+        allocation={allocation}
+        apply={apply}
+        initialFile={deskImport.file}
+      />
 
       <WriteInDialog
         open={writeIn.open}

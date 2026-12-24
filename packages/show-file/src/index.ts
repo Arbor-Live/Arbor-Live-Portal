@@ -96,3 +96,5 @@ export {
   parseQuickCommand,
 } from "./assistant";
 export type { AssistantContext, AssistantRawOp } from "./assistant";
+export { deskChanges, readDeskFile } from "./desk-import";
+export type { DeskChange, DeskSnapshot, DeskSocket } from "./desk-import";
