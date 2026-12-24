@@ -226,7 +226,8 @@ describe("patch edits", () => {
     const repacked = edit(plan, { type: "repack" });
     expect(repacked.edits?.rows).toEqual([{ key: "gtr#0", name: "Strat" }]);
     expect(edit(plan, { type: "resetAll" }).edits).toBeUndefined();
-    expect(countPatchEdits(plan)).toBeGreaterThan(1);
+    // One drag pins the layout but counts as the rename only.
+    expect(countPatchEdits(plan)).toBe(1);
   });
 
   it("drops stale edits for rows no rider has any more, without failing", () => {

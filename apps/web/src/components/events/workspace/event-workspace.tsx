@@ -33,6 +33,7 @@ import { OverviewTab } from "@/components/events/workspace/tabs/overview-tab";
 import { ScheduleCrewTab } from "@/components/events/workspace/tabs/schedule-crew-tab";
 import { EquipmentTab } from "@/components/events/workspace/tabs/equipment-tab";
 import { LineupTab } from "@/components/events/workspace/tabs/lineup-tab";
+import { ShowFileTab } from "@/components/events/workspace/tabs/show-file-tab";
 import { BillingTab } from "@/components/events/workspace/tabs/billing-tab";
 import { PromoTab } from "@/components/events/workspace/tabs/promo-tab";
 
@@ -41,6 +42,7 @@ const TAB_PANELS: Record<EventEditorTabId, () => React.ReactNode> = {
   schedule: ScheduleCrewTab,
   equipment: EquipmentTab,
   artists: LineupTab,
+  "show-file": ShowFileTab,
   billing: BillingTab,
   promo: PromoTab,
 };

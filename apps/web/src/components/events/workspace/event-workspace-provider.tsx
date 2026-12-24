@@ -380,6 +380,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
         }
         if (tab === "billing" && !canSeeBilling) return false;
         if (isHash && (tab === "billing" || tab === "promo" || tab === "artists")) return false;
+        // The show file is built from the lineup's riders, for events with a stage.
+        if (tab === "show-file" && (isHash || !eventTypeHasLogistics(draft.eventType))) return false;
         return true;
       }),
     [draft.eventType, canSeeBilling, isHash],

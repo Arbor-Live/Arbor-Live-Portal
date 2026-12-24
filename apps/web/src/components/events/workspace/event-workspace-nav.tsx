@@ -2,6 +2,7 @@
 
 import {
   CalendarDotsIcon,
+  FadersIcon,
   MegaphoneIcon,
   MicrophoneStageIcon,
   PackageIcon,
@@ -24,6 +25,7 @@ const TAB_ICONS: Record<EventEditorTabId, Icon> = {
   schedule: CalendarDotsIcon,
   equipment: PackageIcon,
   artists: MicrophoneStageIcon,
+  "show-file": FadersIcon,
   billing: ReceiptIcon,
   promo: MegaphoneIcon,
 };

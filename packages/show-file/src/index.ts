@@ -27,7 +27,14 @@ export type {
   StageBoxPort,
   WingSnap,
 } from "./types";
-export { SHOW_TARGETS, SHOW_TARGET_LABEL, showTargetDesk } from "./palette";
+export {
+  SHOW_TARGETS,
+  SHOW_TARGET_LABEL,
+  WING_COLOR_SWATCHES,
+  portWingColor,
+  showTargetDesk,
+  wingColorHex,
+} from "./palette";
 export { buildX32Scene } from "./x32";
 export type { ConsoleScene } from "./x32";
 export { buildXAirScene } from "./xair";

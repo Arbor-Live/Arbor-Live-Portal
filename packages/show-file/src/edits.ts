@@ -264,9 +264,21 @@ function finish(plan: PatchPlan, edits: Required<PatchEdits>): PatchPlan {
   };
 }
 
-/** How many rows and write-ins the crew has touched. */
+/**
+ * How many rows and write-ins the crew has changed. A socket pin alone does
+ * not count: one drag pins the whole layout, which is one decision, not
+ * thirty edits (see `isLayoutPinned`).
+ */
 export function countPatchEdits(plan: PatchPlan | null | undefined): number {
-  return (plan?.edits?.rows?.length ?? 0) + (plan?.edits?.custom?.length ?? 0);
+  const rows = (plan?.edits?.rows ?? []).filter((edit) =>
+    Object.keys(edit).some((field) => field !== "key" && field !== "snake" && field !== "port"),
+  );
+  return rows.length + (plan?.edits?.custom?.length ?? 0);
+}
+
+/** Whether any row is pinned to a socket (the layout was arranged by hand). */
+export function isLayoutPinned(plan: PatchPlan | null | undefined): boolean {
+  return (plan?.edits?.rows ?? []).some((edit) => edit.snake !== undefined);
 }
 
 /** One line for the undo history and the assistant's preview ("Rename Vox 1 → Maya"). */
