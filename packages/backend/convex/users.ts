@@ -2,7 +2,7 @@ import { hashPassword } from "better-auth/crypto";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   assertAdminMayPreviewOrganization,
@@ -3616,10 +3616,9 @@ export const updateMemberBandRole = mutation({
   },
 });
 
-export const backfillUserAdminDefaults = mutation({
+export const backfillUserAdminDefaults = internalMutation({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
     const defaultOrg = await resolveOrCreateOrganization(ctx, "Arbor Live");
     const now = Date.now();
     const defaultOrgProfile = await ctx.db

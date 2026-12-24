@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import {
   BuildingsIcon,
   EnvelopeSimpleIcon,
@@ -12,8 +12,6 @@ import {
   type Icon,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/convex-api";
-import { getConvexErrorMessage } from "@/lib/convex-error";
-import { notify } from "@/lib/notify";
 import {
   USERS_DIRECTORY_TABS,
   USERS_DIRECTORY_TAB_LABELS,
@@ -24,7 +22,7 @@ import {
 import { PageHeader, PageTabs } from "@/components/page-header";
 import type { FilterDefinition, FilterState, FilterValue } from "@/components/filter-bar";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AddPersonDialog } from "@/components/users/directory/add-person-dialog";
 import { CreateOrganizationDialog } from "@/components/users/directory/create-organization-dialog";
 import { findArborLiveOrgId, type OrgOption } from "@/components/users/directory/shared";
@@ -64,7 +62,6 @@ export function UsersDirectoryShell({ children }: { children: React.ReactNode })
   const activeTab = activeUsersTabFromPathname(pathname);
   const organizations = useQuery(api.users.listOrganizationsAdmin, {});
   const pendingInvites = useQuery(api.users.listInvitationsAdmin, { status: "pending" });
-  const backfillDefaults = useMutation(api.users.backfillUserAdminDefaults);
 
   // `undefined` until the admin touches the chip, so the default can wait for the org list.
   const [orgFilterChoice, setOrgFilter] = useState<FilterValue | null | undefined>(undefined);
@@ -89,15 +86,6 @@ export function UsersDirectoryShell({ children }: { children: React.ReactNode })
     }),
     [organizations, orgFilter, filterOrgId],
   );
-
-  async function onBackfillDefaults() {
-    try {
-      await backfillDefaults({});
-      notify.success("Backfill started for existing users.");
-    } catch (error) {
-      notify.error(getConvexErrorMessage(error));
-    }
-  }
 
   const pendingCount = pendingInvites?.length ?? 0;
 
@@ -133,10 +121,6 @@ export function UsersDirectoryShell({ children }: { children: React.ReactNode })
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
                 <Link href="/dashboard/users/artist-applications">Artist applications</Link>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => void onBackfillDefaults()}>
-                Backfill existing users to defaults
               </DropdownMenuItem>
             </>
           }
