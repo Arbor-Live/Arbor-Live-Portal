@@ -80,17 +80,21 @@ function formatRangeTriggerLabel(startValue: string, endValue: string) {
   return `${formatTimeOnly(startMs)} ${formatDateOnly(startMs)} – ${formatTimeOnly(endMs)} ${formatDateOnly(endMs)}`;
 }
 
-function durationOrDefault(startValue: string, endValue: string) {
-  const startMs = pacificDateTimeInputToMs(startValue);
-  const endMs = pacificDateTimeInputToMs(endValue);
-  if (startMs != null && endMs != null && endMs > startMs) return endMs - startMs;
-  return DEFAULT_RANGE_DURATION_MS;
+/** `YYYY-MM-DD` shifted by whole calendar days (no time zone involved). */
+function shiftDateKey(dateKey: string, days: number) {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-function endPreservingDuration(startValue: string, endValue: string, nextStart: string) {
-  const nextStartMs = pacificDateTimeInputToMs(nextStart);
-  if (nextStartMs == null) return endValue;
-  return toPacificDateTimeInput(nextStartMs + durationOrDefault(startValue, endValue));
+function daysBetweenDateKeys(from: string, to: string) {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
+}
+
+/** An end on the start's day but earlier than the start runs past midnight. */
+function overnightEndDate(startDate: string, startTime: string, endDate: string, endTime: string) {
+  return endDate === startDate && endTime < startTime ? shiftDateKey(startDate, 1) : endDate;
 }
 
 function snapTimeToQuarterHour(value: string) {
@@ -265,31 +269,36 @@ export function DateTimeRangePicker({
 
   const label = formatRangeTriggerLabel(startValue, endValue);
 
+  const startMs = pacificDateTimeInputToMs(startValue);
+  const endMs = pacificDateTimeInputToMs(endValue);
+  const endsBeforeStart = startMs != null && endMs != null && endMs <= startMs;
+  const endsOnLaterDay =
+    !endsBeforeStart && startMs != null && endMs != null && startParts.date !== endParts.date;
+
+  // Editing one end never moves the other one. The only thing filled in for
+  // you is an end that is still blank, so the range isn't half empty.
   function commitStartTime(nextStartTime: string) {
     const startDate = startParts.date || pacificDateKey(Date.now());
     const nextStart = `${startDate}T${nextStartTime}`;
     onChange({
       start: nextStart,
-      end: endPreservingDuration(startValue, endValue, nextStart),
+      end: endValue || defaultEndFromStart(nextStart),
     });
   }
 
   function commitEndTime(nextEndTime: string) {
     const startDate = startParts.date || pacificDateKey(Date.now());
-    const endDate = endParts.date || startDate;
-    const nextEnd = `${endDate}T${nextEndTime}`;
-    const startMs = pacificDateTimeInputToMs(startValue || `${startDate}T${startTime}`);
-    const nextEndMs = pacificDateTimeInputToMs(nextEnd);
-    if (startMs != null && nextEndMs != null && nextEndMs <= startMs) {
-      onChange({
-        start: toPacificDateTimeInput(nextEndMs - DEFAULT_RANGE_DURATION_MS),
-        end: nextEnd,
-      });
-      return;
-    }
+    // The end keeps its own day (the calendar sets days). Only an end before
+    // the start on the start's day means after midnight.
+    const endDate = overnightEndDate(
+      startDate,
+      startTime,
+      endParts.date || startDate,
+      nextEndTime,
+    );
     onChange({
       start: startValue || `${startDate}T${startTime}`,
-      end: nextEnd,
+      end: `${endDate}T${nextEndTime}`,
     });
   }
 
@@ -304,6 +313,7 @@ export function DateTimeRangePicker({
           data-testid="date-time-range-picker"
           data-start-value={startValue}
           data-end-value={endValue}
+          aria-invalid={endsBeforeStart || undefined}
           className={cn(
             "w-full min-w-0 shrink justify-start overflow-hidden font-normal data-[empty=true]:text-muted-foreground",
             className,
@@ -331,6 +341,13 @@ export function DateTimeRangePicker({
               onChange={commitEndTime}
             />
           </div>
+          {endsBeforeStart ? (
+            <p className="text-sm text-destructive" role="alert">
+              The end is before the start. Change one of the times.
+            </p>
+          ) : endsOnLaterDay && endMs != null ? (
+            <p className="text-sm text-muted-foreground">Ends {formatDateOnly(endMs)}</p>
+          ) : null}
         </div>
         <Calendar
           className="w-full"
@@ -347,16 +364,30 @@ export function DateTimeRangePicker({
             const fromDate = pacificDateKey(range.from.getTime());
             const nextStart = `${fromDate}T${startTime}`;
             if (!range.to) {
-              onChange({
-                start: nextStart,
-                end: endPreservingDuration(startValue, endValue, nextStart),
-              });
+              // One day picked: move the whole range there, keeping both times
+              // and how many days it spans.
+              if (!endValue) {
+                onChange({ start: nextStart, end: defaultEndFromStart(nextStart) });
+                return;
+              }
+              const span =
+                startParts.date && endParts.date
+                  ? Math.max(0, daysBetweenDateKeys(startParts.date, endParts.date))
+                  : 0;
+              const endDate = overnightEndDate(
+                fromDate,
+                startTime,
+                shiftDateKey(fromDate, span),
+                endTime,
+              );
+              onChange({ start: nextStart, end: `${endDate}T${endTime}` });
               return;
             }
             const toDate = pacificDateKey(range.to.getTime());
+            const endDate = overnightEndDate(fromDate, startTime, toDate, endTime);
             onChange({
               start: nextStart,
-              end: `${toDate}T${endTime}`,
+              end: `${endDate}T${endTime}`,
             });
           }}
         />
