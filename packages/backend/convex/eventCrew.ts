@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./_generated/server";
 import schema from "./schema";
-import { requireArborInternalContext, requireAuth } from "./lib/auth";
+import { getUserId, requireArborInternalContext, requireAuth } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { requireEventEditAccess } from "./lib/eventAccess";
 import {
@@ -23,6 +23,7 @@ import { normalizeEventStatus } from "./lib/eventStatus";
 import { loadNightRows } from "./lib/crewNightAnswers";
 import { nightKeyForEvent } from "./lib/crewNights";
 import { isHashEvent, requireHashCrewEdit } from "./lib/hashEvent";
+import { loadMyEventShift, myEventShiftValue } from "./lib/myEventShift";
 
 function hoursBetween(start: number, end: number) {
   return Number(((end - start) / 3_600_000).toFixed(2));
@@ -93,6 +94,19 @@ export const listByEvent = query({
       .query("eventCrewShifts")
       .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", args.eventId))
       .take(500);
+  },
+});
+
+/** The viewer's own shift on one event, for the crew "Your shift" card. `null` when they have none. */
+export const getMyShiftForEvent = query({
+  args: { eventId: v.id("events") },
+  returns: v.union(v.null(), myEventShiftValue),
+  handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const event = await ctx.db.get(args.eventId);
+    if (!event) return null;
+    return await loadMyEventShift(ctx, event, getUserId(user));
   },
 });
 

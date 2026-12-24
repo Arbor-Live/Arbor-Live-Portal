@@ -311,6 +311,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const seriesMeta = eventData?.series ?? null;
   const canEdit = eventData?.canEdit ?? false;
   const readOnly = eventData !== undefined && !canEdit;
+  // Crew who can't edit get their own shift first; a hash's crew work from its runner.
+  const myShift = useQuery(api.eventCrew.getMyShiftForEvent, readOnly && !isHash ? { eventId } : "skip");
 
   useBeforeUnload(
     dirty.size > 0 && canEdit,
@@ -622,6 +624,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     canSeeBilling,
     canEdit,
     readOnly,
+    myShift,
     activeTab: resolvedActiveTab,
     visibleTabs,
     isHash,

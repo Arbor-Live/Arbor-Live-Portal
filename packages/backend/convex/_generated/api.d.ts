@@ -244,6 +244,7 @@ import type * as lib_marketingContent from "../lib/marketingContent.js";
 import type * as lib_marketingDesigns from "../lib/marketingDesigns.js";
 import type * as lib_marketingLinks from "../lib/marketingLinks.js";
 import type * as lib_myEventActions from "../lib/myEventActions.js";
+import type * as lib_myEventShift from "../lib/myEventShift.js";
 import type * as lib_newsletterWeek from "../lib/newsletterWeek.js";
 import type * as lib_normalizeCrewLineLabel from "../lib/normalizeCrewLineLabel.js";
 import type * as lib_nwsForecast from "../lib/nwsForecast.js";
@@ -591,6 +592,7 @@ declare const fullApi: ApiFromModules<{
   "lib/marketingDesigns": typeof lib_marketingDesigns;
   "lib/marketingLinks": typeof lib_marketingLinks;
   "lib/myEventActions": typeof lib_myEventActions;
+  "lib/myEventShift": typeof lib_myEventShift;
   "lib/newsletterWeek": typeof lib_newsletterWeek;
   "lib/normalizeCrewLineLabel": typeof lib_normalizeCrewLineLabel;
   "lib/nwsForecast": typeof lib_nwsForecast;
