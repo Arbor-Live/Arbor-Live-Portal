@@ -49,4 +49,21 @@ test.describe("show file studio", () => {
       page.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]'),
     ).toContainText("Lead");
   });
+
+  test("applies a quick command from the assistant bar, with undo", async ({ page }) => {
+    const seeded = runConvex("e2eHelpers:seedShowFileNight", {
+      eventTitle: `E2E Assistant ${Date.now()}`,
+    }) as { eventPath: string };
+    await page.goto(`${seeded.eventPath}/show-file`);
+    await expect(page.getByTestId("show-file-studio")).toBeVisible({ timeout: 30_000 });
+
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("show-file-assistant")).toBeFocused();
+    await page.keyboard.type("rename maya to Maya Vox");
+    await page.keyboard.press("Enter");
+    const vox = page.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]');
+    await expect(vox).toContainText("Maya Vox");
+    await page.getByRole("button", { name: "Undo" }).last().click();
+    await expect(vox).not.toContainText("Maya Vox");
+  });
 });
