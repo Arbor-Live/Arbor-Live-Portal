@@ -17,7 +17,7 @@ import { enforceRateLimit, HOUR_MS } from "./rateLimit";
 import { inviteEmailToBandOrg, isValidEmail } from "./lib/bandOrgInvite";
 import { marketingDesignLinkValue, normalizeMarketingLinks } from "./lib/marketingLinks";
 import { artistOrganizationTypeValue, isArtistOrganizationType } from "./lib/organizationType";
-import { resolveOrCreateOrganization } from "./users";
+import { findOrganizationByName, resolveOrCreateOrganization } from "./users";
 import { appError, withReportableErrors } from "./lib/errors";
 import { uniqueBandMemberNames } from "./lib/bandMembers";
 
@@ -291,8 +291,26 @@ export const countPendingSubmitted = query({
   },
 });
 
+function artistNameTakenMessage(name: string) {
+  return `An artist named ${name} already exists. Change the artist name to approve this application.`;
+}
+
+export const isArtistNameTaken = query({
+  args: { name: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    await requireAdminOrOperations(ctx);
+    const name = args.name.trim();
+    if (!name) return false;
+    return (await findOrganizationByName(ctx, name)) !== null;
+  },
+});
+
 export const approve = mutation({
-  args: { applicationId: v.id("bandApplications") },
+  args: {
+    applicationId: v.id("bandApplications"),
+    artistName: v.optional(v.string()),
+  },
   returns: v.object({ organizationId: v.string() }),
   handler: async (ctx, args) => {
     const admin = await requireAdminOrOperations(ctx);
@@ -306,12 +324,13 @@ export const approve = mutation({
       appError("APPLICATION_APPROVE_REQUIRES_SUBMITTED", "Only submitted applications can be approved.");
     }
 
+    const artistName = trimOptional(args.artistName) ?? application.bandDisplayName;
+    if (await findOrganizationByName(ctx, artistName)) {
+      appError("ARTIST_NAME_TAKEN", artistNameTakenMessage(artistName));
+    }
+
     const now = Date.now();
-    const resolved = await resolveOrCreateOrganization(ctx, application.bandDisplayName);
-    const existingProfile = await ctx.db
-      .query("organizationProfiles")
-      .withIndex("by_organizationId", (q) => q.eq("organizationId", resolved.id))
-      .unique();
+    const resolved = await resolveOrCreateOrganization(ctx, artistName);
 
     const bandMemberNames = uniqueBandMemberNames(
       application.isSolo
@@ -321,7 +340,7 @@ export const approve = mutation({
 
     const hasArtistLinks = Boolean(application.artistLinks?.length);
     const profileFields = {
-      displayName: application.bandDisplayName,
+      displayName: artistName,
       bio: application.bio,
       oneLiner: application.oneLiner,
       // Keep a single source of truth: when the application carries flexible
@@ -348,14 +367,10 @@ export const approve = mutation({
     };
 
     await ensureOrganizationOnboarding(ctx, resolved.id);
-    if (existingProfile) {
-      await ctx.db.patch(existingProfile._id, profileFields);
-    } else {
-      await ctx.db.insert("organizationProfiles", {
-        organizationId: resolved.id,
-        ...profileFields,
-      });
-    }
+    await ctx.db.insert("organizationProfiles", {
+      organizationId: resolved.id,
+      ...profileFields,
+    });
 
     const onboarding = await ctx.db
       .query("organizationOnboarding")
@@ -414,6 +429,7 @@ export const approve = mutation({
 
     await ctx.db.patch(application._id, {
       status: "approved",
+      bandDisplayName: artistName,
       reviewedAt: now,
       reviewedByUserId: adminId,
       organizationId: resolved.id,
@@ -425,11 +441,11 @@ export const approve = mutation({
     await enqueueEmail(ctx, {
       template: "band_application_approved",
       to: application.contactEmail,
-      subject: subjectForTemplate("band_application_approved", application.bandDisplayName),
+      subject: subjectForTemplate("band_application_approved", artistName),
       idempotencyKey: `band_application_approved:${application._id}`,
       payload: {
         recipientName: application.contactName.split(" ")[0] ?? application.contactName,
-        bandName: application.bandDisplayName,
+        bandName: artistName,
         acceptInviteUrl,
       },
     });

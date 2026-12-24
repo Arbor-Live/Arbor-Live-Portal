@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 import { StatusPill } from "@/components/page-header";
@@ -13,6 +14,7 @@ import {
 } from "@/components/list-page";
 import { ArtistTypeBadge } from "@/components/public/artist-type-badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/convex-api";
@@ -52,11 +54,17 @@ export function ArtistApplicationSheetBody({
 }: {
   application: ArtistApplicationRow;
   pending: boolean;
-  onApprove: () => void;
+  onApprove: (artistName: string) => void;
   onDecline: (declineReason: string) => void;
 }) {
   const [declineReason, setDeclineReason] = useState("");
+  const [artistName, setArtistName] = useState(application.bandDisplayName);
   const isPending = application.status === "submitted";
+  const trimmedName = artistName.trim();
+  const nameTaken = useQuery(
+    api.bandApplications.isArtistNameTaken,
+    isPending ? { name: trimmedName } : "skip",
+  );
   const invites = bandApplicationInviteCount(application);
 
   return (
@@ -140,6 +148,26 @@ export function ArtistApplicationSheetBody({
               finish onboarding and payout setup. Their public listing stays off until they turn it on.
             </p>
             <div className="space-y-2">
+              <Label htmlFor="artist-application-name">Artist name</Label>
+              <Input
+                id="artist-application-name"
+                value={artistName}
+                onChange={(event) => setArtistName(event.target.value)}
+                aria-invalid={nameTaken === true}
+                aria-describedby={nameTaken ? "artist-application-name-taken" : undefined}
+              />
+              {nameTaken ? (
+                <p
+                  id="artist-application-name-taken"
+                  role="alert"
+                  className="text-sm text-destructive"
+                  data-testid="artist-application-name-taken"
+                >
+                  An artist named {trimmedName} already exists. Change the name to approve.
+                </p>
+              ) : null}
+            </div>
+            <div className="space-y-2">
               <Label htmlFor="artist-application-decline-reason">Decline reason (optional)</Label>
               <Textarea
                 id="artist-application-decline-reason"
@@ -179,7 +207,12 @@ export function ArtistApplicationSheetBody({
             </Button>
           }
         >
-          <Button type="button" size="sm" disabled={pending} onClick={onApprove}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={pending || !trimmedName || nameTaken === true}
+            onClick={() => onApprove(trimmedName)}
+          >
             Approve
           </Button>
         </DetailSheetFooter>

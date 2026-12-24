@@ -349,12 +349,16 @@ async function getOrganizationById(ctx: QueryCtx | MutationCtx, organizationId: 
   return await findAuthOrganizationById(ctx, organizationId);
 }
 
+export async function findOrganizationByName(ctx: QueryCtx | MutationCtx, name: string) {
+  return (await ctx.runQuery(components.betterAuth.adapter.findOne, {
+    model: "organization",
+    where: [{ field: "slug", value: toSlug(name) }],
+  })) as OrganizationRow | null;
+}
+
 export async function resolveOrCreateOrganization(ctx: MutationCtx, name: string) {
   const slug = toSlug(name);
-  const existing = (await ctx.runQuery(components.betterAuth.adapter.findOne, {
-    model: "organization",
-    where: [{ field: "slug", value: slug }],
-  })) as OrganizationRow | null;
+  const existing = await findOrganizationByName(ctx, name);
   if (existing) return { id: getRecordId(existing), name: existing.name ?? name, slug };
   const now = Date.now();
   const created = (await ctx.runMutation(components.betterAuth.adapter.create, {
