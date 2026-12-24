@@ -85,3 +85,14 @@ export { buildShowFile, fileStem, showFileName } from "./show";
 export { buildStageBoxDiagramModel, buildPatchDiffPlan } from "./diagram";
 export { buildNightRiderDocument, listPhysicalChangeovers } from "./night-rider";
 export type { PhysicalChangeover } from "./night-rider";
+export {
+  ASSISTANT_RESPONSE_SCHEMA,
+  ASSISTANT_SYSTEM_PROMPT,
+  assistantSuggestions,
+  buildAssistantContext,
+  findChannel,
+  opsFromAssistant,
+  parseAssistantResponse,
+  parseQuickCommand,
+} from "./assistant";
+export type { AssistantContext, AssistantRawOp } from "./assistant";
