@@ -130,8 +130,6 @@ export type BookingRequestDeclinedEmailProps = {
   requestNumber: string;
   eventName?: string;
   eventDateText: string;
-  reasonLabel: string;
-  reasonNote?: string;
   trackingUrl: string;
 };
 

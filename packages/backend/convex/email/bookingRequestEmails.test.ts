@@ -1,6 +1,15 @@
 // @vitest-environment edge-runtime
 import { expect, test } from "vitest";
-import { createUser, makeTest, type Test } from "../test/setup.helpers";
+import { api } from "../_generated/api";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  type Test,
+} from "../test/setup.helpers";
+import { seedRequest } from "../test/bookingSeeds.helpers";
 import { scheduleBookingRequestReceivedEmail } from "./bookingRequestEmails";
 
 async function receivedEmailFor(t: Test, assigneeUserId?: string) {
@@ -58,4 +67,37 @@ test("without an assignee the received email names no manager", async () => {
   expect(email.payload.managerEmail).toBeUndefined();
   expect(email.booking?.from).toBe('"Arbor Live" <bookings@arbor.st>');
   expect(email.replyTo).toEqual(["alreq-test@arbor.st"]);
+});
+
+test("declining a request keeps the reason for staff and out of the client email", async () => {
+  const t = makeTest();
+  const admin = await createUser(t, { role: "admin" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  await addMembership(t, admin._id, arbor.organizationId, "org_admin", true);
+  const requestId = await seedRequest(t);
+  await t.run(async (ctx) => ctx.db.patch(requestId, { publicToken: "decline-token" }));
+
+  await asUser(t, admin).mutation(api.eventRequests.updateStatus, {
+    id: requestId,
+    status: "declined",
+    declineReasonCode: "budget",
+    declineReasonNote: "Budget is far below our minimum",
+  });
+
+  const { request, email } = await t.run(async (ctx) => ({
+    request: await ctx.db.get(requestId),
+    email: (await ctx.db.query("emailNotifications").collect()).find(
+      (row) => row.template === "booking_request_declined",
+    ),
+  }));
+  expect(request?.declineReasonCode).toBe("budget");
+  expect(request?.declineReasonNote).toBe("Budget is far below our minimum");
+  expect(email).toBeDefined();
+  expect(Object.keys(email!.payload).sort()).toEqual([
+    "eventDateText",
+    "recipientName",
+    "requestNumber",
+    "trackingUrl",
+  ]);
+  expect(JSON.stringify(email!.payload)).not.toContain("Budget");
 });
