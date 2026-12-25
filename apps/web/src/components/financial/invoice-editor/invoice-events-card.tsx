@@ -54,7 +54,7 @@ export function InvoiceEventsCard({ draft }: { draft: InvoiceDraft }) {
         title: event.title,
         startAt: event.startAt,
         kind: "extra" as const,
-        tag: "Extra invoice",
+        tag: "Separate event",
       })),
     ];
   }, [linkedDayEvents, otherLinkedEvents]);

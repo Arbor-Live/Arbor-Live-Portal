@@ -8266,7 +8266,6 @@ export const seedEventReadyToQuote = mutation({
         startsAt: window.startAt - 2 * hour,
         endsAt: window.startAt,
         hours: 2,
-        estimatedHourlyRateUsd: 25,
         postedToExpense: false,
         createdAt: now,
         updatedAt: now,
