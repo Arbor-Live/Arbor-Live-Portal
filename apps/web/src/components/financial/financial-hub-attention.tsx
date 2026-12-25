@@ -199,9 +199,10 @@ export function FinancialHubAttention() {
   const quoteSections = useMemo<AttentionSectionData[]>(() => {
     const rows = invoices ?? [];
     // The same stage the invoice list files them under, so "View all" lands on this count.
+    const sentTime = (invoice: InvoiceRow) => invoice.sentAt ?? invoice.clientReviewReadyAt ?? invoice.createdAt;
     const awaiting = rows
       .filter((invoice) => invoiceLifecycle(invoice) === "awaiting_approval")
-      .sort((a, b) => (a.clientReviewReadyAt ?? a.createdAt) - (b.clientReviewReadyAt ?? b.createdAt));
+      .sort((a, b) => sentTime(a) - sentTime(b));
     const changes = rows
       .filter((invoice) => invoiceLifecycle(invoice) === "changes_requested")
       .sort((a, b) => (a.changesRequestedAt ?? 0) - (b.changesRequestedAt ?? 0));
@@ -225,7 +226,7 @@ export function FinancialHubAttention() {
         emptyLabel: "No quotes are waiting on the client.",
         items: awaiting
           .slice(0, 3)
-          .map((invoice) => toItem(invoice, invoice.clientReviewReadyAt ?? invoice.createdAt)),
+          .map((invoice) => toItem(invoice, sentTime(invoice))),
       },
       {
         key: "changes-requested",

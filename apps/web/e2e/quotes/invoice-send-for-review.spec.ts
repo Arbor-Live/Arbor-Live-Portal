@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { pollConvex, runConvex } from "../helpers/convex";
+import { acceptAppDialog, dismissAppDialog } from "../helpers/auth";
 import { waitForSentEmail } from "../helpers/email";
 import { e2eEnv } from "../helpers/env";
 import { invoiceEditorHeading, type InvoiceRevisionsState } from "../helpers/invoice";
@@ -17,11 +18,11 @@ type ReviewState = {
  * Sending a booking-request quote to the client, withdrawing it, and re-sending.
  *
  * The editor renders one of two mutually exclusive cards: "Request portal" when
- * the invoice has a `sourceEventRequestId`, "Quote approval" otherwise. The
- * backend enforces the same split — `markReadyForClientReview` rejects a
- * standalone quote and `regeneratePublicApprovalToken` rejects a request-linked
- * one — so this spec asserts the card split as well as the round trip, and
- * `invoice-token-regeneration.spec.ts` covers the other half.
+ * the invoice has a `sourceEventRequestId`, "Quote approval" otherwise.
+ * `regeneratePublicApprovalToken` rejects a request-linked quote, so this spec
+ * asserts the card split as well as the round trip;
+ * `invoice-token-regeneration.spec.ts` covers the other half, and
+ * `quote-send-lifecycle.spec.ts` the standalone send.
  *
  * Two things here are new as of #68 and had no coverage: the personal message is
  * required (the mutation rejects an empty one, and the sheet disables Send), and
@@ -107,8 +108,17 @@ test.describe("invoice send for client review", () => {
     await expect(page.getByTestId("invoice-withdraw-review")).toBeVisible({ timeout: 25_000 });
     await expect(page.getByTestId("invoice-send-quote-to-client")).toHaveCount(0);
 
-    // Withdraw puts it back to a draft the client cannot act on.
+    // Withdraw asks first, saying what the client loses. Cancelling leaves the quote sent.
     await page.getByTestId("invoice-withdraw-review").click();
+    await expect(page.getByTestId("app-dialog")).toContainText("The client loses access to the quote");
+    await dismissAppDialog(page);
+    await expect(page.getByRole("button", { name: "Invoice status: Sent" })).toBeVisible();
+    const stillSent = runConvex("e2eHelpers:getInvoiceReviewState", { invoiceId: seeded.invoiceId }) as ReviewState;
+    expect(stillSent.clientReviewReadyAt).toBe(sent.clientReviewReadyAt);
+
+    // Confirming puts it back to a draft the client cannot act on.
+    await page.getByTestId("invoice-withdraw-review").click();
+    await acceptAppDialog(page, "Withdraw");
 
     const withdrawn = await pollConvex<ReviewState>(
       "e2eHelpers:getInvoiceReviewState",

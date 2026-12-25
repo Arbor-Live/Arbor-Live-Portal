@@ -847,6 +847,8 @@ export default defineSchema({
     version: v.string(),
     markdown: v.string(),
     active: v.boolean(),
+    /** Ticked on every new quote, so the first send never waits on terms. */
+    isDefault: v.optional(v.boolean()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -855,7 +857,15 @@ export default defineSchema({
 
   invoices: defineTable({
     invoiceNumber: v.string(),
+    /**
+     * `draft` is not sent, `finalized` is sent to the client, `void` is
+     * cancelled. Read the send state with `quoteSentAt`
+     * (`lib/quoteSendState.ts`), which also knows quotes shared before sends
+     * were recorded. Settling the bill after the event is `billingFinalizedAt`.
+     */
     status: invoiceStatusValue,
+    /** What a void quote was before, so restoring it puts it back there. */
+    statusBeforeVoid: v.optional(v.union(v.literal("draft"), v.literal("finalized"))),
     issueDate: v.string(),
     dueDate: v.optional(v.string()),
     managerUserId: v.string(),
@@ -900,6 +910,7 @@ export default defineSchema({
     publicApprovalToken: v.optional(v.string()),
     publicApprovalTokenExpiresAt: v.optional(v.number()),
     sourceEventRequestId: v.optional(v.id("eventRequests")),
+    /** The latest send to the client: an email, the request portal, or a shared link. A withdraw clears it. */
     clientReviewReadyAt: v.optional(v.number()),
     /** Manager message included in the quote-ready email to the client. */
     clientReadyMessage: v.optional(v.string()),
@@ -991,7 +1002,51 @@ export default defineSchema({
         quantityDetail: v.optional(v.string()),
         rateUsd: v.number(),
         amountUsd: v.number(),
+        provider: v.optional(v.string()),
+        detailNote: v.optional(v.string()),
+        notes: v.optional(v.string()),
+        memberCount: v.optional(v.number()),
+        performanceHours: v.optional(v.number()),
+        crewSource: v.optional(v.literal("manual")),
+        /**
+         * What a package line's printed note is made of (its original rate,
+         * the exclusion discount, the excluded type ids). Compared in place
+         * of the note, whose wording follows inventory names. Staff only.
+         */
+        detailKey: v.optional(v.string()),
+        /** The lineup position an artist line stands for, so a booking can find its line here. Staff only. */
+        needId: v.optional(v.id("eventArtistNeeds")),
       }),
+    ),
+    /**
+     * The terms this version went out with. Set on every version recorded
+     * since quotes are served from what was sent: with it, the version is a
+     * full copy of what the client sees (`lib/quoteClientCopy.ts`). Older
+     * versions hold amounts only, and their quote is still served live.
+     */
+    terms: v.optional(
+      v.object({
+        ids: v.array(v.id("invoiceTerms")),
+        additionalMarkdown: v.optional(v.string()),
+      }),
+    ),
+    /** The quote's own notes as this version went out (`invoices.notes`), part of the same copy. */
+    quoteNotes: v.optional(v.string()),
+    /**
+     * What the lineup has changed about this version's artist lines since it
+     * was recorded, by the line's place in `lines`: the name a booking gave
+     * it, and the position it stands for after acts were moved. The client's
+     * copy shows them, and `lines` keeps what was recorded. See
+     * `lib/quoteClientCopy.ts`.
+     */
+    lineupChanges: v.optional(
+      v.array(
+        v.object({
+          line: v.number(),
+          needId: v.optional(v.id("eventArtistNeeds")),
+          label: v.optional(v.string()),
+        }),
+      ),
     ),
     /**
      * Why it changed (required when staff keep an approval), the client's

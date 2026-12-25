@@ -442,6 +442,8 @@ async function insertPendingPublicQuote(
     clientApprovalStatus: "pending",
     publicApprovalToken,
     publicApprovalTokenExpiresAt: now + 14 * 24 * 60 * 60 * 1000,
+    // The client has it: an unsent quote's link doesn't open.
+    clientReviewReadyAt: now,
     createdAt: now,
     updatedAt: now,
   });
@@ -6531,6 +6533,64 @@ export const getInvoiceReviewState = query({
 });
 
 /**
+ * Test-only: put a standalone quote in the client's hands the way quotes were
+ * shared before sends were recorded: sent, with no `sent` version. Specs that
+ * only need a client who can open the link use it, so their version numbers
+ * start at the approval. The send flows themselves are driven through the UI
+ * in `quote-send-lifecycle.spec.ts`.
+ */
+export const markQuoteSentUnversioned = mutation({
+  args: { invoiceId: v.id("invoices") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const invoice = await ctx.db.get(args.invoiceId);
+    if (!invoice) throw new Error("Invoice not found.");
+    if (invoice.sourceEventRequestId) throw new Error("Request-linked quotes are sent from the request portal.");
+    await ctx.db.patch(invoice._id, { clientReviewReadyAt: Date.now() });
+    return null;
+  },
+});
+
+/**
+ * Test-only: make the named terms templates the defaults for new quotes,
+ * creating any that don't exist. Clears the flag on every other template so a
+ * spec starts from a known set.
+ */
+export const setDefaultInvoiceTerms = mutation({
+  args: {
+    labels: v.array(v.string()),
+    /** Templates that must exist but stay non-default, for a spec that ticks one by hand. */
+    alsoEnsure: v.optional(v.array(v.string())),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const templates = await ctx.db.query("invoiceTerms").take(200);
+    for (const template of templates) {
+      const isDefault = args.labels.includes(template.label);
+      if (Boolean(template.isDefault) !== isDefault || (isDefault && !template.active)) {
+        await ctx.db.patch(template._id, { isDefault, ...(isDefault ? { active: true } : {}) });
+      }
+    }
+    for (const label of [...args.labels, ...(args.alsoEnsure ?? [])]) {
+      if (templates.some((template) => template.label === label)) continue;
+      await ctx.db.insert("invoiceTerms", {
+        label,
+        version: "v1",
+        markdown: `${label}: payment and cancellation terms.`,
+        active: true,
+        ...(args.labels.includes(label) ? { isDefault: true } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return null;
+  },
+});
+
+/**
  * Test-only: booking-request-linked quote that has NOT been sent for review yet.
  *
  * Deliberately separate from `seedBookingReadyForTrackApprove`, which seeds
@@ -6540,6 +6600,8 @@ export const getInvoiceReviewState = query({
 export const seedRequestLinkedDraftQuote = mutation({
   args: {
     eventName: v.optional(v.string()),
+    /** Leave the quote with no terms template, the way drafts made before default terms were. */
+    withoutTerms: v.optional(v.boolean()),
   },
   returns: v.object({
     requestId: v.id("eventRequests"),
@@ -6596,7 +6658,7 @@ export const seedRequestLinkedDraftQuote = mutation({
       feesSubtotalUsd: 0,
       subtotalUsd: 250,
       totalUsd: 250,
-      termsIds: [termsId],
+      termsIds: args.withoutTerms ? undefined : [termsId],
       clientApprovalStatus: "pending",
       sourceEventRequestId: seeded.requestId,
       createdAt: now,

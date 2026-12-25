@@ -68,9 +68,13 @@ import {
   latestInvoiceRevision,
   listInvoiceRevisions,
   recordInvoiceRevision,
+  resolveInvoiceTermsIds,
   snapshotFromRows,
   snapshotInvoice,
 } from "./lib/invoiceRevisions";
+import { loadClientQuoteCopy, loadSentQuoteCopy, recordPositionOnSentCopy } from "./lib/quoteClientCopy";
+import { isQuoteSent, quoteSentAt } from "./lib/quoteSendState";
+import { defaultTermsIds } from "./lib/invoiceTermsDefaults";
 import { asManagerUserIdValidator, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
 import { scheduleQuoteUpdatedEmail } from "./email/quoteUpdatedEmails";
 import { scheduleBookingQuoteReadyEmail } from "./email/bookingRequestEmails";
@@ -192,12 +196,6 @@ type LineInput = {
 function trimOptional(raw: string | undefined) {
   const out = raw?.trim();
   return out ? out : undefined;
-}
-
-function resolveInvoiceTermsIds(invoice: Doc<"invoices">): Id<"invoiceTerms">[] {
-  if (invoice.termsIds && invoice.termsIds.length > 0) return invoice.termsIds;
-  if (invoice.termsId) return [invoice.termsId];
-  return [];
 }
 
 function normalizeTermsIds(termsIds: Id<"invoiceTerms">[] | undefined) {
@@ -686,6 +684,8 @@ async function syncArtistSlotsForInvoice(
       const next: Doc<"invoiceLineItems"> = { ...line, needId: slotId, updatedAt: now };
       delete next.positionRemoved;
       await ctx.db.replace(line._id, next);
+      // The version a client was sent learns the position too, so a booking on it finds its line there.
+      await recordPositionOnSentCopy(ctx, line, slotId);
     }
     const slot = await ctx.db.get(slotId);
     if (!slot) continue;
@@ -1251,6 +1251,8 @@ export const listEnriched = query({
         clientContactName: invoice.clientContactName,
         createdAt: invoice.createdAt,
         clientReviewReadyAt: invoice.clientReviewReadyAt,
+        /** When the client got the quote, or null while it's unsent (`quoteSentAt`). */
+        sentAt: quoteSentAt(invoice),
         changesRequestedAt: invoice.changesRequestedAt,
         seriesTitle: labels.seriesTitle,
         linkedEventTitle: labels.linkedEventTitle,
@@ -1289,8 +1291,30 @@ export const get = query({
         endAt: event.endAt,
       }),
     );
+    const sentAt = quoteSentAt(invoice);
+    const { sentNumber, updatePending } =
+      sentAt === null
+        ? { sentNumber: null, updatePending: false }
+        : await loadClientQuoteCopy(ctx, invoice);
+    const unsentIfReset =
+      sentAt !== null && invoice.clientApprovalStatus === "approved"
+        ? (await loadClientQuoteCopy(ctx, invoice, { evenIfApproved: true })).updatePending
+        : false;
     const clientPortal = await clientPortalPathForInvoice(ctx, invoice);
-    return { invoice, lineItems, series, additionallyLinkedEvents, clientPortal };
+    return {
+      invoice,
+      lineItems,
+      series,
+      additionallyLinkedEvents,
+      clientPortal,
+      /**
+       * Where the quote is with the client: when they got it (null while
+       * unsent), the version they see, and whether saved changes still wait
+       * for a send. `unsentIfReset` is the same question for an approved
+       * quote once its approval is reset to pending.
+       */
+      send: { sentAt, sentNumber, hasUnsentChanges: updatePending, unsentIfReset },
+    };
   },
 });
 
@@ -1398,8 +1422,9 @@ export const getDocumentData = query({
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.id))
       .take(500);
+    // The PDF only links to the quote page once that page opens for the client.
     const digitalQuoteUrl =
-      invoice.publicApprovalToken && args.siteOrigin
+      invoice.publicApprovalToken && args.siteOrigin && isQuoteSent(invoice)
         ? `${args.siteOrigin}/event/${invoice.publicApprovalToken}`
         : undefined;
     return await buildInvoiceDocumentData(ctx, invoice, lineItems, digitalQuoteUrl);
@@ -1417,6 +1442,7 @@ export const getPublicQuoteByToken = query({
     if (invoice.sourceEventRequestId) return null;
     if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) return null;
     if (invoice.status === "void") return null;
+    if (!isQuoteSent(invoice)) return null;
 
     return await loadPublicQuoteView(ctx, invoice);
   },
@@ -1461,7 +1487,7 @@ export const recordPublicQuoteView = mutation({
       .query("invoices")
       .withIndex("by_publicApprovalToken", (q) => q.eq("publicApprovalToken", args.token))
       .unique();
-    if (!invoice || invoice.status === "void") return null;
+    if (!invoice || invoice.status === "void" || !isQuoteSent(invoice)) return null;
     if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) {
       return null;
     }
@@ -1835,6 +1861,9 @@ export const approveByToken = mutation({
     clientIsPaymentSubmitter: v.boolean(),
     paymentSubmitterName: v.optional(v.string()),
     paymentSubmitterEmail: v.optional(v.string()),
+    /** The version and total the client's page showed (see `QuoteSeen`). */
+    seenVersion: v.optional(v.union(v.number(), v.null())),
+    seenTotalUsd: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await enforceRateLimit(ctx, `quoteToken:${args.token}`, { limit: 30, windowMs: HOUR_MS });
@@ -1853,6 +1882,7 @@ export const approveByToken = mutation({
       if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) {
         appError("QUOTE_NOT_FOUND", "Quote not found.");
       }
+      if (!isQuoteSent(invoice)) appError("QUOTE_NOT_FOUND", "Quote not found.");
       await approveInvoiceQuote(ctx, invoice, args);
       return { ok: true };
     });
@@ -1860,7 +1890,12 @@ export const approveByToken = mutation({
 });
 
 export const requestChangesByToken = mutation({
-  args: { token: v.string(), note: v.string() },
+  args: {
+    token: v.string(),
+    note: v.string(),
+    seenVersion: v.optional(v.union(v.number(), v.null())),
+    seenTotalUsd: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     await enforceRateLimit(ctx, `quoteToken:${args.token}`, { limit: 30, windowMs: HOUR_MS });
     return await withReportableErrors("invoices.requestChangesByToken", async () => {
@@ -1878,7 +1913,11 @@ export const requestChangesByToken = mutation({
       if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) {
         appError("QUOTE_NOT_FOUND", "Quote not found.");
       }
-      await requestInvoiceQuoteChanges(ctx, invoice, args.note);
+      if (!isQuoteSent(invoice)) appError("QUOTE_NOT_FOUND", "Quote not found.");
+      await requestInvoiceQuoteChanges(ctx, invoice, args.note, {
+        seenVersion: args.seenVersion,
+        seenTotalUsd: args.seenTotalUsd,
+      });
       return { ok: true };
     });
   },
@@ -2266,15 +2305,20 @@ export const recalculateTotals = mutation({
   },
 });
 
+/**
+ * @deprecated Nothing in the app calls this any more. It stays so a tab that
+ * was open across the deploy, whose status pill still offers "Finalized",
+ * gets the old result instead of an error. Remove once those tabs are gone.
+ */
 export const finalize = mutation({
   args: { id: v.id("invoices") },
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.finalize", async () => {
-    const invoice = await ctx.db.get(args.id);
-    if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-    await ctx.db.patch(args.id, { status: "finalized", updatedAt: Date.now() });
+      const invoice = await ctx.db.get(args.id);
+      if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+      await ctx.db.patch(args.id, { status: "finalized", updatedAt: Date.now() });
     });
   },
 });
@@ -2290,7 +2334,7 @@ export const voidInvoice = mutation({
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status === "void") appError("INVOICE_ALREADY_VOID", "Invoice is already void.");
     const now = Date.now();
-    await ctx.db.patch(args.id, { status: "void", updatedAt: now });
+    await ctx.db.patch(args.id, { status: "void", statusBeforeVoid: invoice.status, updatedAt: now });
     const voided = await ctx.db.get(args.id);
     if (voided) {
       await syncBookingRequestStatusFromInvoice(ctx, voided, { at: now });
@@ -2310,16 +2354,18 @@ export const unvoidInvoice = mutation({
     const invoice = await ctx.db.get(args.id);
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status !== "void") appError("INVOICE_NOT_VOID", "Invoice is not void.");
-    // Restore published/approved work to finalized; otherwise back to draft.
+    // Back to what it was. A quote voided before that was recorded goes to
+    // finalized when the client has it or it is approved work, else to draft.
     const nextStatus =
-      invoice.clientReviewReadyAt ||
+      invoice.statusBeforeVoid ??
+      (quoteSentAt(invoice) !== null ||
       invoice.approvedAt ||
       invoice.paymentReceivedAt ||
       invoice.clientApprovalStatus === "approved"
         ? "finalized"
-        : "draft";
+        : "draft");
     const now = Date.now();
-    await ctx.db.patch(args.id, { status: nextStatus, updatedAt: now });
+    await ctx.db.patch(args.id, { status: nextStatus, statusBeforeVoid: undefined, updatedAt: now });
     const restored = await ctx.db.get(args.id);
     if (restored) {
       await syncBookingRequestStatusFromInvoice(ctx, restored, { at: now });
@@ -2650,6 +2696,7 @@ async function insertBlankDraft(
     feesSubtotalUsd: 0,
     subtotalUsd: 0,
     totalUsd: 0,
+    termsIds: await defaultTermsIds(ctx),
     clientApprovalStatus: "pending",
     publicApprovalToken,
     publicApprovalTokenExpiresAt: publicApprovalTokenExpiry(now),
@@ -2849,6 +2896,12 @@ async function sendQuoteOnRequestPortal(
   clientMessage: string,
   sender: QuoteSender,
   emailSenderName: string | null,
+  options: {
+    /** The first send (or a re-send after a withdraw), which may fall back to the default terms. */
+    firstSend?: boolean;
+    /** The terms ticked in the editor, when the send comes from there. */
+    editorTermsIds?: Id<"invoiceTerms">[];
+  } = {},
 ) {
   if (!invoice.sourceEventRequestId) {
     appError(
@@ -2866,12 +2919,25 @@ async function sendQuoteOnRequestPortal(
       "A message to the client is required before sending the quote.",
     );
   }
-  if (resolveInvoiceTermsIds(invoice).length === 0) {
+  // The terms ticked in the editor are the ones that go out: a quote with no
+  // line to bill can't be saved, so they may not be stored yet. An approved
+  // quote keeps its stored terms, which only an approval decision may change.
+  // With nothing picked, a first send takes the default terms (a draft made
+  // before drafts started with them has none); a revised send is refused, so
+  // terms staff unticked are never put back silently.
+  const storedTermsIds = resolveInvoiceTermsIds(invoice);
+  const pickedTermsIds =
+    invoice.clientApprovalStatus === "approved" ? undefined : normalizeTermsIds(options.editorTermsIds);
+  const defaultTerms =
+    !pickedTermsIds && storedTermsIds.length === 0 && options.firstSend ? await defaultTermsIds(ctx) : undefined;
+  const termsIds = pickedTermsIds ?? (storedTermsIds.length > 0 ? storedTermsIds : defaultTerms);
+  if (!termsIds) {
     appError(
       "QUOTE_TERMS_REQUIRED",
       "Select at least one terms template before sending the quote.",
     );
   }
+  const termsChanged = JSON.stringify(termsIds) !== JSON.stringify(storedTermsIds);
   const now = Date.now();
   const fromApprovalStatus = invoice.clientApprovalStatus ?? "pending";
   const resetAfterChangesRequested = fromApprovalStatus === "changes_requested";
@@ -2880,6 +2946,7 @@ async function sendQuoteOnRequestPortal(
     status: "finalized",
     clientReviewReadyAt: now,
     clientReadyMessage,
+    ...(termsChanged ? { termsIds, termsId: undefined } : {}),
     ...(resetAfterChangesRequested
       ? {
           clientApprovalStatus: "pending" as const,
@@ -2924,40 +2991,217 @@ async function sendQuoteOnRequestPortal(
       });
     }
   }
-  return number;
+  return { number, usedDefaultTerms: Boolean(defaultTerms) };
 }
 
+/**
+ * The first send of any quote. A booking-request quote goes on the request
+ * portal; any other quote is emailed with its link. Both end in the same
+ * sent state: `finalized`, `clientReviewReadyAt` set, and a `sent` version
+ * the client is shown until the next send.
+ */
 export const markReadyForClientReview = mutation({
   args: {
     id: v.id("invoices"),
     clientMessage: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /**
+     * The terms ticked in the editor. Sending saves the form first, but a
+     * quote with no line to bill can't be saved; these cover that case for a
+     * booking-request quote, which needs terms to go out.
+     */
+    termsIds: v.optional(v.array(v.id("invoiceTerms"))),
+    /**
+     * The client email in the editor, for the same reason: a standalone quote
+     * is emailed to it, so what the sheet shows as the recipient is the
+     * address used.
+     */
+    clientEmail: v.optional(v.string()),
   },
-  returns: v.null(),
+  /** `usedDefaultTerms`: nothing was picked, so the default terms went out with it. */
+  returns: v.object({ usedDefaultTerms: v.boolean() }),
   handler: async (ctx, args) => {
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.markReadyForClientReview", async () => {
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-      await sendQuoteOnRequestPortal(
-        ctx,
-        invoice,
-        args.clientMessage,
-        { name: viewer.name, userId: viewer._id ?? viewer.id },
-        resolveSenderName(viewer, invoice, args.sendAs, args.asManagerUserId),
-      );
+      const sender = { name: viewer.name, userId: viewer._id ?? viewer.id };
+      const emailSenderName = resolveSenderName(viewer, invoice, args.sendAs, args.asManagerUserId);
+      // One first send: a second click, or a second person, gets told it is out.
+      if (invoice.status !== "void" && isQuoteSent(invoice)) {
+        appError("QUOTE_ALREADY_SENT", "The client already has this quote. Send a revised quote instead.");
+      }
+      if (invoice.sourceEventRequestId) {
+        const unreachable = invoice.status === "void" ? null : await clientReachBlocker(ctx, invoice);
+        if (unreachable) appError(unreachable.code, unreachable.message);
+        const { usedDefaultTerms } = await sendQuoteOnRequestPortal(
+          ctx,
+          invoice,
+          args.clientMessage,
+          sender,
+          emailSenderName,
+          { firstSend: true, editorTermsIds: args.termsIds },
+        );
+        return { usedDefaultTerms };
+      }
+      if (invoice.status === "void") appError("INVOICE_VOID", "This quote is void.");
+      await adoptEditorClientEmail(ctx, invoice, args.clientEmail);
+      const blocker = await clientReachBlocker(ctx, invoice);
+      if (blocker) appError(blocker.code, blocker.message);
+      const message = args.clientMessage.trim();
+      if (!message) {
+        appError(
+          "QUOTE_MESSAGE_REQUIRED",
+          "A message to the client is required before sending the quote.",
+        );
+      }
+      await sendQuoteByEmail(ctx, invoice, message, sender, emailSenderName);
+      return { usedDefaultTerms: false };
+    });
+  },
+});
+
+/**
+ * Staff copied a never-sent quote's link to share it themselves (a text, a
+ * chat). That is a send too, without an email: the link opens from here, and
+ * shows this version until the next send. A no-op once the quote is sent.
+ */
+export const markSharedByLink = mutation({
+  args: { id: v.id("invoices") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const viewer = await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    return await withReportableErrors("invoices.markSharedByLink", async () => {
+      const invoice = await ctx.db.get(args.id);
+      if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+      const blocker = linkShareBlocker(invoice) ?? (await emptyQuoteShareBlocker(ctx, invoice));
+      if (blocker) appError(blocker.code, blocker.message);
+      if (isQuoteSent(invoice)) return null;
+      const now = Date.now();
+      await ctx.db.patch(invoice._id, { status: "finalized", clientReviewReadyAt: now, updatedAt: now });
+      await recordInvoiceRevision(ctx, invoice._id, await snapshotInvoice(ctx, invoice), {
+        kind: "sent",
+        at: now,
+        actorName: viewer.name,
+        actorUserId: viewer._id ?? viewer.id,
+      });
       return null;
     });
   },
 });
 
 /**
+ * A standalone quote is emailed to the address the send sheet shows, which is
+ * the editor's. A quote with no line to bill can't be saved first, so the
+ * send brings that address along and it is stored here.
+ */
+async function adoptEditorClientEmail(ctx: MutationCtx, invoice: Doc<"invoices">, clientEmail: string | undefined) {
+  const editorEmail = clientEmail?.trim();
+  if (invoice.sourceEventRequestId || !editorEmail || editorEmail === invoice.clientEmail) return;
+  await ctx.db.patch(invoice._id, { clientEmail: editorEmail });
+  invoice.clientEmail = editorEmail;
+}
+
+/**
+ * Why copying this quote's link can't share it, or null when it can (or the
+ * client already has it). The editor asks before it saves or copies anything.
+ */
+function linkShareBlocker(invoice: Doc<"invoices">) {
+  if (invoice.sourceEventRequestId) {
+    return {
+      code: "QUOTE_USE_REQUEST_PORTAL",
+      message: "Booking-request quotes reach the client through the request portal. Send it from the header.",
+    };
+  }
+  if (invoice.status === "void") return { code: "INVOICE_VOID", message: "This quote is void." };
+  if (isQuoteSent(invoice)) return null;
+  // A bare link can't answer them: their request is replied to with a message.
+  if (invoice.clientApprovalStatus === "changes_requested") {
+    return {
+      code: "QUOTE_CHANGES_NEED_REPLY",
+      message: "The client asked for changes. Use Send quote to client, so your reply reaches them with the quote.",
+    };
+  }
+  if (!hasLiveQuoteLink(invoice)) {
+    return { code: "QUOTE_LINK_EXPIRED", message: "The quote link has expired. Regenerate it, then share it." };
+  }
+  return null;
+}
+
+/**
+ * A never-sent quote with no lines stored can't be shared by its link: the
+ * client would be shown an empty quote, and keep it, since what they see is
+ * the version sent. A quote created from an event starts this way until the
+ * editor has saved the lines its link fills in.
+ */
+async function emptyQuoteShareBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+  if (isQuoteSent(invoice)) return null;
+  const firstLine = await ctx.db
+    .query("invoiceLineItems")
+    .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
+    .first();
+  if (firstLine) return null;
+  return {
+    code: "QUOTE_NO_LINES",
+    message: "This quote has no lines yet. Open it to add them, then share it.",
+  };
+}
+
+export const shareByLinkBlocker = query({
+  args: {
+    id: v.id("invoices"),
+    /**
+     * The quote editor asks before it saves, and its lines may only be typed
+     * so far. It says so here and the stored lines aren't checked yet;
+     * `markSharedByLink` checks them once the save is in.
+     */
+    savesLinesFirst: v.optional(v.boolean()),
+  },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const invoice = await ctx.db.get(args.id);
+    if (!invoice) return "Invoice not found.";
+    const blocker =
+      linkShareBlocker(invoice) ?? (args.savesLinesFirst ? null : await emptyQuoteShareBlocker(ctx, invoice));
+    return blocker?.message ?? null;
+  },
+});
+
+function hasLiveQuoteLink(invoice: Doc<"invoices">) {
+  return (
+    Boolean(invoice.publicApprovalToken) &&
+    (invoice.publicApprovalTokenExpiresAt === undefined || invoice.publicApprovalTokenExpiresAt >= Date.now())
+  );
+}
+
+/** Why an email can't reach this quote's client, or null when it can: they need an address and a live link. */
+async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+  if (invoice.sourceEventRequestId) {
+    const request = await ctx.db.get(invoice.sourceEventRequestId);
+    if (!request?.publicToken || isRequestPublicTokenExpired(request)) {
+      return { code: "QUOTE_LINK_EXPIRED", message: "The client's request portal link has expired." };
+    }
+    return null;
+  }
+  if (!invoice.clientEmail?.trim()) {
+    return { code: "QUOTE_CLIENT_EMAIL_REQUIRED", message: "Add the client's email so they get the quote." };
+  }
+  if (!hasLiveQuoteLink(invoice)) {
+    return { code: "QUOTE_LINK_EXPIRED", message: "The quote link has expired. Regenerate it, then send." };
+  }
+  return null;
+}
+
+/**
  * Why staff can't send this quote again with `sendRevisedQuote`, or null when
  * they can: it must not be void or approved (approved quotes go through the
- * editor's re-approval), a request-portal quote must already be on the
- * portal, and the client must be reachable by a live link.
+ * editor's re-approval), the client must already have it, and they must be
+ * reachable by a live link.
  */
 async function revisedQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
   if (invoice.status === "void") return { code: "INVOICE_VOID", message: "This quote is void." };
@@ -2967,32 +3211,21 @@ async function revisedQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"in
       message: "The client approved this quote. Change it and save to send it for re-approval.",
     };
   }
-  if (invoice.sourceEventRequestId && !invoice.clientReviewReadyAt) {
+  if (!isQuoteSent(invoice)) {
     return { code: "QUOTE_NOT_SENT", message: "Send the quote to the client first." };
   }
-  if (!invoice.sourceEventRequestId && !invoice.clientEmail?.trim()) {
-    return { code: "QUOTE_CLIENT_EMAIL_REQUIRED", message: "Add the client's email so they get the quote." };
+  // A booking-request quote needs terms, and a revised send never fills them in.
+  if (invoice.sourceEventRequestId && resolveInvoiceTermsIds(invoice).length === 0) {
+    return { code: "QUOTE_TERMS_REQUIRED", message: "Pick at least one terms template, save, then send." };
   }
-  if (invoice.sourceEventRequestId) {
-    const request = await ctx.db.get(invoice.sourceEventRequestId);
-    if (!request?.publicToken || isRequestPublicTokenExpired(request)) {
-      return { code: "QUOTE_LINK_EXPIRED", message: "The client's request portal link has expired." };
-    }
-    return null;
-  }
-  if (
-    !invoice.publicApprovalToken ||
-    (invoice.publicApprovalTokenExpiresAt !== undefined && invoice.publicApprovalTokenExpiresAt < Date.now())
-  ) {
-    return { code: "QUOTE_LINK_EXPIRED", message: "The quote link has expired. Regenerate it, then send." };
-  }
-  return null;
+  return await clientReachBlocker(ctx, invoice);
 }
 
 /**
- * Email a standalone quote's link with a message, as a new version: a reply
- * to the client's open change request (which reopens approval), or a revision
- * compared against the latest version. Callers check `revisedQuoteBlocker`.
+ * Email a standalone quote's link with a message, as a new version: the first
+ * send, a reply to the client's open change request (which reopens approval),
+ * or a revision compared against the latest version. Leaves the quote sent.
+ * Callers check `clientReachBlocker`.
  */
 async function sendQuoteByEmail(
   ctx: MutationCtx,
@@ -3005,7 +3238,15 @@ async function sendQuoteByEmail(
   const request = await ensureChangeRequestRevision(ctx, invoice);
   const previous = request ?? (await latestInvoiceRevision(ctx, invoice._id));
   if (request) await resetInvoiceApproval(ctx, invoice, now);
-  const snapshot = await snapshotInvoice(ctx, invoice);
+  await ctx.db.patch(invoice._id, {
+    status: "finalized",
+    clientReviewReadyAt: now,
+    clientReadyMessage: message,
+    updatedAt: now,
+  });
+  const sent = await ctx.db.get(invoice._id);
+  if (!sent) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+  const snapshot = await snapshotInvoice(ctx, sent);
   const { number } = await recordInvoiceRevision(ctx, invoice._id, snapshot, {
     kind: "sent",
     at: now,
@@ -3014,7 +3255,7 @@ async function sendQuoteByEmail(
     actorUserId: sender.userId,
   });
   await scheduleQuoteUpdatedEmail(ctx, {
-    invoice,
+    invoice: sent,
     reason: request ? "changes_requested" : "revised",
     previousTotalUsd: previous?.totalUsd,
     newTotalUsd: snapshot.totalUsd,
@@ -3039,6 +3280,8 @@ export const sendRevisedQuote = mutation({
     message: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /** The client email in the editor (see `markReadyForClientReview`). */
+    clientEmail: v.optional(v.string()),
   },
   returns: v.object({ number: v.number() }),
   handler: async (ctx, args) => {
@@ -3047,6 +3290,9 @@ export const sendRevisedQuote = mutation({
     return await withReportableErrors("invoices.sendRevisedQuote", async () => {
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+      if (invoice.status !== "void" && isQuoteSent(invoice)) {
+        await adoptEditorClientEmail(ctx, invoice, args.clientEmail);
+      }
       const blocker = await revisedQuoteBlocker(ctx, invoice);
       if (blocker) appError(blocker.code, blocker.message);
       const message = args.message.trim();
@@ -3059,7 +3305,8 @@ export const sendRevisedQuote = mutation({
       if (!invoice.sourceEventRequestId) {
         return { number: await sendQuoteByEmail(ctx, invoice, message, sender, emailSenderName) };
       }
-      return { number: await sendQuoteOnRequestPortal(ctx, invoice, message, sender, emailSenderName) };
+      const { number } = await sendQuoteOnRequestPortal(ctx, invoice, message, sender, emailSenderName);
+      return { number };
     });
   },
 });
@@ -3078,26 +3325,42 @@ export const revisedQuotePreview = query({
     const invoice = await ctx.db.get(args.id);
     if (!invoice) return null;
     const blocker = await revisedQuoteBlocker(ctx, invoice);
-    if (blocker) return { blocked: blocker.message, basis: null, current: null };
+    if (blocker) return { blocked: blocker.message, basis: null, current: null, unsent: null };
     const latest = await latestInvoiceRevision(ctx, invoice._id);
     const current = await snapshotInvoice(ctx, invoice);
+    const sentCopy = await loadClientQuoteCopy(ctx, invoice);
     const replying = invoice.clientApprovalStatus === "changes_requested";
-    // A request made before requests were versions: the note is all there is.
-    const base = replying && latest?.kind !== "changes_requested" ? null : latest;
+    const request = replying && latest?.kind === "changes_requested" ? latest : null;
+    // Compared with the version the client sees: the one they were last sent,
+    // with the act names the lineup has given it since. A quote sent before
+    // versions kept a full copy has only its latest version to go by (and a
+    // request made before requests were versions, only its note).
+    const sent = await loadSentQuoteCopy(ctx, invoice);
+    const base = sent ?? (replying && !request ? null : latest);
     return {
       blocked: null,
       basis: {
         kind: replying ? ("changes_requested" as const) : ("revision" as const),
-        note: replying ? (base?.note ?? invoice.clientApprovalNote) : undefined,
-        number: base?.number ?? null,
+        note: replying ? (request?.note ?? invoice.clientApprovalNote) : undefined,
+        number: (replying ? request?.number : undefined) ?? base?.number ?? null,
         totalUsd: base?.totalUsd ?? null,
         lines: base?.lines ?? null,
       },
       current: { totalUsd: current.totalUsd, lines: current.lines },
+      /**
+       * What differs from the version the client has, by part: the same
+       * comparison as the editor's unsent-changes notice. Null for a quote
+       * sent before versions kept a full copy, where only the lines compare.
+       */
+      unsent: sentCopy.sentNumber === null ? null : sentCopy.pendingParts,
     };
   },
 });
 
+/**
+ * Take a sent quote back: the client's link (or request portal) stops showing
+ * it until the next send. Their approval state and the version history stay.
+ */
 export const withdrawFromClientReview = mutation({
   args: { id: v.id("invoices") },
   returns: v.null(),
@@ -3105,25 +3368,30 @@ export const withdrawFromClientReview = mutation({
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.withdrawFromClientReview", async () => {
-    const invoice = await ctx.db.get(args.id);
-    if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-    if (!invoice.sourceEventRequestId) {
-      appError(
-        "QUOTE_NOT_BOOKING_REQUEST",
-        "Only booking-request quotes use the request portal.",
-      );
-    }
-    const now = Date.now();
-    await ctx.db.patch(args.id, {
-      status: "draft",
-      clientReviewReadyAt: undefined,
-      updatedAt: now,
-    });
-    const withdrawn = await ctx.db.get(args.id);
-    if (withdrawn) {
-      await syncBookingRequestStatusFromInvoice(ctx, withdrawn, { at: now });
-    }
-    return null;
+      const invoice = await ctx.db.get(args.id);
+      if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+      if (invoice.status === "void") appError("INVOICE_VOID", "This quote is void.");
+      // Also covers an approval that lands while the confirm is open: it is never undone by a withdraw.
+      if (invoice.clientApprovalStatus === "approved") {
+        appError(
+          "QUOTE_APPROVED_RESET_FIRST",
+          "The client approved this quote. Reset the approval before you withdraw it.",
+        );
+      }
+      const now = Date.now();
+      await ctx.db.patch(args.id, {
+        status: "draft",
+        clientReviewReadyAt: undefined,
+        // `quoteSentAt` reads an opened link as "shared" on standalone quotes
+        // that predate recorded sends; start the count over so this one reads unsent.
+        ...(invoice.sourceEventRequestId ? {} : { publicQuoteOpenCount: 0 }),
+        updatedAt: now,
+      });
+      const withdrawn = await ctx.db.get(args.id);
+      if (withdrawn?.sourceEventRequestId) {
+        await syncBookingRequestStatusFromInvoice(ctx, withdrawn, { at: now });
+      }
+      return null;
     });
   },
 });

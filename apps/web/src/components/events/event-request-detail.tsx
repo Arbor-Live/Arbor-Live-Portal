@@ -66,11 +66,6 @@ type DeclineReasonCode = (typeof BOOKING_DECLINE_REASON_CODES)[number]["code"];
 const LINK_PILL =
   "inline-flex min-h-7 items-center gap-1.5 border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground";
 
-function sentenceCase(value: string) {
-  const spaced = value.replace(/_/g, " ");
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-}
-
 function DetailRow({
   label,
   value,
@@ -384,8 +379,12 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
               <Link href={quoteHref} className={LINK_PILL} data-testid="request-quote-link">
                 <ReceiptIcon className="size-3.5" aria-hidden />
                 {linkedInvoice
-                  ? `Quote ${linkedInvoice.invoice.invoiceNumber} · ${sentenceCase(linkedInvoice.invoice.status)}${
-                      linkedInvoice.invoice.clientReviewReadyAt ? " · On request portal" : ""
+                  ? `Quote ${linkedInvoice.invoice.invoiceNumber} · ${
+                      linkedInvoice.invoice.status === "void"
+                        ? "Void"
+                        : linkedInvoice.invoice.clientReviewReadyAt
+                          ? "Sent · On request portal"
+                          : "Not sent"
                     }`
                   : "Quote"}
               </Link>

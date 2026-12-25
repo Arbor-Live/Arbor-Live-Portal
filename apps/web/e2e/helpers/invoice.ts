@@ -1,5 +1,6 @@
 import { expect, type Browser, type Page } from "@playwright/test";
-import { pollConvex } from "./convex";
+import { acceptAppDialog } from "./auth";
+import { pollConvex, runConvex } from "./convex";
 import { e2eEnv } from "./env";
 
 /**
@@ -139,6 +140,16 @@ export async function readTotal(page: Page, testId: string): Promise<number> {
   return Number(match[1]!.replace(/,/g, ""));
 }
 
+/**
+ * Share a never-sent quote the way staff do over text: copy its link and
+ * confirm. That marks the quote sent, so its client link opens.
+ */
+export async function shareQuoteByLink(page: Page) {
+  await page.getByTestId("invoice-copy-quote-link").click();
+  await acceptAppDialog(page, "Copy link");
+  await expect(page.getByRole("button", { name: "Invoice status: Sent" })).toBeVisible({ timeout: 25_000 });
+}
+
 /** A quote approved by the client (at $150) through its public page, open in the editor. */
 export async function clientApprovedQuote(page: Page, browser: Browser, label: string) {
   const invoiceId = await createDraftInvoiceWithArtistLine(page, { label, quantity: "1", rate: "150" });
@@ -147,6 +158,9 @@ export async function clientApprovedQuote(page: Page, browser: Browser, label: s
     { invoiceId },
     (row) => Boolean(row?.publicApprovalToken),
   );
+  // The client needs the quote before they can approve it. Shared without a
+  // `sent` version, so the approval below is version 1.
+  runConvex("e2eHelpers:markQuoteSentUnversioned", { invoiceId });
 
   const clientContext = await browser.newContext({ baseURL: e2eEnv.baseURL });
   try {

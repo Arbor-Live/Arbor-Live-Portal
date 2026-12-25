@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
+import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
 
 /**
@@ -318,13 +319,17 @@ export function changeRequestBlocker(args: {
   if (!hasAttachableQuote(invoice)) {
     return { code: "EMAIL_CHANGE_NO_QUOTE", message: "This booking has no quote to change." };
   }
-  if (!invoice.clientReviewReadyAt) {
+  const sentAt = quoteSentAt(invoice);
+  if (sentAt === null) {
     return { code: "EMAIL_CHANGE_QUOTE_NOT_READY", message: "The quote has not been sent to the client for review." };
   }
-  if (message.receivedAt < invoice.clientReviewReadyAt) {
+  if (message.receivedAt < sentAt) {
     return {
       code: "EMAIL_CHANGE_STALE",
-      message: "This message arrived before the current quote was sent for review.",
+      // A quote shared before sends were recorded has no send time, only a best guess.
+      message: invoice.clientReviewReadyAt
+        ? "This message arrived before the current quote was sent for review."
+        : "This message is older than the quote's last recorded activity, so it can't be tied to the version the client has.",
     };
   }
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {

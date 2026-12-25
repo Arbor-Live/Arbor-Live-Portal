@@ -220,8 +220,11 @@ async function quoteAttachment(
   if (!payload.invoiceId) {
     throw new Error("Quote email payload is missing invoiceId.");
   }
+  // What goes to the client is the version they were sent, even when staff
+  // have saved edits since (a reply with the quote attached, a retried send).
   const document = await ctx.runQuery(internal.email.invoiceEmailData.getInvoiceDocument, {
     invoiceId: payload.invoiceId,
+    asClientSees: true,
   });
   if (!document) {
     throw new Error("Invoice not found for quote email attachment.");

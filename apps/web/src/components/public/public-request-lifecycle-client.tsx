@@ -22,7 +22,7 @@ import { PublicQuoteFinancials } from "@/components/public/public-quote-financia
 import { PublicQuoteHistory, PublicQuoteUpdatedBanner } from "./public-quote-history";
 import { PublicPaymentProofSection } from "@/components/public/public-payment-proof-section";
 import { PublicPaymentContactsSection } from "@/components/public/public-payment-contacts-section";
-import { PublicQuoteApprovalSection } from "@/components/public/public-quote-approval-section";
+import { PublicQuoteApprovalSection, type QuoteShown } from "@/components/public/public-quote-approval-section";
 import { PublicSponsorCreditNotice } from "@/components/public/public-sponsor-credit-notice";
 import { PublicQuoteChangeRequestSection } from "@/components/public/public-quote-change-request-section";
 import { PublicQuoteFaq } from "@/components/public/public-quote-faq";
@@ -130,6 +130,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
         ? Boolean(request.quote?.readyForClientReview && request.quote.status !== "void")
         : Boolean(quoteData),
     approvalStatus,
+    updatePending: Boolean(quoteData?.updatePending),
     payment: {
       canSubmit: Boolean(payment?.canSubmit),
       submitted: Boolean(payment?.submission),
@@ -156,7 +157,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     tabs.push({
       id: "quote",
       label: "Quote & payment",
-      attention: approvalStatus === "pending" || Boolean(payment?.canSubmit),
+      attention: (approvalStatus === "pending" && !quoteData.updatePending) || Boolean(payment?.canSubmit),
     });
   }
   if (eventEnded) {
@@ -164,9 +165,16 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
   }
   const resolvedTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : "next";
 
-  const handleApprove = async (values: PublicQuoteApprovalFormValues) => {
+  // What this page shows, sent with a decision so it is never about a version they haven't seen.
+  const shown: QuoteShown | null = quoteData
+    ? { version: quoteData.shownVersion, totalUsd: quoteData.invoice.totalUsd }
+    : null;
+
+  const handleApprove = async (values: PublicQuoteApprovalFormValues, signedFor: QuoteShown) => {
     await approve({
       token,
+      seenVersion: signedFor.version,
+      seenTotalUsd: signedFor.totalUsd,
       signedName: values.signedName.trim(),
       clientIsPaymentSubmitter: values.clientIsPaymentSubmitter,
       paymentSubmitterName: values.clientIsPaymentSubmitter
@@ -195,7 +203,9 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     ? "This quote has been voided. This request is finalized."
     : (request.eventName ??
       (request.quote?.readyForClientReview
-        ? "Your quote is ready for review."
+        ? quoteData?.updatePending
+          ? "We're updating your quote."
+          : "Your quote is ready for review."
         : "Follow your request from submission through quote approval."));
 
   return (
@@ -475,13 +485,20 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
                   invoice={quoteData.invoice}
                   termsAndConditionsMarkdown={quoteData.termsAndConditionsMarkdown}
                   termsVersion={quoteData.termsVersion}
+                  updatePending={quoteData.updatePending}
+                  shown={{ version: quoteData.shownVersion, totalUsd: quoteData.invoice.totalUsd }}
                   onApprove={handleApprove}
                 />
 
                 <PublicQuoteChangeRequestSection
                   disabled={quoteLocked}
-                  onRequestChanges={async (note) => {
-                    await requestChanges({ token, note });
+                  shown={shown}
+                  onRequestChanges={async (note, writtenFor) => {
+                    await requestChanges({
+                      token,
+                      note,
+                      ...(writtenFor ? { seenVersion: writtenFor.version, seenTotalUsd: writtenFor.totalUsd } : {}),
+                    });
                   }}
                 />
 

@@ -22,6 +22,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
 import { invoiceLifecycle, lifecycleStatusText, lifecycleTone } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
+import { useCopyClientLink } from "@/components/financial/use-share-quote-link";
 import { receivedAmountText } from "@/lib/received-amount";
 
 /**
@@ -34,16 +35,6 @@ export function invoiceIdParam(value: string | null): Id<"invoices"> | null {
 
 export function clientPortalLinkLabel(portal: "request" | "quote") {
   return portal === "request" ? "Copy request link" : "Copy quote link";
-}
-
-export async function copyClientPortalLink(path: string) {
-  const url = `${window.location.origin}${path}`;
-  try {
-    await navigator.clipboard.writeText(url);
-    notify.success("Link copied.");
-  } catch {
-    notify.error("Could not copy the link.");
-  }
 }
 
 /**
@@ -80,6 +71,7 @@ function InvoiceSheetBody({
   onClose: () => void;
 }) {
   const { confirm } = useAppDialog();
+  const copyClientLink = useCopyClientLink();
   const data = useQuery(api.invoices.get, { id: invoiceId });
   const payment = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
   const voidInvoice = useMutation(api.invoices.voidInvoice);
@@ -100,6 +92,8 @@ function InvoiceSheetBody({
   const { invoice, series, additionallyLinkedEvents } = data;
   const lifecycle = invoiceLifecycle({
     status: invoice.status,
+    // `send` is missing for a moment when this tab is newer than the server.
+    sentAt: data.send?.sentAt,
     clientApprovalStatus: invoice.clientApprovalStatus,
     paymentStage: payment?.paymentStage ?? null,
   });
@@ -316,7 +310,19 @@ function InvoiceSheetBody({
       >
         <InvoicePdfDownloadButton invoiceId={invoiceId} invoiceNumber={invoice.invoiceNumber} size="sm" label="PDF" />
         {data.clientPortal ? (
-          <Button type="button" size="sm" variant="outline" onClick={() => void copyClientPortalLink(data.clientPortal!.path)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void copyClientLink({
+                invoiceId,
+                clientPortal: data.clientPortal!,
+                // Undefined is "the server didn't say": copy, as before, and mark nothing.
+                alreadySent: data.send?.sentAt !== null,
+              })
+            }
+          >
             <LinkSimpleIcon />
             {clientPortalLinkLabel(data.clientPortal.portal)}
           </Button>

@@ -9,6 +9,7 @@ import {
 } from "./_generated/server";
 import { listEventsLinkedToInvoice } from "./lib/invoiceEvents";
 import { getCanonicalAlbumLink } from "./lib/immichAlbumLinks";
+import { isQuoteSent } from "./lib/quoteSendState";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import { enforceRateLimit, HOUR_MS } from "./rateLimit";
 
@@ -56,6 +57,7 @@ export async function resolveInvoiceAndEvents(
     if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) {
       return null;
     }
+    if (!isQuoteSent(invoice)) return null;
   }
 
   const events = await listEventsLinkedToInvoice(ctx, invoice._id);

@@ -1,18 +1,12 @@
 import { internal } from "../_generated/api";
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { syncBookingRequestStatusFromInvoice } from "./bookingRequestStatus";
 import { appError } from "./errors";
 import { syncLinkedEventStatusFromInvoice } from "./eventStatus";
 import { listEventsLinkedToInvoice } from "./invoiceEvents";
 import { getEventArtists } from "./eventArtists";
-import {
-  ARTIST_ESTIMATE_NOTE,
-  listPendingArtistLineIds,
-  recomputeInvoiceTotalsFromDocumentLines,
-  toDocumentLineItem,
-} from "./invoiceDocumentBuild";
-import { resolveBillableOccurrenceCount } from "./invoiceSeries";
+import { sectionSubtotalsUsd } from "./invoiceDocumentBuild";
 import { loadPaymentProofState, normalizeFinanceContactEmail } from "./paymentProof";
 import { recordInvoiceStatusTransition } from "./statusTransitions";
 import {
@@ -25,8 +19,10 @@ import {
   latestClientFacingSnapshot,
   listInvoiceRevisions,
   recordInvoiceRevision,
+  resolveInvoiceTermsIds,
   snapshotInvoice,
 } from "./invoiceRevisions";
+import { loadClientQuoteCopy } from "./quoteClientCopy";
 import { scheduleQuoteApprovedEmail } from "../email/quoteApprovedEmails";
 import { loadEventHostDisplay } from "./hostOrgs";
 import { findAuthUsersByIds } from "./auth";
@@ -38,12 +34,6 @@ import {
   resolveInvoiceContact,
   resolveVenueContact,
 } from "./eventContacts";
-
-function resolveInvoiceTermsIds(invoice: Doc<"invoices">): Id<"invoiceTerms">[] {
-  if (invoice.termsIds && invoice.termsIds.length > 0) return invoice.termsIds;
-  if (invoice.termsId) return [invoice.termsId];
-  return [];
-}
 
 /**
  * The "Discount Terms" template (any version): ticking it on an invoice means
@@ -60,7 +50,10 @@ function combineTermsMarkdown(terms: Doc<"invoiceTerms">[]) {
   return terms.map((term) => `## ${term.label} (${term.version})\n\n${term.markdown}`).join("\n\n---\n\n");
 }
 
-export async function loadInvoiceTerms(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+export async function loadInvoiceTerms(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Pick<Doc<"invoices">, "termsIds" | "termsId">,
+) {
   const fallbackSettings = await ctx.db
     .query("invoiceSettings")
     .withIndex("by_key", (q) => q.eq("key", "default"))
@@ -94,51 +87,41 @@ export async function loadInvoiceTerms(ctx: QueryCtx | MutationCtx, invoice: Doc
 }
 
 export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices">) {
-  const lineItems = await ctx.db
-    .query("invoiceLineItems")
-    .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
-    .take(500);
+  const { copy, updatePending, sentNumber } = await loadClientQuoteCopy(ctx, invoice);
   const {
     markdown: globalTermsMarkdown,
     version: globalTermsVersion,
     requiresSponsorCredit,
-  } = await loadInvoiceTerms(ctx, invoice);
-  const combinedTermsMarkdown = invoice.additionalTermsMarkdown
-    ? `${globalTermsMarkdown}\n\n---\n\n## Additional Terms\n\n${invoice.additionalTermsMarkdown}`
+  } = await loadInvoiceTerms(ctx, { termsIds: copy.terms.ids });
+  const combinedTermsMarkdown = copy.terms.additionalMarkdown
+    ? `${globalTermsMarkdown}\n\n---\n\n## Additional Terms\n\n${copy.terms.additionalMarkdown}`
     : globalTermsMarkdown;
   const linkedEvents = await listEventsLinkedToInvoice(ctx, invoice._id);
   const linkedEvent = linkedEvents[0] ?? null;
   const paymentProof = await loadPaymentProofState(ctx, invoice, linkedEvent);
-  const billableOccurrenceCount = await resolveBillableOccurrenceCount(ctx, invoice._id);
-  const documentLineItems = lineItems.map((row) => {
-    const doc = toDocumentLineItem(row, billableOccurrenceCount);
-    return doc;
-  });
-  const displayTotals = recomputeInvoiceTotalsFromDocumentLines(documentLineItems, {
-    discountType: invoice.discountType,
-    discountValue: invoice.discountValue,
-  });
-  const pendingArtistLineIds = await listPendingArtistLineIds(ctx, lineItems);
-  // An explicit projection: raw line items carry internal pricing
-  // (`packageOriginalRateUsd`, `packageExclusionDiscountUsd`) that must not
-  // reach a forwardable quote link.
-  const displayLineItems = lineItems.map((row, index) => {
-    const doc = documentLineItems[index]!;
-    return {
-      _id: row._id,
-      section: row.section,
-      rateUsd: row.rateUsd,
-      notes: row.notes,
-      memberCount: row.memberCount,
-      performanceHours: row.performanceHours,
-      crewSource: row.crewSource === "manual" ? ("manual" as const) : undefined,
-      detailNote: pendingArtistLineIds.has(row._id) ? ARTIST_ESTIMATE_NOTE : undefined,
-      label: doc.label,
-      quantity: doc.quantity,
-      quantityDetail: doc.quantityDetail,
-      amountUsd: doc.amountUsd,
-    };
-  });
+  const displayTotals = {
+    ...sectionSubtotalsUsd(copy.lines),
+    subtotalUsd: copy.subtotalUsd,
+    discountAmountUsd: copy.discountAmountUsd,
+    totalUsd: copy.totalUsd,
+  };
+  // An explicit projection. A package line's detail note carries internal
+  // pricing (its original rate, the exclusion discount) that must not reach a
+  // forwardable quote link, so only the artist estimate note is passed on.
+  const displayLineItems = copy.lines.map((line, index) => ({
+    _id: `line-${index}`,
+    section: line.section,
+    rateUsd: line.rateUsd,
+    notes: line.notes,
+    memberCount: line.memberCount,
+    performanceHours: line.performanceHours,
+    crewSource: line.crewSource,
+    detailNote: line.section === "artist" ? line.detailNote : undefined,
+    label: line.label,
+    quantity: line.quantity,
+    quantityDetail: line.quantityDetail,
+    amountUsd: line.amountUsd,
+  }));
   const eventIds = linkedEvents.map((event) => event._id);
   const eventScheduleBlocks = linkedEvent
     ? (
@@ -261,7 +244,7 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
       clientCity: invoice.clientCity,
       clientState: invoice.clientState,
       clientPostalCode: invoice.clientPostalCode,
-      notes: invoice.notes,
+      notes: copy.quoteNotes,
       ...displayTotals,
       clientApprovalStatus: invoice.clientApprovalStatus ?? "pending",
       approvedAt: invoice.approvedAt,
@@ -272,10 +255,10 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
       paymentSubmitterEmail: invoice.paymentSubmitterEmail,
       termsVersionAccepted: invoice.termsVersionAccepted,
       termsAcceptedAt: invoice.termsAcceptedAt,
-      termsIds: resolveInvoiceTermsIds(invoice),
+      termsIds: copy.terms.ids,
       /** "Discount Terms" is ticked: the host must credit Arbor Live (see /brand). */
       requiresSponsorCredit,
-      additionalTermsMarkdown: invoice.additionalTermsMarkdown,
+      additionalTermsMarkdown: copy.terms.additionalMarkdown,
       approvedTotalUsd: invoice.approvedTotalUsd,
       /** Set once staff settle the estimate into the final invoice (after the event). */
       billingFinalizedAt: invoice.billingFinalizedAt,
@@ -285,13 +268,28 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
       number: revision.number,
       kind: revision.kind,
       totalUsd: revision.totalUsd,
-      lines: revision.lines,
+      lines: revision.lines.map((line) => ({
+        section: line.section,
+        label: line.label,
+        quantity: line.quantity,
+        quantityDetail: line.quantityDetail,
+        rateUsd: line.rateUsd,
+        amountUsd: line.amountUsd,
+      })),
       note: revision.note,
       actorName:
         revision.kind === "approved" || revision.kind === "changes_requested" ? revision.actorName : undefined,
       recordedLate: revision.recordedLate,
       createdAt: revision.createdAt,
     })),
+    /** Staff have saved changes the client hasn't been sent: approving waits for the new version. */
+    updatePending,
+    /**
+     * The version this page shows, sent back with a decision so the client
+     * can't approve one they haven't seen. Null for a quote sent before
+     * versions kept a full copy; the total stands in for it then.
+     */
+    shownVersion: sentNumber,
     lineItems: displayLineItems,
     termsAndConditionsMarkdown: combinedTermsMarkdown,
     termsVersion: globalTermsVersion,
@@ -317,7 +315,30 @@ function normalizeSignedName(raw: string) {
   return trimmed;
 }
 
-export type QuoteApprovalDetails = {
+/**
+ * What the client's page showed when they decided. `seenVersion` is null when
+ * the page showed a quote with no version. An older tab sends neither field,
+ * and is taken at its word.
+ */
+export type QuoteSeen = { seenVersion?: number | null; seenTotalUsd?: number };
+
+/**
+ * Refuse a decision made on a page that showed something else: staff sent a
+ * new version, or the total changed, while the client had the quote open.
+ */
+function assertClientSawThisVersion(
+  seen: QuoteSeen,
+  shown: { sentNumber: number | null; totalUsd: number },
+  thenWhat: string,
+) {
+  const versionChanged = seen.seenVersion !== undefined && seen.seenVersion !== shown.sentNumber;
+  const totalChanged = seen.seenTotalUsd !== undefined && Math.abs(seen.seenTotalUsd - shown.totalUsd) >= 0.005;
+  if (versionChanged || totalChanged) {
+    appError("QUOTE_VERSION_CHANGED", `We updated this quote while you had it open. Check the new version, then ${thenWhat}.`);
+  }
+}
+
+export type QuoteApprovalDetails = QuoteSeen & {
   signedName: string;
   clientIsPaymentSubmitter: boolean;
   paymentSubmitterName?: string;
@@ -332,6 +353,15 @@ export async function approveInvoiceQuote(
   if (invoice.status === "void") appError("QUOTE_NOT_FOUND", "Quote not found.");
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {
     appError("QUOTE_DECISION_ALREADY_SUBMITTED", "Quote decision already submitted.");
+  }
+  // They can only agree to what they were sent and saw, never to edits still in progress.
+  const shown = await loadClientQuoteCopy(ctx, invoice);
+  assertClientSawThisVersion(details, { sentNumber: shown.sentNumber, totalUsd: shown.copy.totalUsd }, "approve it");
+  if (shown.updatePending) {
+    appError(
+      "QUOTE_UPDATE_PENDING",
+      "We're updating this quote. We'll email you the new version to approve.",
+    );
   }
 
   const signedName = normalizeSignedName(details.signedName);
@@ -504,6 +534,7 @@ export async function requestInvoiceQuoteChanges(
   ctx: MutationCtx,
   invoice: Doc<"invoices">,
   note: string,
+  seen: QuoteSeen = {},
 ) {
   const trimmed = note.trim();
   if (!trimmed) appError("QUOTE_CHANGE_NOTE_REQUIRED", "Please include a note.");
@@ -511,6 +542,9 @@ export async function requestInvoiceQuoteChanges(
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {
     appError("QUOTE_DECISION_ALREADY_SUBMITTED", "Quote decision already submitted.");
   }
+  // A request is recorded against the version sent, so it must be about that one.
+  const shown = await loadClientQuoteCopy(ctx, invoice);
+  assertClientSawThisVersion(seen, { sentNumber: shown.sentNumber, totalUsd: shown.copy.totalUsd }, "send your request");
 
   const now = Date.now();
   const fromStatus = invoice.clientApprovalStatus ?? "pending";

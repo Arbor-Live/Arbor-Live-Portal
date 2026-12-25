@@ -167,6 +167,19 @@ export function emptyDraftFields(issueDate = ""): InvoiceDraftFields {
   };
 }
 
+/**
+ * A new quote starts with the terms templates marked default, so its first
+ * send never waits on terms. Terms someone already picked are left alone.
+ */
+export function withDefaultTerms(
+  fields: InvoiceDraftFields,
+  catalog: { _id: Id<"invoiceTerms">; isDefault?: boolean }[],
+): InvoiceDraftFields {
+  if (fields.termsIds.length > 0) return fields;
+  const defaults = catalog.filter((terms) => terms.isDefault).map((terms) => terms._id);
+  return defaults.length > 0 ? { ...fields, termsIds: defaults } : fields;
+}
+
 export function emptyDraftLines(): InvoiceDraftLines {
   return {
     equipmentPackages: [],
@@ -216,6 +229,20 @@ export function savedBaselineSignature(args: {
   payloadSignature: string | null;
 }) {
   return args.storedLineCount === 0 && !args.isVoid ? "" : args.payloadSignature;
+}
+
+/**
+ * A quote stored with no lines gets them from what it is linked to once the
+ * editor has loaded (see `savedBaselineSignature`). Until then a send would
+ * go out with none of them, so sending waits for the editor to settle.
+ */
+export function linkFillPending(args: {
+  saved: boolean;
+  storedLineCount: number | undefined;
+  isVoid: boolean;
+  baselineReady: boolean;
+}) {
+  return args.saved && !args.baselineReady && !args.isVoid && args.storedLineCount === 0;
 }
 
 /** An act on a linked event's lineup, as the quote editor reads it. */

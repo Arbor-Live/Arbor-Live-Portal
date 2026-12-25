@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ARTIST_TBD_VALUE } from "@/components/bands/artist-select";
 import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
+import type { Id } from "@/lib/convex-api";
 import {
   adoptServerArtistChanges,
   artistRowsFromLineup,
@@ -10,8 +11,10 @@ import {
   emptyDraftFields,
   emptyDraftLines,
   layoutArtistBill,
+  linkFillPending,
   pullListNotOnQuote,
   savedBaselineSignature,
+  withDefaultTerms,
   type ArtistRow,
   type LineupAct,
   type ServerArtistLines,
@@ -133,6 +136,32 @@ describe("crewLineRateUsd with day rates", () => {
   });
 });
 
+describe("withDefaultTerms", () => {
+  const id = (value: string) => value as Id<"invoiceTerms">;
+  const catalog = [
+    { _id: id("standard"), isDefault: true },
+    { _id: id("discount") },
+    { _id: id("cancellation"), isDefault: true },
+  ];
+
+  it("starts a blank quote with every default template", () => {
+    expect(withDefaultTerms(emptyDraftFields("2026-11-03"), catalog).termsIds).toEqual([
+      id("standard"),
+      id("cancellation"),
+    ]);
+  });
+
+  it("leaves terms someone already picked alone", () => {
+    const picked = { ...emptyDraftFields("2026-11-03"), termsIds: [id("discount")] };
+    expect(withDefaultTerms(picked, catalog)).toBe(picked);
+  });
+
+  it("changes nothing when no template is marked default", () => {
+    const blank = emptyDraftFields("2026-11-03");
+    expect(withDefaultTerms(blank, [{ _id: id("discount") }])).toBe(blank);
+  });
+});
+
 describe("buildInvoiceLineItems", () => {
   it("saves each crew line with the source it has, and none when it has none", () => {
     const lines = {
@@ -213,6 +242,26 @@ describe("savedBaselineSignature", () => {
   it("is what the editor rebuilt for a void quote with no lines, so it never opens as unsaved", () => {
     expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature })).toBe(payloadSignature);
     expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature: null })).toBeNull();
+  });
+});
+
+describe("linkFillPending", () => {
+  const fromEvent = { saved: true, storedLineCount: 0, isVoid: false, baselineReady: false };
+
+  it("holds a send while a quote stored with no lines is still loading what its link fills in", () => {
+    expect(linkFillPending(fromEvent)).toBe(true);
+  });
+
+  it("lets it go once the editor has settled: the filled lines are unsaved, so the send saves them first", () => {
+    expect(linkFillPending({ ...fromEvent, baselineReady: true })).toBe(false);
+    expect(savedBaselineSignature({ storedLineCount: 0, isVoid: false, payloadSignature: '{"lineItems":[1]}' })).toBe("");
+  });
+
+  it("never holds a quote with stored lines, a void one, or one not saved yet", () => {
+    expect(linkFillPending({ ...fromEvent, storedLineCount: 2 })).toBe(false);
+    expect(linkFillPending({ ...fromEvent, isVoid: true })).toBe(false);
+    expect(linkFillPending({ ...fromEvent, saved: false })).toBe(false);
+    expect(linkFillPending({ ...fromEvent, storedLineCount: undefined })).toBe(false);
   });
 });
 

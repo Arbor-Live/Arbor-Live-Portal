@@ -131,6 +131,34 @@ describe("deriveLifecycleSteps", () => {
   });
 });
 
+describe("a quote staff are changing after it was sent", () => {
+  const updating: PortalProgressInput = { ...base, approvalStatus: "pending", updatePending: true };
+
+  test("is its own phase, and only while the client still has to decide", () => {
+    expect(derivePortalPhase(updating)).toBe("quote_updating");
+    expect(derivePortalPhase({ ...updating, approvalStatus: "approved" })).toBe("payment_pending");
+    expect(derivePortalPhase({ ...updating, approvalStatus: "changes_requested" })).toBe("changes_requested");
+    expect(derivePortalPhase({ ...updating, quoteReady: false })).toBe("quote_prep");
+  });
+
+  test("keeps the quote step active without asking for a review", () => {
+    expect(summary(updating)).toEqual([
+      "submitted:done",
+      "quote:active",
+      "approved:todo",
+      "event:todo",
+      "payment:todo",
+    ]);
+    expect(deriveLifecycleSteps(updating)[1]!.label).toBe("Quote being updated");
+  });
+
+  test("tells the client an update is on its way, with nothing to approve", () => {
+    const [step] = derivePortalNextSteps({ ...updating, feedbackSubmitted: false });
+    expect(step).toMatchObject({ key: "quote-updating", tone: "waiting" });
+    expect(step?.ctaLabel).toBeUndefined();
+  });
+});
+
 describe("event and payment steps after the event", () => {
   test("the event step waits for every day of a multi-day booking", () => {
     const input = { ...STATES[5]!.input, eventEnded: true, eventsComplete: false };

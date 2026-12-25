@@ -35,6 +35,7 @@ async function loadPublicInvoicePdf(
 
   const document = (await ctx.runQuery(internal.email.invoiceEmailData.getInvoiceDocument, {
     invoiceId,
+    asClientSees: true,
   })) as InvoiceDocumentData | null;
   if (!document) throw new Error("Invoice not found.");
 

@@ -38,6 +38,7 @@ import {
   upsertEventBandParticipation,
 } from "./eventBands";
 import { syncInvoiceLineForSlot } from "./lib/artistLineSync";
+import { swapPositionsOnSentCopy } from "./lib/quoteClientCopy";
 import { normalizeBookingPrice, bookingPricingModeValue } from "./lib/bookingPrice";
 import { setPositionPrice, syncEventBandsCost } from "./lib/bookingPriceSync";
 import { applyBookingPriceToQuoteLines, quoteLinesForPosition } from "./invoices";
@@ -420,6 +421,10 @@ export const swapPositions = mutation({
     );
     if (lineA) await ctx.db.patch(lineA._id, { needId: slotB._id, updatedAt: now });
     if (lineB) await ctx.db.patch(lineB._id, { needId: slotA._id, updatedAt: now });
+    // The version a client was sent keeps its lines; only which position each stands for moves with them.
+    for (const invoiceId of new Set([lineA?.invoiceId, lineB?.invoiceId])) {
+      if (invoiceId) await swapPositionsOnSentCopy(ctx, invoiceId, slotA._id, slotB._id);
+    }
 
     for (const act of [actA, actB]) {
       if (act) await syncParticipationBlocks(ctx, act._id);

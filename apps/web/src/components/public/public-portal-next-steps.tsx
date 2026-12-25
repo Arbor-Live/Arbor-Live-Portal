@@ -102,6 +102,15 @@ export function derivePortalNextSteps(input: PortalNextStepInput): PortalStep[] 
         targetTab: "quote",
       });
       break;
+    case "quote_updating":
+      steps.push({
+        key: "quote-updating",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "An updated quote is on its way",
+        body: "We're making changes to your quote. We'll email you the new version to approve.",
+      });
+      break;
     case "changes_requested":
       steps.push({
         key: "quote-changes",

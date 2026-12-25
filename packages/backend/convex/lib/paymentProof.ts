@@ -7,6 +7,7 @@ import {
   getPaymentDueAt,
   isSubmissionActive,
 } from "./invoicePaymentStatus";
+import { isQuoteSent } from "./quoteSendState";
 import { isRequestPublicTokenExpired } from "./requestToken";
 import { dateTimeFormat } from "@arbor/format";
 
@@ -331,7 +332,8 @@ export async function resolvePortalTokenForInvoice(
       return { token: request.publicToken, portal: "request" as const };
     }
   }
-  if (invoice.publicApprovalToken) {
+  // An unsent quote's link doesn't open, so it is never handed out.
+  if (invoice.publicApprovalToken && isQuoteSent(invoice)) {
     return { token: invoice.publicApprovalToken, portal: "quote" as const };
   }
   return null;

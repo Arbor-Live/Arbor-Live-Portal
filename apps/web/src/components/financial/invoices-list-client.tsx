@@ -13,12 +13,8 @@ import {
   type FilterDefinition,
   type FilterState,
 } from "@/components/filter-bar";
-import {
-  clientPortalLinkLabel,
-  copyClientPortalLink,
-  InvoiceSheet,
-  invoiceIdParam,
-} from "@/components/financial/invoice-sheet";
+import { clientPortalLinkLabel, InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
+import { useCopyClientLink } from "@/components/financial/use-share-quote-link";
 import { usePaymentActions } from "@/components/financial/payment-actions";
 import { EmptyState, ListSummary, RowCell, RowGroup, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
@@ -95,6 +91,7 @@ export function InvoicesListClient() {
   const viewer = useSessionViewer();
   const isAdmin = viewer?.isAdmin ?? false;
   const payments = usePaymentActions();
+  const copyClientLink = useCopyClientLink();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
 
   // A `?stage=` link (the Ops Center's "View all") opens on exactly that stage. Otherwise it starts
@@ -303,7 +300,16 @@ export function InvoicesListClient() {
                               <Link href={`/dashboard/ops-center/invoices/${invoice._id}`}>Open invoice</Link>
                             </DropdownMenuItem>
                             {invoice.clientPortal ? (
-                              <DropdownMenuItem onSelect={() => void copyClientPortalLink(invoice.clientPortal!.path)}>
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  void copyClientLink({
+                                    invoiceId: invoice._id,
+                                    clientPortal: invoice.clientPortal!,
+                                    // Undefined is "the server didn't say": copy, as before, and mark nothing.
+                                    alreadySent: invoice.sentAt !== null,
+                                  })
+                                }
+                              >
                                 {clientPortalLinkLabel(invoice.clientPortal.portal)}
                               </DropdownMenuItem>
                             ) : null}

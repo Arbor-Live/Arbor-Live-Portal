@@ -1,9 +1,10 @@
 import type { Tone } from "@/components/page-header";
 
 /**
- * Where an invoice sits, from draft to paid, as one value. Derived from the
- * invoice status, the client's approval and the payment status the list query
- * resolves, so every surface (list, side panel, filter chips) agrees.
+ * Where an invoice sits, from not sent to paid, as one value. Derived from
+ * whether the client has the quote, their approval and the payment status the
+ * list query resolves, so every surface (list, side panel, filter chips)
+ * agrees. `draft` is a quote the client hasn't been sent.
  */
 export type InvoiceLifecycle =
   | "draft"
@@ -19,7 +20,7 @@ export type InvoiceLifecycle =
   | "void";
 
 export const LIFECYCLE_OPTIONS: { value: InvoiceLifecycle; label: string }[] = [
-  { value: "draft", label: "Draft" },
+  { value: "draft", label: "Not sent" },
   { value: "awaiting_approval", label: "Awaiting approval" },
   { value: "changes_requested", label: "Changes requested" },
   { value: "estimate", label: "Approved estimate" },
@@ -48,6 +49,12 @@ const LIFECYCLE_TONES: Record<InvoiceLifecycle, Tone> = {
 
 export function invoiceLifecycle(invoice: {
   status: string;
+  /**
+   * The server's `quoteSentAt`: null while the client has never been sent the
+   * quote. Undefined when the server doesn't say (a tab newer than it), and
+   * the status field decides as it used to.
+   */
+  sentAt?: number | null;
   clientApprovalStatus?: string;
   /** The stage the current page reads (it includes "past_due"). */
   paymentStage?: InvoiceLifecycle | null;
@@ -55,7 +62,13 @@ export function invoiceLifecycle(invoice: {
   paymentStatus?: InvoiceLifecycle | null;
 }): InvoiceLifecycle {
   if (invoice.status === "void") return "void";
-  if (invoice.status === "draft") return "draft";
+  // Like the editor's pill: a quote the client doesn't have is "Not sent",
+  // even with a change request still open on it (it was withdrawn). A sent
+  // quote may still be `draft` in the status field if it was shared before
+  // sends were recorded, so the status only decides when the server doesn't
+  // say (a tab newer than it).
+  const unsent = invoice.sentAt === undefined ? invoice.status === "draft" : invoice.sentAt === null;
+  if (unsent) return "draft";
   const stage = invoice.paymentStage ?? invoice.paymentStatus;
   if (stage) return stage;
   if (invoice.clientApprovalStatus === "changes_requested") return "changes_requested";
@@ -106,7 +119,7 @@ export const INVOICE_GROUPS: {
     id: "needs_you",
     label: "Needs you",
     description:
-      "Drafts to finish, changes to make, final invoices to send after events, proof to verify, and late payments to chase.",
+      "Quotes to send, changes to make, final invoices to send after events, proof to verify, and late payments to chase.",
     stages: ["draft", "changes_requested", "ready_to_finalize", "proof_received", "past_due", "overdue"],
   },
   {

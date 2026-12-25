@@ -5,6 +5,8 @@ export type PortalProgressInput = {
   finalized: boolean;
   quoteReady: boolean;
   approvalStatus: PortalApprovalStatus;
+  /** Staff are changing a quote the client has: approving waits for the version they send next. */
+  updatePending?: boolean;
   payment: {
     canSubmit: boolean;
     submitted: boolean;
@@ -25,6 +27,7 @@ export type PortalPhase =
   | "finalized"
   | "quote_prep"
   | "quote_review"
+  | "quote_updating"
   | "changes_requested"
   | "payment_pending"
   | "payment_after_event"
@@ -36,7 +39,7 @@ export function derivePortalPhase(input: PortalProgressInput): PortalPhase {
   if (input.declined) return "declined";
   if (input.finalized) return "finalized";
   if (!input.quoteReady) return "quote_prep";
-  if (input.approvalStatus === "pending") return "quote_review";
+  if (input.approvalStatus === "pending") return input.updatePending ? "quote_updating" : "quote_review";
   if (input.approvalStatus === "changes_requested") return "changes_requested";
   if (input.payment.received) return "paid";
   if (input.payment.submitted) return "payment_verifying";
@@ -84,14 +87,19 @@ export function deriveLifecycleSteps(input: PortalProgressInput): LifecycleStep[
   const approved = APPROVED_PHASES.has(phase);
   const eventDone = approved && (input.eventsComplete ?? input.eventEnded);
   const awaitingFinalInvoice = phase === "payment_after_event" && eventDone;
-  const reviewed = phase !== "quote_prep" && phase !== "quote_review";
+  const withClient = phase === "quote_prep" || phase === "quote_review" || phase === "quote_updating";
   const steps: LifecycleStep[] = [
     { key: "submitted", label: "Request received", complete: true, active: false },
     {
       key: "quote",
-      label: phase === "quote_prep" ? "Quote being prepared" : "Quote ready for your review",
-      complete: reviewed,
-      active: phase === "quote_prep" || phase === "quote_review",
+      label:
+        phase === "quote_prep"
+          ? "Quote being prepared"
+          : phase === "quote_updating"
+            ? "Quote being updated"
+            : "Quote ready for your review",
+      complete: !withClient,
+      active: withClient,
     },
   ];
   if (phase === "changes_requested") {

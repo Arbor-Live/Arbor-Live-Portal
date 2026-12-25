@@ -28,7 +28,7 @@ test.describe("invoice list recency", () => {
     await expect(row).toBeVisible({ timeout: 40_000 });
     // The row is built from a slim projection now — check its columns survived.
     await expect(row).toContainText(invoiceNumber);
-    await expect(row).toContainText("Draft");
+    await expect(row).toContainText("Not sent");
     // A row opens its side panel; "Open invoice" goes to the editor.
     await row.getByText(invoiceNumber).click();
     const sheet = page.getByTestId("invoice-sheet");

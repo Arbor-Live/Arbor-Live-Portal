@@ -6,6 +6,7 @@ import {
   addInvoiceLine,
   invoiceIdFromUrl,
   saveInvoiceEditor,
+  shareQuoteByLink,
   waitForInvoiceEditorUrl,
 } from "../helpers/invoice";
 
@@ -142,9 +143,7 @@ test.describe("invoice terms templates", () => {
     await expect(page.getByText("Create invoice").first()).toBeVisible({ timeout: 25_000 });
     await expect(page.getByText(/E2E Admin/i).first()).toBeVisible({ timeout: 25_000 });
 
-    // The Terms card only loads its catalog after a hover/focus, and only shows
-    // active templates. Hover it so the checkbox for our template appears.
-    await page.getByText("Terms", { exact: true }).first().hover();
+    // The Terms card only shows active templates.
     const termsCheckbox = page
       .getByTestId("invoice-terms-card")
       .getByRole("checkbox", { name: `${integrationLabel} (v2)` });
@@ -177,6 +176,7 @@ test.describe("invoice terms templates", () => {
       { invoiceId },
       (row) => Boolean(row?.publicApprovalToken),
     );
+    await shareQuoteByLink(page);
     await page.goto(`/event/${review.publicApprovalToken}?tab=quote`);
     await expect(page.getByText(markdown).first()).toBeVisible({ timeout: 25_000 });
   });

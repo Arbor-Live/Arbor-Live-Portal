@@ -82,7 +82,8 @@ export function InvoiceEditor({
 
       <FormSaveBar
         tier="C"
-        saveStatus={draft.saveStatus}
+        // An edit after a save puts the form ahead of it again: that is unsaved, not "Saved".
+        saveStatus={draft.isDraftDirty && draft.saveStatus === "saved" ? "idle" : draft.saveStatus}
         saveError={draft.saveError}
         isDirty={draft.isDraftDirty}
         isSubmitting={draft.saving || draft.saveStatus === "saving"}
@@ -138,8 +139,13 @@ function InvoiceEditorAlerts({ draft }: { draft: InvoiceDraft }) {
       </span>,
     );
   } else if (invoice && isDraftDirty && !draft.autosaveEnabled) {
+    // A quote sent before versions kept a full copy has none to show the client, so its saves go live.
     warnings.push(
-      <span key="sent">The client can see this quote, so changes don&apos;t save until you click Save.</span>,
+      <span key="sent">
+        {draft.send?.sentNumber != null
+          ? "The client has this quote, so changes don't save until you click Save. They stay private until you send a revised quote."
+          : "The client can see this quote, so changes don't save until you click Save."}
+      </span>,
     );
   }
   if (draft.seriesOccurrenceStale) {

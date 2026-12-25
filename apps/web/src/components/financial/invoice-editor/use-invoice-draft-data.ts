@@ -19,6 +19,7 @@ export function useInvoiceDraftData({
   const managerList = useQuery(api.invoices.listManagers, {});
   const groups = useQuery(api.invoiceGroups.list, { activeOnly: true });
   const settings = useQuery(api.invoiceSettings.get, {});
+  const termsCatalog = useQuery(api.invoiceTerms.list, { activeOnly: true });
   const invoiceData = useQuery(api.invoices.get, invoiceId ? { id: invoiceId } : "skip");
   const contacts = useQuery(api.invoiceContacts.list, {
     activeOnly: true,
@@ -87,6 +88,7 @@ export function useInvoiceDraftData({
     managerList,
     groups,
     settings,
+    termsCatalog,
     invoiceData,
     contacts,
     linkedEvent,

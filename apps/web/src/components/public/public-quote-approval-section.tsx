@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,9 @@ import {
   type PublicQuoteApprovalFormValues,
 } from "@/lib/validations/crew-availability";
 import { formatDateTime } from "@/lib/format";
+
+/** A version of the quote as the client's page shows it. */
+export type QuoteShown = { version: number | null; totalUsd: number };
 
 type InvoiceApprovalState = {
   clientApprovalStatus: "pending" | "approved" | "changes_requested";
@@ -68,12 +72,19 @@ export function PublicQuoteApprovalSection({
   invoice,
   termsAndConditionsMarkdown,
   termsVersion,
+  updatePending = false,
+  shown,
   onApprove,
 }: {
   invoice: InvoiceApprovalState;
   termsAndConditionsMarkdown: string;
   termsVersion: string;
-  onApprove: (values: PublicQuoteApprovalFormValues) => Promise<void>;
+  /** Staff are changing the quote: approving waits for the version they send next. */
+  updatePending?: boolean;
+  /** The version the page shows now (null when the quote has none) and its total. */
+  shown: QuoteShown;
+  /** `signedFor` is the version the client was looking at when they started signing. */
+  onApprove: (values: PublicQuoteApprovalFormValues, signedFor: QuoteShown) => Promise<void>;
 }) {
   const pending = invoice.clientApprovalStatus === "pending";
 
@@ -90,8 +101,17 @@ export function PublicQuoteApprovalSection({
 
   const clientIsPaymentSubmitter = form.watch("clientIsPaymentSubmitter");
 
+  // The page follows the quote live, so a new version can arrive while the
+  // client is signing. Their signature is for the version they started with:
+  // when another one arrives, it is cleared and they confirm again.
+  const [signingFor, setSigningFor] = useState(shown);
+  const sameAsShown = signingFor.version === shown.version && Math.abs(signingFor.totalUsd - shown.totalUsd) < 0.005;
+  const hasStarted = form.formState.isDirty;
+  if (!sameAsShown && !hasStarted) setSigningFor(shown);
+  const updatedWhileSigning = pending && !sameAsShown && hasStarted;
+
   const onSubmit = form.submitMutation(async (values) => {
-    await onApprove(values);
+    await onApprove(values, signingFor);
     form.reset();
   });
 
@@ -122,7 +142,31 @@ export function PublicQuoteApprovalSection({
           </Alert>
         ) : null}
 
-        {pending ? (
+        {pending && updatePending ? (
+          <Alert data-testid="public-quote-update-pending">
+            <AlertDescription>
+              We&apos;re updating this quote. We&apos;ll email you the new version to approve.
+            </AlertDescription>
+          </Alert>
+        ) : updatedWhileSigning ? (
+          <Alert data-testid="public-quote-updated-while-signing">
+            <AlertDescription className="space-y-3">
+              <p>This quote was updated while you were signing. Check the new version above, then sign again.</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  form.reset();
+                  form.resetSaveState();
+                  setSigningFor(shown);
+                }}
+              >
+                I&apos;ve checked the update
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : pending ? (
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 border-t pt-4">
               <p className="text-muted-foreground">
