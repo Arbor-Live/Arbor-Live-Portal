@@ -125,7 +125,10 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
   const progress: PortalProgressInput = {
     declined: isDeclined,
     finalized: isQuoteVoided,
-    quoteReady: Boolean(quoteData),
+    quoteReady:
+      quoteData === undefined
+        ? Boolean(request.quote?.readyForClientReview && request.quote.status !== "void")
+        : Boolean(quoteData),
     approvalStatus,
     payment: {
       canSubmit: Boolean(payment?.canSubmit),
@@ -135,6 +138,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
       final: Boolean(quoteData?.invoice.billingFinalizedAt),
     },
     eventEnded,
+    eventsComplete: Boolean(feedbackStatus?.days.length) && Boolean(feedbackStatus?.days.every((day) => day.ended)),
   };
   const lifecycleSteps = deriveLifecycleSteps(progress);
   const steps = derivePortalNextSteps({

@@ -51,7 +51,7 @@ test("staff see what the client asked for once they request changes", async () =
   const { requestId, invoiceId } = await seedSentRequest(t, "ALREQ-CHG1");
 
   const before = await staff.query(api.eventRequests.get, { id: requestId });
-  expect(before).toMatchObject({ status: "pending_client", clientApprovalStatus: "pending" });
+  expect(before?.status).toBe("pending_client");
   expect(before?.changeRequest).toBeUndefined();
 
   await t.mutation(api.eventRequests.requestQuoteChangesByRequestToken, {
@@ -118,6 +118,42 @@ test("a request made before revisions existed still shows the note from the invo
 
   const detail = await staff.query(api.eventRequests.get, { id: requestId });
   expect(detail?.changeRequest).toMatchObject({ note: "Older request", requestedAt: 1_700_000_000_000 });
+});
+
+test("a withdrawn quote still shows the client's note but is off the portal", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { requestId, invoiceId } = await seedSentRequest(t, "ALREQ-CHG5");
+
+  await t.mutation(api.eventRequests.requestQuoteChangesByRequestToken, {
+    token: REQUEST_TOKEN,
+    note: "Move load-in earlier",
+  });
+  expect((await staff.query(api.eventRequests.get, { id: requestId }))?.quoteOnPortal).toBe(true);
+
+  await staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId });
+  const detail = await staff.query(api.eventRequests.get, { id: requestId });
+  expect(detail).toMatchObject({ quoteOnPortal: false, changeRequest: { note: "Move load-in earlier" } });
+  const row = (await staff.query(api.eventRequests.list, {})).find((candidate) => candidate._id === requestId);
+  expect(row?.quoteOnPortal).toBe(false);
+});
+
+test("a declined request carries no change request, in the page or the inbox", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { requestId } = await seedSentRequest(t, "ALREQ-CHG6");
+  await t.mutation(api.eventRequests.requestQuoteChangesByRequestToken, {
+    token: REQUEST_TOKEN,
+    note: "Too late",
+  });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(requestId, { status: "declined" });
+  });
+
+  const detail = await staff.query(api.eventRequests.get, { id: requestId });
+  expect(detail?.changeRequest).toBeUndefined();
+  const rows = await staff.query(api.eventRequests.list, { includeTerminal: true });
+  expect(rows.find((row) => row._id === requestId)?.changeRequest).toBeUndefined();
 });
 
 test("requests with no change request carry no change fields", async () => {

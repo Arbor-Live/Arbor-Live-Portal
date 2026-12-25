@@ -131,6 +131,29 @@ describe("deriveLifecycleSteps", () => {
   });
 });
 
+describe("event and payment steps after the event", () => {
+  test("the event step waits for every day of a multi-day booking", () => {
+    const input = { ...STATES[5]!.input, eventEnded: true, eventsComplete: false };
+    const event = deriveLifecycleSteps(input).find((step) => step.key === "event");
+    expect(event).toMatchObject({ label: "Your event", complete: false, active: true });
+  });
+
+  test("an unapproved quote never marks the event complete", () => {
+    const input = { ...STATES[3]!.input, eventEnded: true, eventsComplete: true };
+    const event = deriveLifecycleSteps(input).find((step) => step.key === "event");
+    expect(event).toMatchObject({ label: "Your event", complete: false, active: false });
+  });
+
+  test("an estimate whose event is over says the final invoice is being prepared", () => {
+    const input = {
+      ...STATES[6]!.input,
+      eventEnded: true,
+    };
+    const payment = deriveLifecycleSteps(input).at(-1);
+    expect(payment).toMatchObject({ label: "Final invoice being prepared", complete: false, active: true });
+  });
+});
+
 describe("one source for the lifecycle card and the notifications", () => {
   test.each(STATES)("$phase agrees on whether the client is waiting on us", ({ input }) => {
     const waitingOnUs = derivePortalNextSteps({ ...input, feedbackSubmitted: false }).some(

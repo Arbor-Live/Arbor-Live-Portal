@@ -240,7 +240,8 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
   }
 
   const changeRequest = isOpen ? request.changeRequest : undefined;
-  const replyHref = request.linkedInvoiceId ? replyToChangesHref(request.linkedInvoiceId) : null;
+  const canReply = Boolean(changeRequest && request.quoteOnPortal && request.linkedInvoiceId);
+  const replyHref = canReply && request.linkedInvoiceId ? replyToChangesHref(request.linkedInvoiceId) : null;
   const needsQuote = status === "submitted" || status === "action_required" || status === "in_review";
   let primaryAction: React.ReactNode = null;
   if (changeRequest && replyHref) {
@@ -321,7 +322,9 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
       case "action_required":
       case "in_review":
         if (changeRequest) {
-          return "The client asked for changes to the quote. Update it, then reply with a revised quote.";
+          return request.quoteOnPortal
+            ? "The client asked for changes to the quote. Update it, then reply with a revised quote."
+            : "The client asked for changes, and the quote is off their portal. Update it, then use “Send quote to client” in the quote editor.";
         }
         return quoteHref
           ? "Build the quote, then use “Send quote to client” in the quote editor. The client approves on their request portal link; the status becomes Pending once it's sent and Converted when they approve."
@@ -407,7 +410,10 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
       />
 
       {changeRequest ? (
-        <ClientChangeRequestBanner changeRequest={changeRequest} invoiceId={request.linkedInvoiceId} />
+        <ClientChangeRequestBanner
+          changeRequest={changeRequest}
+          invoiceId={canReply ? request.linkedInvoiceId : undefined}
+        />
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">

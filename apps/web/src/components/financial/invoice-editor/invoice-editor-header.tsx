@@ -483,13 +483,16 @@ function InvoiceWorkflowStrip({
   const resetApprovalToPending = useMutation(api.invoices.resetApprovalToPending);
   const sendRevisedQuote = useMutation(api.invoices.sendRevisedQuote);
   const wantsReply = useSearchParams().get("reply") === "1";
-  const [replySheet, setReplySheet] = useState({ open: wantsReply, key: 0 });
-  const [sendingReply, setSendingReply] = useState(false);
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;
   const approval = invoice.clientApprovalStatus ?? "pending";
   const canSendRevised =
     invoice.status !== "void" && approval !== "approved" && (!isRequestLinked || onRequestPortal);
+  const [replySheet, setReplySheet] = useState({
+    open: wantsReply && canSendRevised && approval === "changes_requested",
+    key: 0,
+  });
+  const [sendingReply, setSendingReply] = useState(false);
   const offerRevision = approval === "pending" && canSendRevised;
   const openRevisedSheet = () => setReplySheet((current) => ({ open: true, key: current.key + 1 }));
 

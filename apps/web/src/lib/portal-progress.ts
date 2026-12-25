@@ -15,6 +15,8 @@ export type PortalProgressInput = {
     final?: boolean;
   };
   eventEnded: boolean;
+  /** Every day of the event is over. Defaults to `eventEnded`. */
+  eventsComplete?: boolean;
 };
 
 /** Where a client's request stands. The notifications and the lifecycle card both read this. */
@@ -80,6 +82,8 @@ export function deriveLifecycleSteps(input: PortalProgressInput): LifecycleStep[
   }
 
   const approved = APPROVED_PHASES.has(phase);
+  const eventDone = approved && (input.eventsComplete ?? input.eventEnded);
+  const awaitingFinalInvoice = phase === "payment_after_event" && input.eventEnded;
   const reviewed = phase !== "quote_prep" && phase !== "quote_review";
   const steps: LifecycleStep[] = [
     { key: "submitted", label: "Request received", complete: true, active: false },
@@ -107,15 +111,15 @@ export function deriveLifecycleSteps(input: PortalProgressInput): LifecycleStep[
     },
     {
       key: "event",
-      label: input.eventEnded ? "Event complete" : "Your event",
-      complete: input.eventEnded,
-      active: approved && !input.eventEnded,
+      label: eventDone ? "Event complete" : "Your event",
+      complete: eventDone,
+      active: approved && !eventDone,
     },
     {
       key: "payment",
-      label: PAYMENT_LABEL[phase] ?? "Payment",
+      label: awaitingFinalInvoice ? "Final invoice being prepared" : (PAYMENT_LABEL[phase] ?? "Payment"),
       complete: phase === "paid",
-      active: phase === "payment_open" || phase === "payment_verifying",
+      active: phase === "payment_open" || phase === "payment_verifying" || awaitingFinalInvoice,
     },
   );
   return steps;

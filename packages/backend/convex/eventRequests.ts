@@ -211,15 +211,21 @@ const publicRequestShape = {
 type ClientQuoteState = {
   clientApprovalStatus?: "pending" | "approved" | "changes_requested";
   changeRequest?: ClientChangeRequest;
+  /** The quote is on the client's portal, so staff can reply to it there. */
+  quoteOnPortal?: boolean;
 };
 
 async function loadClientQuoteState(ctx: QueryCtx, row: Doc<"eventRequests">): Promise<ClientQuoteState> {
+  // Only a request waiting on Arbor can hold an open change request; skipping the
+  // rest keeps the inbox from reading (and subscribing to) every open quote.
+  if (row.status !== "action_required" && row.status !== "in_review") return {};
   if (!row.linkedInvoiceId) return {};
   const invoice = await ctx.db.get(row.linkedInvoiceId);
   if (!invoice || invoice.status === "void") return {};
   const changeRequest = await openClientChangeRequest(ctx, invoice);
   return {
     clientApprovalStatus: invoice.clientApprovalStatus ?? "pending",
+    quoteOnPortal: Boolean(invoice.clientReviewReadyAt),
     ...(changeRequest ? { changeRequest } : {}),
   };
 }
@@ -1002,6 +1008,7 @@ export const list = query({
       convertedEventIds: v.optional(v.array(v.id("events"))),
       clientApprovalStatus: v.optional(clientApprovalStatusValue),
       changeRequest: v.optional(clientChangeRequestValue),
+      quoteOnPortal: v.optional(v.boolean()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -1036,13 +1043,7 @@ export const list = query({
     }
     const assigneeIds = rows.map((row) => row.assigneeUserId).filter(Boolean) as string[];
     const userByKey = await findAuthUsersByIds(ctx, assigneeIds);
-    const quoteStates: ClientQuoteState[] = await Promise.all(
-      rows.map((row) =>
-        row.status === "converted" || row.status === "declined"
-          ? Promise.resolve<ClientQuoteState>({})
-          : loadClientQuoteState(ctx, row),
-      ),
-    );
+    const quoteStates = await Promise.all(rows.map((row) => loadClientQuoteState(ctx, row)));
     return rows.map((row, index) => ({
       ...quoteStates[index],
       _id: row._id,
@@ -1211,6 +1212,7 @@ export const get = query({
       linkedInvoiceId: v.optional(v.id("invoices")),
       clientApprovalStatus: v.optional(clientApprovalStatusValue),
       changeRequest: v.optional(clientChangeRequestValue),
+      quoteOnPortal: v.optional(v.boolean()),
       reviewedByUserId: v.optional(v.string()),
       staffNotes: v.optional(v.string()),
       reviewedAt: v.optional(v.number()),
