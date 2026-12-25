@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { autosaveDraft, clearSentDraft, loadDraft, saveDraft, type SavedDraft } from "./reply-draft";
+import { autosaveDraft, clearSentDraft, draftFits, loadDraft, saveDraft, type SavedDraft } from "./reply-draft";
 
 const KEY = "arbor:email-reply-draft:requestId:r1";
 const maya = { raw: "maya@x.com", email: "maya@x.com", valid: true };
@@ -105,5 +105,35 @@ describe("a pending send's options", () => {
     saveDraft(KEY, pending);
     clearSentDraft(KEY, pending);
     expect(loadDraft(KEY)).toBeNull();
+  });
+});
+
+describe("a draft belongs to its booking", () => {
+  const draft: SavedDraft = {
+    body: "Hi Maya",
+    cc: [sam],
+    typing: "",
+    requestId: "attempt-1",
+    booking: { client: "maya@x.com", quoteId: "q1" },
+  };
+
+  it("comes back on the same booking, through a reload", () => {
+    saveDraft(KEY, draft);
+    const saved = loadDraft(KEY)!;
+    expect(draftFits(saved, { client: "maya@x.com", quoteId: "q1" })).toBe(true);
+  });
+
+  it("isn't restored once the event moved to another quote or client", () => {
+    saveDraft(KEY, draft);
+    const saved = loadDraft(KEY)!;
+    expect(draftFits(saved, { client: "maya@x.com", quoteId: "q2" })).toBe(false);
+    expect(draftFits(saved, { client: "sam@y.com", quoteId: "q1" })).toBe(false);
+  });
+
+  it("follows a booking that gained its quote, and never restores a draft that names no booking", () => {
+    expect(draftFits({ ...draft, booking: { client: "maya@x.com" } }, { client: "maya@x.com", quoteId: "q1" })).toBe(
+      true,
+    );
+    expect(draftFits({ ...draft, booking: undefined }, { client: "maya@x.com", quoteId: "q1" })).toBe(false);
   });
 });

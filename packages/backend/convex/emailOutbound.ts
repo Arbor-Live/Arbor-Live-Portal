@@ -30,19 +30,25 @@ const HEADER_SCAN_LIMIT = 30;
  * Messages whose id Resend has not assigned yet are skipped.
  */
 export const getThreadHeaders = internalQuery({
-  args: { threadId: v.id("emailThreads") },
+  args: {
+    threadId: v.id("emailThreads"),
+    /** The email being sent: its thread is read now, as a merge may have moved it since it loaded. */
+    notificationId: v.optional(v.id("emailNotifications")),
+  },
   returns: v.object({
     inReplyTo: v.optional(v.string()),
     references: v.array(v.string()),
   }),
   handler: async (ctx, args) => {
+    const notification = args.notificationId ? await ctx.db.get(args.notificationId) : null;
+    const threadId = notification?.booking?.threadId ?? args.threadId;
     const oldest = await ctx.db
       .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", args.threadId))
+      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
       .take(HEADER_SCAN_LIMIT);
     const newest = await ctx.db
       .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", args.threadId))
+      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
       .order("desc")
       .take(HEADER_SCAN_LIMIT);
     return buildThreadReferences({

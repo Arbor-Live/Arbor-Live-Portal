@@ -273,6 +273,7 @@ describe("emailThreads.getForRecord", () => {
       client: { email: "maya@client.test", name: "Maya Rivera", role: "client" },
       standingCc: [{ email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" }],
       threadPeople: [],
+      quoteId: ids.invoiceId,
       canAttachQuote: true,
       manager: { userId: "manager", name: "Alex Manager" },
       canReply: true,
@@ -568,6 +569,16 @@ describe("emailThreads.sendReply", () => {
 });
 
 describe("emailThreads.makeChangeRequest", () => {
+  it("asks a tab that didn't send the quote to reload, and changes nothing", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    await expect(
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+    ).rejects.toThrow(/Reload the page/);
+    expect((await t.run((ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe("pending");
+  });
+
   it("refuses when the email moved to another booking after staff saw the button", async () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);

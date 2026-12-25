@@ -17,7 +17,32 @@ export type SavedDraft = {
   requestId?: string;
   sendAs?: "self" | "manager";
   attachQuote?: boolean;
+  /** The booking it was written for: its client, and its quote when it had one. */
+  booking?: DraftBooking;
 };
+
+export type DraftBooking = { client: string; quoteId?: string };
+
+/**
+ * A saved draft is restored only on the booking it was written for: the same
+ * client, and the same quote (or the quote a booking without one has gained
+ * since, as a request does when converted). An event moved to another quote
+ * keeps its page and storage key, so without this the other booking would get
+ * the earlier one's text, CCs and pending send.
+ */
+export function draftFits(saved: SavedDraft, booking: DraftBooking) {
+  if (!saved.booking || saved.booking.client !== booking.client) return false;
+  return saved.booking.quoteId === undefined || saved.booking.quoteId === booking.quoteId;
+}
+
+function isBooking(value: unknown): value is DraftBooking {
+  if (!value || typeof value !== "object") return false;
+  const booking = value as Record<string, unknown>;
+  return (
+    typeof booking.client === "string" &&
+    (booking.quoteId === undefined || typeof booking.quoteId === "string")
+  );
+}
 
 function isRecipient(value: unknown): value is ParsedRecipient {
   if (!value || typeof value !== "object") return false;
@@ -42,6 +67,7 @@ export function loadDraft(key: string): SavedDraft | null {
       requestId: typeof parsed.requestId === "string" && parsed.requestId ? parsed.requestId : undefined,
       sendAs: parsed.sendAs === "manager" ? "manager" : undefined,
       attachQuote: parsed.attachQuote === true ? true : undefined,
+      booking: isBooking(parsed.booking) ? parsed.booking : undefined,
     };
   } catch {
     return null;

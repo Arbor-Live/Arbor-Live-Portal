@@ -294,8 +294,9 @@ notification stores `booking: { threadId, from }`.
 - **Sending.** Booking emails without attachments go through the component
   with `In-Reply-To` / `References` headers. The quote PDF (`booking_quote_ready`)
   uses the raw SDK (see [Outbound sending](#outbound-sending)).
-  `emailOutbound.getThreadHeaders` reads the thread's stored messages, inbound
-  and outbound: `In-Reply-To` is the newest message's id and `References` is the
+  `emailOutbound.getThreadHeaders` reads the stored messages, inbound and
+  outbound, of the thread the email is on when the headers are built (a merge
+  during rendering moves it): `In-Reply-To` is the newest message's id and `References` is the
   thread's first id plus the newest nine (ten in all, well under the 998-character
   header line limit).
 - **Recording.** `emailOutbound.markBookingEmailSent` marks the notification sent
@@ -347,7 +348,10 @@ box as the booking's Email card
   Opening the conversation in the inbox or on any booking page calls
   `markRead` (no write when nothing is new); "Mark unread" sets
   `markedUnread` on the row, which keeps it unread whoever wrote last until
-  the next open. The sidebar badge is
+  the next open. A conversation deleted by a merge before the click is
+  refused ("open it again") rather than marked where no one sees it. Both
+  need Operations access in Arbor Live's context (`requireOperationsAccess`),
+  since opening a thread can merge it. The sidebar badge is
   `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).
 - **Mine.** The viewer is the quote's manager, the request's assignee, the
   event's manager, or follows the request, quote or event. Following or
@@ -384,13 +388,18 @@ last pill. The client's address, the standing CCs and duplicates are refused
 with a hint, and the field stops at 10. Parsing mirrors the server's rule
 (`apps/web/src/lib/email-recipients.ts`). Drafts (message, CC, From and Attach
 quote, with the pending send id) persist per booking and per signed-in
-person in the browser's local storage (`apps/web/src/lib/reply-draft.ts`), so
-someone else signing in on the same browser never sees or sends them; the
+person in the browser's local storage (`apps/web/src/lib/reply-draft.ts`).
+Each draft records the booking it was written for (client and quote,
+`getForRecord.quoteId`) and is restored only there: an event moved to another
+quote keeps its page but starts an empty reply. The composer never restores a
+draft for another account, but the drafts are plain text in the browser, so
+they are not private from someone else using the same browser profile. The
 From and Attach controls lock while a reply sends. ⌘/Ctrl+Enter sends.
 
 **Who.** Portal admins and the Operations team (in Arbor Live's context) may
 email clients and make change requests: `sendReply`, `makeChangeRequest` and
-`retryReply` use `requireAdminOrOperations`. Any other Arbor-internal user can
+`retryReply` use `requireOperationsAccess`, so an admin previewing an artist's
+organization can't, as for reading. Any other Arbor-internal user can
 read the thread; `getForRecord` returns `canReply` (`hasOperationsAccess`, so
 `isStaffAdmin` applies) and the card hides the composer, the change-request
 button and "Try again" when it is false. A band-org admin (Better Auth
@@ -436,7 +445,8 @@ action alike. `getForRecord` returns `canMakeChangeRequest` per message with the
 same rules, and `changeRequestQuoteId`, the quote it would change. The action
 requires that quote (`invoiceId`, sent back by the button) and refuses if the
 email has since moved to a booking with another quote, so a change never lands
-on a quote staff didn't see.
+on a quote staff didn't see. A tab loaded before the button sent it is asked
+to reload (`EMAIL_CHANGE_RELOAD`); the quote is never guessed.
 
 **Trust.** "From the client" means the inbound `From` header matches the
 request's or invoice's email. Resend Receiving does not give us an SPF or DKIM

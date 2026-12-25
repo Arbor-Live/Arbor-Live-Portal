@@ -5,7 +5,6 @@ import { matchByAddress } from "./emailInbound";
 import {
   getUserId,
   hasOperationsAccess,
-  requireAdminOrOperations,
   requireArborInternalContext,
   requireAuth,
   requireOperationsAccess,
@@ -357,7 +356,7 @@ export const markRead = mutation({
   args: { threadId: v.id("emailThreads") },
   returns: v.union(v.object({ threadId: v.id("emailThreads") }), v.null()),
   handler: async (ctx, args) => {
-    const userId = getUserId(await requireAdminOrOperations(ctx));
+    const userId = getUserId(await requireOperationsAccess(ctx));
     const thread = await mergeThreadWithBooking(ctx, args.threadId);
     if (!thread) return null;
     if (await isMergingInto(ctx, thread._id)) return { threadId: thread._id };
@@ -392,10 +391,12 @@ export const markUnread = mutation({
   args: { threadId: v.id("emailThreads") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const userId = getUserId(await requireAdminOrOperations(ctx));
+    const userId = getUserId(await requireOperationsAccess(ctx));
     // A thread still emptying into another gets deleted when done: the mark goes where its mail goes.
+    // One already gone can't say where that is: refuse, so staff mark the conversation they see now.
     const thread = await ctx.db.get(args.threadId);
-    const threadId = (thread && (await mergeDestination(ctx, thread)))?._id ?? args.threadId;
+    if (!thread) appError("EMAIL_THREAD_MOVED", "This conversation has moved. Open it again to mark it unread.");
+    const threadId = ((await mergeDestination(ctx, thread)) ?? thread)._id;
     const existing = await ctx.db
       .query("emailThreadReads")
       .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", threadId))

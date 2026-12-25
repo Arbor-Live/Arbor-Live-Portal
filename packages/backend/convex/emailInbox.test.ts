@@ -580,6 +580,38 @@ describe("emailInbox unread state", () => {
     );
   });
 
+  it("refuses Mark unread on a conversation that has gone, rather than marking nothing", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    const { as } = await opsViewer(t);
+    await t.run((ctx) => ctx.db.delete(threadId));
+
+    await expect(as.mutation(api.emailInbox.markUnread, { threadId })).rejects.toThrow(/has moved/);
+    expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([]);
+  });
+
+  it("marks and merges conversations only in Arbor Live's context", async () => {
+    const t = makeTest();
+    const ids = await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const thread = (await t.run((ctx) => ctx.db.query("emailThreads").first()))!;
+    // A split half of the same booking that opening the thread would merge.
+    const split = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", { eventId: ids.eventId, lastMessageAt: 0, messageCount: 0, createdAt: 0 }),
+    );
+    const admin = await createUser(t, { role: "admin", email: "admin@arbor.st" });
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const band = await createOrg(t, { type: "band" });
+    await addMembership(t, admin._id, arbor.organizationId, "admin", true);
+    await addMembership(t, admin._id, band.organizationId, "admin", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+    const as = asUser(t, admin);
+
+    await expect(as.mutation(api.emailInbox.markRead, { threadId: split })).rejects.toThrow(/Arbor internal/);
+    await expect(as.mutation(api.emailInbox.markUnread, { threadId: thread._id })).rejects.toThrow(/Arbor internal/);
+    expect(await t.run((ctx) => ctx.db.get(split))).not.toBeNull();
+  });
+
   it("keeps Unmatched in Arbor Live's context, like the rest of the Inbox", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);

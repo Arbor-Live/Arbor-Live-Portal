@@ -5,9 +5,9 @@ import { internal } from "./_generated/api";
 import {
   getUserId,
   hasOperationsAccess,
-  requireAdminOrOperations,
   requireArborInternalContext,
   requireAuth,
+  requireOperationsAccess,
 } from "./lib/auth";
 import { appError } from "./lib/errors";
 import { asManagerUserIdValidator, previewBookingEmail, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
@@ -164,6 +164,8 @@ export const getForRecord = query({
     standingCc: v.array(recipientValue),
     /** Others who have been on the thread, newest first, offered as CCs for a reply. */
     threadPeople: v.array(recipientValue),
+    /** The booking's quote as resolved now (an event moved to another quote names that one). */
+    quoteId: v.union(v.id("invoices"), v.null()),
     /** The booking has a quote (not void) that a reply can attach as a PDF. */
     canAttachQuote: v.boolean(),
     /** Who a reply can be sent as besides the sender; null until the booking has a quote. */
@@ -233,6 +235,7 @@ export const getForRecord = query({
         address,
         clientEmail,
         ...people,
+        quoteId: invoice?._id ?? null,
         canAttachQuote,
         manager,
         canReply,
@@ -281,6 +284,7 @@ export const getForRecord = query({
       address,
       clientEmail,
       ...people,
+      quoteId: invoice?._id ?? null,
       canAttachQuote,
       manager,
       canReply,
@@ -384,7 +388,7 @@ export const sendReply = mutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const user = await requireAdminOrOperations(ctx);
+    const user = await requireOperationsAccess(ctx);
 
     const body = args.body.trim();
     if (!body) appError("EMAIL_REPLY_EMPTY", "Write a message before sending.");
@@ -466,14 +470,14 @@ export const makeChangeRequest = mutation({
   args: {
     messageId: v.id("emailMessages"),
     /**
-     * The quote staff saw the button on (`changeRequestQuoteId`): required, so the change
-     * always lands on that quote though the email moved to another booking since.
+     * The quote staff saw the button on (`changeRequestQuoteId`). Required: optional in the
+     * validator only so a tab from before it was sent gets "reload" rather than a schema error.
      */
-    invoiceId: v.id("invoices"),
+    invoiceId: v.optional(v.id("invoices")),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const user = await requireAdminOrOperations(ctx);
+    const user = await requireOperationsAccess(ctx);
 
     const message = await ctx.db.get(args.messageId);
     if (!message) appError("EMAIL_MESSAGE_NOT_FOUND", "Message not found.");
@@ -489,6 +493,8 @@ export const makeChangeRequest = mutation({
     const blocker = changeRequestBlocker({ message, invoice, clientEmails });
     if (blocker) appError(blocker.code, blocker.message);
     if (!invoice) appError("EMAIL_CHANGE_NO_QUOTE", "This booking has no quote to change.");
+    // A tab opened before the button sent its quote must reload; the quote is never guessed.
+    if (!args.invoiceId) appError("EMAIL_CHANGE_RELOAD", "Reload the page to make this change request.");
     if (invoice._id !== args.invoiceId) {
       appError("EMAIL_CHANGE_MOVED", "This email is on another booking now. Open it there to make the change request.");
     }
@@ -514,7 +520,7 @@ export const retryReply = mutation({
   args: { notificationId: v.id("emailNotifications") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
+    await requireOperationsAccess(ctx);
     const notification = await ctx.db.get(args.notificationId);
     if (!notification || notification.template !== "booking_reply" || !notification.booking) {
       appError("EMAIL_RETRY_NOT_FOUND", "Reply not found.");

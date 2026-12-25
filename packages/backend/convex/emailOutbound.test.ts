@@ -167,6 +167,32 @@ describe("getThreadHeaders", () => {
     });
   });
 
+  it("reads the thread the email is on now, after a merge moved it there", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    await insertMessage(t, threadId, 1, "m1@x.test");
+    // The send loaded its email on a thread that has since merged away and been deleted.
+    const { retired, notificationId } = await t.run(async (ctx) => {
+      const retired = await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 });
+      const notificationId = await ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:moved",
+        payload: {},
+        createdAt: SENT_AT,
+      });
+      await ctx.db.delete(retired);
+      return { retired, notificationId };
+    });
+
+    expect(
+      await t.query(internal.emailOutbound.getThreadHeaders, { threadId: retired, notificationId }),
+    ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
+  });
+
   it("is empty for a thread with no messages", async () => {
     const t = makeTest();
     const { threadId } = await seedThread(t);

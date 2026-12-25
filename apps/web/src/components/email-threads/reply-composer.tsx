@@ -13,7 +13,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { MAX_REPLY_CC, recipientLabel, splitRecipients } from "@/lib/email-recipients";
 import { notify } from "@/lib/notify";
-import { autosaveDraft, clearSentDraft, loadDraft, type SavedDraft } from "@/lib/reply-draft";
+import { autosaveDraft, clearSentDraft, draftFits, loadDraft, type SavedDraft } from "@/lib/reply-draft";
 import { cn } from "@/lib/utils";
 import { RecipientChip, type Recipient } from "./recipient-chip";
 import { RecipientInput, type DraftRecipient } from "./recipient-input";
@@ -84,22 +84,28 @@ type ReplyComposerProps = {
   threadPeople: Recipient[];
   canAttachQuote: boolean;
   manager: { userId: string; name: string } | null;
+  /** The booking's quote as resolved now (`getForRecord.quoteId`). */
+  quoteId: string | null;
 };
 
 export function ReplyComposer(props: ReplyComposerProps) {
   // The draft belongs to whoever is signed in, so the box waits for the session.
   const viewer = useSessionViewer();
   if (!viewer) return null;
-  return <ReplyComposerForm key={viewer.userId} {...props} viewerId={viewer.userId} />;
+  // A booking that changes under the page (its event moved quote) starts a fresh composer.
+  const owner = `${viewer.userId}:${props.client.email}:${props.quoteId ?? ""}`;
+  return <ReplyComposerForm key={owner} {...props} viewerId={viewer.userId} />;
 }
 
 function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
   const sendReply = useMutation(api.emailThreads.sendReply);
   const key = draftKey(props.record, props.viewerId);
   // The composer only renders once the thread has loaded in the browser, so storage is readable here.
+  const booking = { client: props.client.email, quoteId: props.quoteId ?? undefined };
   const [initial] = useState(() => {
     const saved = typeof window === "undefined" ? null : loadDraft(key);
-    if (!saved) return null;
+    // Another booking's draft (an event moved to another quote) is never restored here.
+    if (!saved || !draftFits(saved, booking)) return null;
     // Someone saved as a CC may since have become the client or a standing copy.
     const always = new Set([props.client.email, ...props.standingCc.map((copy) => copy.email)]);
     return { ...saved, cc: dedupe(saved.cc.filter((r) => !r.valid || !always.has(r.email))) };
@@ -135,7 +141,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
     sendAs: picked === "manager" ? "manager" : undefined,
     attachQuote: attachQuote || undefined,
   };
-  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId, ...options });
+  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId, ...options, booking });
   const dirty = useRef(false);
 
   useEffect(() => {
@@ -146,6 +152,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       requestId: clientRequestId,
       sendAs: picked === "manager" ? "manager" : undefined,
       attachQuote: attachQuote || undefined,
+      booking: { client: props.client.email, quoteId: props.quoteId ?? undefined },
     };
     dirty.current = true;
     const timer = window.setTimeout(() => {
@@ -153,7 +160,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       autosaveDraft(key, latest.current, owned);
     }, DRAFT_SAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, body, cc, typing, clientRequestId, picked, attachQuote, owned]);
+  }, [key, body, cc, typing, clientRequestId, picked, attachQuote, owned, props.client.email, props.quoteId]);
 
   // Switching conversations unmounts the composer: keep what was typed in the last moment.
   useEffect(
