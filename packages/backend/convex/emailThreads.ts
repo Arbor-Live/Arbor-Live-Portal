@@ -5,9 +5,9 @@ import { internal } from "./_generated/api";
 import {
   getUserId,
   hasOperationsAccess,
-  requireAdminOrOperations,
   requireArborInternalContext,
   requireAuth,
+  requireOperationsAccess,
 } from "./lib/auth";
 import { appError } from "./lib/errors";
 import { asManagerUserIdValidator, previewBookingEmail, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
@@ -18,10 +18,10 @@ import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
   bookingRefFromArgs,
+  bookingScope,
   changeRequestBlocker,
   clientReplyAddress,
   findThreadForBooking,
-  getOrCreateThreadForBooking,
   hasAttachableQuote,
   loadBookingParties,
   MAX_CHANGE_NOTE_CHARS,
@@ -33,6 +33,7 @@ import { publicQuoteUrl, requestTrackingUrl } from "./email/constants";
 import { enqueueEmail } from "./email/enqueue";
 import { attachmentSourceKey } from "./lib/emailAttachments";
 import { MAX_ATTACHMENTS } from "./lib/inboundEmail";
+import { bookingDirectory, recipientValue, threadPeople } from "./lib/emailParticipants";
 
 /** Newest messages shown on a booking. A thread past this is a long negotiation, not normal traffic. */
 const MESSAGE_LIMIT = 100;
@@ -47,6 +48,13 @@ const MAX_CLIENT_REQUEST_ID_CHARS = 100;
 const FAILED_REPLY_LIMIT = 20;
 /** Enough of a failed reply to recognise it; the full text is in the queued payload. */
 const FAILED_REPLY_PREVIEW_CHARS = 500;
+/** Replies on their way out; a send takes seconds, so more than a few means the queue is stuck. */
+const PENDING_REPLY_LIMIT = 10;
+
+function replySenderName(payload: unknown) {
+  const name = (payload as { senderName?: unknown } | null)?.senderName;
+  return typeof name === "string" && name.trim() ? name.trim() : undefined;
+}
 
 function replyBody(payload: unknown) {
   const body = (payload as { body?: unknown } | null)?.body;
@@ -55,30 +63,57 @@ function replyBody(payload: unknown) {
 
 const messageValue = v.object({
   _id: v.id("emailMessages"),
+  /** The conversation it is on, which a move names as where staff saw it. */
+  threadId: v.id("emailThreads"),
   direction: v.union(v.literal("inbound"), v.literal("outbound")),
   fromEmail: v.string(),
   fromName: v.optional(v.string()),
-  /** Recipients of an email we sent; inbound mail always went to the booking address. */
-  to: v.optional(v.array(v.string())),
+  /** Who the email was addressed to and copied, as its sender wrote it (inbound) or we sent it. */
+  to: v.array(recipientValue),
+  cc: v.array(recipientValue),
   subject: v.string(),
   bodyText: v.string(),
   attachments: v.array(v.object({ filename: v.string(), inEventFiles: v.boolean() })),
-  matchedBy: v.optional(v.union(v.literal("address"), v.literal("header"))),
+  matchedBy: v.optional(
+    v.union(v.literal("address"), v.literal("header"), v.literal("manual"), v.literal("sender")),
+  ),
   /** Sent by the booking's client (request or invoice contact) rather than by staff or a third party. */
   fromClient: v.boolean(),
   receivedAt: v.number(),
   changeRequestedAt: v.optional(v.number()),
   /** Staff may turn this message into the quote change request (server-checked again on click). */
   canMakeChangeRequest: v.boolean(),
+  /** The quote that change request would change, sent back with it so a moved email changes no other quote. */
+  changeRequestQuoteId: v.optional(v.id("invoices")),
 });
+
+/** Whether staff may turn `message` into the quote change request, and which quote it would change. */
+function changeRequestFields(
+  canReply: boolean,
+  message: Doc<"emailMessages">,
+  invoice: Doc<"invoices"> | null,
+  clientEmails: ReadonlySet<string>,
+): { canMakeChangeRequest: boolean; changeRequestQuoteId?: Id<"invoices"> } {
+  const can = canReply && invoice !== null && changeRequestBlocker({ message, invoice, clientEmails }) === null;
+  return can ? { canMakeChangeRequest: true, changeRequestQuoteId: invoice._id } : { canMakeChangeRequest: false };
+}
 
 const failedReplyValue = v.object({
   _id: v.id("emailNotifications"),
-  to: v.string(),
-  cc: v.array(v.string()),
+  to: recipientValue,
+  cc: v.array(recipientValue),
   /** Start of what staff wrote. */
   bodyPreview: v.string(),
   error: v.string(),
+  createdAt: v.number(),
+});
+
+const pendingReplyValue = v.object({
+  _id: v.id("emailNotifications"),
+  to: recipientValue,
+  cc: v.array(recipientValue),
+  senderName: v.optional(v.string()),
+  body: v.string(),
   createdAt: v.number(),
 });
 
@@ -126,16 +161,34 @@ export const getForRecord = query({
     address: v.union(v.string(), v.null()),
     /** Where a reply goes: the request's contact, else the invoice's. */
     clientEmail: v.union(v.string(), v.null()),
+    /** `clientEmail` with its name and role, for the reply's To line. */
+    client: v.union(recipientValue, v.null()),
+    /** Copied on every reply whatever staff type (shared inbox, the quote's manager). */
+    standingCc: v.array(recipientValue),
+    /** Others who have been on the thread, newest first, offered as CCs for a reply. */
+    threadPeople: v.array(recipientValue),
+    /** Which booking a reply here is for (`bookingScope`): keys its draft, and `sendReply` checks it. */
+    draftScope: v.string(),
     /** The booking has a quote (not void) that a reply can attach as a PDF. */
     canAttachQuote: v.boolean(),
     /** Who a reply can be sent as besides the sender; null until the booking has a quote. */
     manager: v.union(v.object({ userId: v.string(), name: v.string() }), v.null()),
     /** The viewer may email the client and make change requests (admins and Operations). */
     canReply: v.boolean(),
-    thread: v.union(v.object({ id: v.id("emailThreads"), messageCount: v.number() }), v.null()),
+    thread: v.union(
+      v.object({
+        id: v.id("emailThreads"),
+        messageCount: v.number(),
+        /** Another thread is still emptying into this one; opening it marks it read once it's done. */
+        merging: v.boolean(),
+      }),
+      v.null(),
+    ),
     messages: v.array(messageValue),
     /** Replies that never went out, oldest first. */
     failedReplies: v.array(failedReplyValue),
+    /** Replies queued and not sent yet, oldest first; each becomes a message once it goes out. */
+    pendingReplies: v.array(pendingReplyValue),
   }),
   handler: async (ctx, args) => {
     const user = await requireAuth(ctx);
@@ -156,8 +209,44 @@ export const getForRecord = query({
     const managerName = invoice?.managerName.trim();
     const manager = invoice && managerName ? { userId: invoice.managerUserId, name: managerName } : null;
 
+    // Same computation as the send, so the reply shows exactly who it will copy.
+    const preview = await previewBookingEmail(ctx, bookingRefFromArgs(args), clientEmail ?? "");
+
+    const newest = thread
+      ? await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
+          .order("desc")
+          .take(MESSAGE_LIMIT)
+      : [];
+    const directory = bookingDirectory({
+      request,
+      invoice,
+      clientEmails,
+      standingCc: preview.cc,
+      messages: newest,
+    });
+    const people = {
+      client: clientEmail ? directory.describe(clientEmail) : null,
+      standingCc: preview.cc.map(directory.describe),
+      // Reply suggestions and queued drafts are for the people who can reply.
+      threadPeople: canReply ? threadPeople(newest, directory, clientEmail) : [],
+    };
+
     if (!thread) {
-      return { address, clientEmail, canAttachQuote, manager, canReply, thread: null, messages: [], failedReplies: [] };
+      return {
+        address,
+        clientEmail,
+        ...people,
+        draftScope: bookingScope(request, invoice, refs),
+        canAttachQuote,
+        manager,
+        canReply,
+        thread: null,
+        messages: [],
+        failedReplies: [],
+        pendingReplies: [],
+      };
     }
 
     const failed = await ctx.db
@@ -167,12 +256,13 @@ export const getForRecord = query({
       )
       .order("desc")
       .take(FAILED_REPLY_LIMIT);
-
-    const newest = await ctx.db
-      .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
+    const queued = await ctx.db
+      .query("emailNotifications")
+      .withIndex("by_booking_threadId_and_status", (q) =>
+        q.eq("booking.threadId", thread._id).eq("status", "queued"),
+      )
       .order("desc")
-      .take(MESSAGE_LIMIT);
+      .take(PENDING_REPLY_LIMIT);
 
     // Only an event page can copy files to its event, so only it asks which already were.
     const copied = new Set<string>();
@@ -196,16 +286,28 @@ export const getForRecord = query({
     return {
       address,
       clientEmail,
+      ...people,
+      draftScope: bookingScope(request, invoice, refs),
       canAttachQuote,
       manager,
       canReply,
-      thread: { id: thread._id, messageCount: thread.messageCount },
-      messages: newest.reverse().map((message) => ({
+      thread: {
+        id: thread._id,
+        messageCount: thread.messageCount,
+        merging:
+          (await ctx.db
+            .query("emailThreads")
+            .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", thread._id))
+            .first()) !== null,
+      },
+      messages: [...newest].reverse().map((message) => ({
         _id: message._id,
+        threadId: thread._id,
         direction: message.direction,
         fromEmail: message.fromEmail,
         fromName: message.fromName,
-        to: message.direction === "outbound" ? message.to : undefined,
+        to: message.to.map(directory.describe),
+        cc: message.cc.map(directory.describe),
         subject: message.subject,
         bodyText: message.bodyText,
         attachments: message.attachments.map((attachment, index) => ({
@@ -216,18 +318,28 @@ export const getForRecord = query({
         fromClient: clientEmails.has(message.fromEmail.toLowerCase()),
         receivedAt: message.receivedAt,
         changeRequestedAt: message.changeRequestedAt,
-        canMakeChangeRequest:
-          canReply && changeRequestBlocker({ message, invoice, clientEmails }) === null,
+        ...changeRequestFields(canReply, message, invoice, clientEmails),
       })),
       failedReplies: failed
         .filter((row) => row.template === "booking_reply")
         .reverse()
         .map((row) => ({
           _id: row._id,
-          to: row.to,
-          cc: row.cc ?? [],
+          to: directory.describe(row.to),
+          cc: (row.cc ?? []).map(directory.describe),
           bodyPreview: replyBody(row.payload).slice(0, FAILED_REPLY_PREVIEW_CHARS),
           error: row.error ?? "Unknown error.",
+          createdAt: row.createdAt,
+        })),
+      pendingReplies: queued
+        .filter((row) => canReply && row.template === "booking_reply")
+        .reverse()
+        .map((row) => ({
+          _id: row._id,
+          to: directory.describe(row.to),
+          cc: (row.cc ?? []).map(directory.describe),
+          senderName: replySenderName(row.payload),
+          body: replyBody(row.payload),
           createdAt: row.createdAt,
         })),
     };
@@ -277,10 +389,19 @@ export const sendReply = mutation({
     clientRequestId: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /**
+     * What the composer showed: `getForRecord.draftScope` and the client's address. Required:
+     * optional in the validator only so a tab from before them gets "reload", not a schema error.
+     */
+    expectedScope: v.optional(v.string()),
+    expectedTo: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const user = await requireAdminOrOperations(ctx);
+    const user = await requireOperationsAccess(ctx);
+    if (args.expectedScope === undefined || args.expectedTo === undefined) {
+      appError("EMAIL_REPLY_RELOAD", "Reload the page to send this reply.");
+    }
 
     const body = args.body.trim();
     if (!body) appError("EMAIL_REPLY_EMPTY", "Write a message before sending.");
@@ -311,6 +432,14 @@ export const sendReply = mutation({
       }
       appError("EMAIL_REPLY_NO_CLIENT", "This booking has no client email to reply to.");
     }
+    // The booking changed under the composer (its event moved to another quote, the client's
+    // address was edited): never send what was written for one client to another.
+    if (bookingScope(request, invoice, refs) !== args.expectedScope || toAddress !== args.expectedTo) {
+      appError(
+        "EMAIL_REPLY_MOVED",
+        "This booking changed while you were writing. Check who the reply goes to, then send it again.",
+      );
+    }
 
     const cc: string[] = [];
     for (const raw of args.cc ?? []) {
@@ -333,8 +462,6 @@ export const sendReply = mutation({
 
     const portal = await replyPortalLink(ctx, request, invoice);
 
-    // The key names the thread, which only exists once the booking has one.
-    const thread = await getOrCreateThreadForBooking(ctx, ref);
     // No name means plain "Arbor Live", never the invoice manager's name.
     const senderName = resolveSenderName(user, invoice, args.sendAs, args.asManagerUserId);
 
@@ -343,7 +470,8 @@ export const sendReply = mutation({
       to: toAddress,
       cc: cc.length > 0 ? cc : undefined,
       booking: { ref, loaded: { request, invoice }, senderName },
-      idempotencyKey: `booking_reply:${thread._id}:${clientRequestId}`,
+      // Per sender and attempt, not per thread: a resumed send finds its email after the thread merged.
+      idempotencyKey: `booking_reply:${getUserId(user)}:${clientRequestId}`,
       payload: {
         body,
         ...(senderName ? { senderName } : {}),
@@ -360,10 +488,17 @@ export const sendReply = mutation({
  * as if they had submitted it from their tracker.
  */
 export const makeChangeRequest = mutation({
-  args: { messageId: v.id("emailMessages") },
+  args: {
+    messageId: v.id("emailMessages"),
+    /**
+     * The quote staff saw the button on (`changeRequestQuoteId`). Required: optional in the
+     * validator only so a tab from before it was sent gets "reload" rather than a schema error.
+     */
+    invoiceId: v.optional(v.id("invoices")),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const user = await requireAdminOrOperations(ctx);
+    const user = await requireOperationsAccess(ctx);
 
     const message = await ctx.db.get(args.messageId);
     if (!message) appError("EMAIL_MESSAGE_NOT_FOUND", "Message not found.");
@@ -379,6 +514,11 @@ export const makeChangeRequest = mutation({
     const blocker = changeRequestBlocker({ message, invoice, clientEmails });
     if (blocker) appError(blocker.code, blocker.message);
     if (!invoice) appError("EMAIL_CHANGE_NO_QUOTE", "This booking has no quote to change.");
+    // A tab opened before the button sent its quote must reload; the quote is never guessed.
+    if (!args.invoiceId) appError("EMAIL_CHANGE_RELOAD", "Reload the page to make this change request.");
+    if (invoice._id !== args.invoiceId) {
+      appError("EMAIL_CHANGE_MOVED", "This email is on another booking now. Open it there to make the change request.");
+    }
 
     await requestInvoiceQuoteChanges(
       ctx,
@@ -401,7 +541,7 @@ export const retryReply = mutation({
   args: { notificationId: v.id("emailNotifications") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
+    await requireOperationsAccess(ctx);
     const notification = await ctx.db.get(args.notificationId);
     if (!notification || notification.template !== "booking_reply" || !notification.booking) {
       appError("EMAIL_RETRY_NOT_FOUND", "Reply not found.");

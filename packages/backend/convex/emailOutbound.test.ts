@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { scheduleBookingRequestReceivedEmail } from "./email/bookingRequestEmails";
+import { moveThread } from "./lib/emailThreadMerge";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import { createUser, makeTest, type Test } from "./test/setup.helpers";
 
@@ -167,6 +168,94 @@ describe("getThreadHeaders", () => {
     });
   });
 
+  it("reads the thread the email is on now, after a merge moved it there", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    await insertMessage(t, threadId, 1, "m1@x.test");
+    // The send loaded its email on a thread that has since merged away and been deleted.
+    const { retired, notificationId } = await t.run(async (ctx) => {
+      const retired = await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 });
+      const notificationId = await ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:moved",
+        payload: {},
+        createdAt: SENT_AT,
+      });
+      await ctx.db.delete(retired);
+      return { retired, notificationId };
+    });
+
+    expect(
+      await t.query(internal.emailOutbound.getThreadHeaders, { threadId: retired, notificationId }),
+    ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
+  });
+
+  it("reads the thread a mid-merge thread is emptying into, where its earlier mail went", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    await insertMessage(t, threadId, 1, "m1@x.test");
+    const { emptying, notificationId } = await t.run(async (ctx) => {
+      const emptying = await ctx.db.insert("emailThreads", {
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+        mergingIntoId: threadId,
+      });
+      // Its email hasn't moved yet: the next batch takes it.
+      const notificationId = await ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId: emptying, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:mid-merge",
+        payload: {},
+        createdAt: SENT_AT,
+      });
+      return { emptying, notificationId };
+    });
+
+    expect(
+      await t.query(internal.emailOutbound.getThreadHeaders, { threadId: emptying, notificationId }),
+    ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
+  });
+
+  it("keeps a reply on its thread until the merge has moved every email ahead of it", async () => {
+    const t = makeTest();
+    const { threadId: intoId } = await seedThread(t);
+    const fromId = await t.run(async (ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 101, createdAt: 0 }),
+    );
+    // More emails than one batch moves: the newest is still on the source after it.
+    for (let n = 1; n <= 101; n += 1) await insertMessage(t, fromId, n, `m${n}@x.test`);
+    const notificationId = await t.run(async (ctx) =>
+      ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId: fromId, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:batched",
+        payload: {},
+        createdAt: SENT_AT,
+      }),
+    );
+
+    await t.run(async (ctx) => {
+      const [from, into] = await Promise.all([ctx.db.get(fromId), ctx.db.get(intoId)]);
+      expect(await moveThread(ctx, from!, into!)).toBe("continuing");
+    });
+
+    const notification = await t.run((ctx) => ctx.db.get(notificationId));
+    expect(notification?.booking?.threadId).toBe(fromId);
+    const headers = await t.query(internal.emailOutbound.getThreadHeaders, { threadId: fromId, notificationId });
+    expect(headers.inReplyTo).toBe("m101@x.test");
+  });
+
   it("is empty for a thread with no messages", async () => {
     const t = makeTest();
     const { threadId } = await seedThread(t);
@@ -236,6 +325,39 @@ describe("markBookingEmailSent", () => {
     expect(outcome).toBe("thread_missing");
     expect((await t.run(async (ctx) => ctx.db.get(notificationId)))!.status).toBe("sent");
     expect(await t.run(async (ctx) => ctx.db.query("emailMessages").collect())).toHaveLength(0);
+  });
+
+  it("records the email on the thread its booking merged into while it was sending", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    const merged = await t.run(async (ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 }),
+    );
+    // The send captured `threadId`; the merge then moved the notification and deleted the thread.
+    const notificationId = await t.run(async (ctx) =>
+      ctx.db.insert("emailNotifications", {
+        template: "quote_updated",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Your quote",
+        booking: { threadId: merged, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "quote_updated:merged",
+        payload: {},
+        createdAt: SENT_AT,
+      }),
+    );
+    await t.run(async (ctx) => ctx.db.delete(threadId));
+
+    const outcome = await t.mutation(internal.emailOutbound.markBookingEmailSent, {
+      notificationId,
+      resendId: "component-email-merged",
+      message: outbound(threadId, { messageId: "merged@b.test" }),
+    });
+
+    expect(outcome).toBe("recorded");
+    const [message] = await t.run(async (ctx) => ctx.db.query("emailMessages").collect());
+    expect(message!.threadId).toBe(merged);
+    expect((await t.run(async (ctx) => ctx.db.get(merged)))!.messageCount).toBe(1);
   });
 
   it("caps the stored body at 20,000 characters", async () => {

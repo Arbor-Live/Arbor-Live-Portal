@@ -325,7 +325,10 @@ export const sendQueuedEmail = internalAction({
       const attachments = await buildAttachments(ctx, notification);
       const { booking } = notification;
       const thread = booking
-        ? await ctx.runQuery(internal.emailOutbound.getThreadHeaders, { threadId: booking.threadId })
+        ? await ctx.runQuery(internal.emailOutbound.getThreadHeaders, {
+            threadId: booking.threadId,
+            notificationId: notification._id,
+          })
         : { references: [] };
       const message = outboundMessage(notification, { html, attachments, thread });
 

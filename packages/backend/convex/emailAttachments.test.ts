@@ -348,4 +348,19 @@ describe("emailAttachments.recordAttachmentArtifact", () => {
     expect(await artifactsOf(t, eventId)).toHaveLength(1);
     expect(stored.deleted).toEqual([`events/${eventId}/artifacts/two-po.pdf`]);
   });
+  it("refuses the copy when the email moved off the event's booking while it downloaded", async () => {
+    const t = makeTest();
+    const { eventId, messageId } = await seedBooking(t, [{ filename: "po.pdf" }]);
+    // Another operator unfiled it meanwhile.
+    await t.run((ctx) => ctx.db.patch(messageId, { threadId: undefined }));
+    await expect(
+      t.mutation(internal.emailAttachments.recordAttachmentArtifact, {
+        eventId,
+        messageId,
+        index: 0,
+        key: `events/${eventId}/artifacts/one-po.pdf`,
+      }),
+    ).rejects.toThrow(/moved off this event's booking/);
+    expect(await artifactsOf(t, eventId)).toHaveLength(0);
+  });
 });

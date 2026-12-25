@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { syncMultiDayGroupForInvoice, syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
 import {
   BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH,
@@ -1514,6 +1515,8 @@ export const convertToEvent = mutation({
         });
       }
       const eventIds = existingEvents.map((event) => event._id);
+      // The request, its quote and its events are one booking: one email conversation.
+      await mergeBookingThreads(ctx, { requestId: args.id });
       return {
         eventId: eventIds[0] ?? existingPrimaryEventId,
         eventIds: eventIds.length > 0 ? eventIds : [existingPrimaryEventId],
@@ -1581,6 +1584,8 @@ export const convertToEvent = mutation({
       actorUserId: managerUserId,
       at: now,
     });
+
+    await mergeBookingThreads(ctx, { requestId: args.id });
 
     return {
       eventId: eventIds[0]!,

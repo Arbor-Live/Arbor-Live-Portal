@@ -3,6 +3,13 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
+import {
+  findBookingThreads,
+  mergeDestination,
+  mergeThreadsInto,
+  primaryThread,
+  threadsOfBooking,
+} from "./emailThreadMerge";
 
 /**
  * A booking is the request, its invoice and its events, joined by
@@ -20,6 +27,9 @@ export type BookingRef =
   | { requestId: Id<"eventRequests"> }
   | { invoiceId: Id<"invoices"> }
   | { eventId: Id<"events"> };
+
+/** Threads read per record when looking one up; more than one means a merge is pending. */
+const LOOKUP_LIMIT = 5;
 
 /** Two passes reach event → invoice → request; more would only repeat reads. */
 const RESOLVE_PASSES = 2;
@@ -50,6 +60,66 @@ export function bookingDocCache(ctx: QueryCtx | MutationCtx, loaded: LoadedBooki
 }
 
 export type BookingDocCache = ReturnType<typeof bookingDocCache>;
+
+/** The request a quote was made for, whichever side holds the link. */
+export async function requestOfQuote(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices">,
+): Promise<Id<"eventRequests"> | undefined> {
+  if (invoice.sourceEventRequestId) return invoice.sourceEventRequestId;
+  const request = await ctx.db
+    .query("eventRequests")
+    .withIndex("by_linkedInvoiceId", (q) => q.eq("linkedInvoiceId", invoice._id))
+    .first();
+  return request?._id;
+}
+
+function sameEmail(a: string | undefined, b: string | undefined) {
+  const left = a?.trim().toLowerCase();
+  return Boolean(left) && left === b?.trim().toLowerCase();
+}
+
+/**
+ * Whether `next` is a live quote that takes the place of the voided `previous`:
+ * one for the same client (the same billing contact, else the same email). A
+ * quote re-issued after a void is the same booking, even billed to someone new.
+ */
+export function replacesVoidQuote(previous: Doc<"invoices">, next: Doc<"invoices">) {
+  if (previous._id === next._id || previous.status !== "void" || next.status === "void") return false;
+  if (previous.contactId && next.contactId) return previous.contactId === next.contactId;
+  return sameEmail(previous.clientEmail, next.clientEmail);
+}
+
+/**
+ * Whether `invoiceId` is another booking's quote than `requestId`'s. An event
+ * keeps naming the request it came from after staff move it onto another
+ * quote, so the event alone doesn't join the two. A quote made for another
+ * (live) request is that booking's, even for the same client. A quote of no
+ * request is this booking's if it names the request's client or billing
+ * contact, or replaces the request's voided quote. Merging is permanent, so
+ * when in doubt the two stay apart.
+ */
+async function isAnotherClientsQuote(
+  ctx: QueryCtx | MutationCtx,
+  requestId: Id<"eventRequests">,
+  invoiceId: Id<"invoices">,
+  cache: BookingDocCache,
+) {
+  const [request, invoice] = [await cache.get(requestId), await cache.get(invoiceId)];
+  if (!request || !invoice) return false;
+  const quoteRequest = await requestOfQuote(ctx, invoice);
+  if (quoteRequest === requestId) return false;
+  if (quoteRequest && (await cache.get(quoteRequest))) return true;
+  if (sameEmail(request.email, invoice.clientEmail)) return false;
+  if (request.invoiceContactId && request.invoiceContactId === invoice.contactId) return false;
+  const ownQuote = request.linkedInvoiceId
+    ? await cache.get(request.linkedInvoiceId)
+    : await ctx.db
+        .query("invoices")
+        .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", requestId))
+        .first();
+  return !(ownQuote && replacesVoidQuote(ownQuote, invoice));
+}
 
 /**
  * Every known `{requestId, invoiceId, eventId}` for the booking `ref` belongs
@@ -116,8 +186,20 @@ export async function resolveBookingRefs(
 
     if (refs.eventId) {
       const event = await cache.get(refs.eventId);
-      refs.invoiceId ??= event?.invoiceId;
-      refs.requestId ??= event?.sourceEventRequestId;
+      // The event's quote, unless the event moved there from this request's booking.
+      if (!refs.invoiceId && event?.invoiceId) {
+        const foreign =
+          refs.requestId !== undefined &&
+          (await isAnotherClientsQuote(ctx, refs.requestId, event.invoiceId, cache));
+        if (!foreign) refs.invoiceId = event.invoiceId;
+      }
+      const source = event?.sourceEventRequestId;
+      if (!refs.requestId && source) {
+        const foreign =
+          refs.invoiceId !== undefined &&
+          (await isAnotherClientsQuote(ctx, source, refs.invoiceId, cache));
+        if (!foreign) refs.requestId = source;
+      }
     }
 
     if (before === `${refs.requestId}|${refs.invoiceId}|${refs.eventId}`) break;
@@ -126,38 +208,46 @@ export async function resolveBookingRefs(
   return refs;
 }
 
-/** The first thread matching any known id: request, then invoice, then event. */
+/**
+ * The booking's thread, looked up by any id it is known by. Other bookings'
+ * threads (`threadsOfBooking`) and threads emptying into another are skipped.
+ */
 export async function findThreadForBooking(
   ctx: QueryCtx | MutationCtx,
   refs: BookingRefs,
+  cache: BookingDocCache = bookingDocCache(ctx),
 ): Promise<Doc<"emailThreads"> | null> {
   const { requestId, invoiceId, eventId } = refs;
-  if (requestId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
-      .first();
-    if (thread) return thread;
+  const lookups = await Promise.all([
+    requestId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
+          .take(LOOKUP_LIMIT)
+      : [],
+    invoiceId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+          .take(LOOKUP_LIMIT)
+      : [],
+    eventId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+          .take(LOOKUP_LIMIT)
+      : [],
+  ]);
+  const candidates = new Map<Id<"emailThreads">, Doc<"emailThreads">>();
+  for (const thread of lookups.flat()) {
+    if (!thread.mergingIntoId) candidates.set(thread._id, thread);
   }
-  if (invoiceId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
-      .first();
-    if (thread) return thread;
-  }
-  if (eventId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-      .first();
-    if (thread) return thread;
-  }
-  return null;
+  const threads = await threadsOfBooking(ctx, [...candidates.values()], refs, cache);
+  return primaryThread(threads, refs) ?? null;
 }
 
 /**
- * The thread's ids, with the gaps filled from `refs`. A stored invoice or event
+ * The thread's ids, with the gaps filled from `refs`. A stored record
  * is replaced only when it was deleted and the booking resolves to another one.
  * A live one stays, since change requests from the thread file against the
  * thread's quote.
@@ -167,13 +257,18 @@ async function currentThreadRefs(
   refs: BookingRefs,
   cache: BookingDocCache,
 ): Promise<BookingRefs> {
-  async function pick<T extends "invoices" | "events">(stored?: Id<T>, resolved?: Id<T>) {
+  async function pick<T extends BookingTable>(stored?: Id<T>, resolved?: Id<T>) {
     if (!stored || !resolved || stored === resolved) return stored ?? resolved;
     return (await cache.get(stored)) ? stored : resolved;
   }
+  // A voided quote also gives way to the one that replaced it.
+  async function pickQuote(stored?: Id<"invoices">, resolved?: Id<"invoices">) {
+    const [previous, next] = [stored && (await cache.get(stored)), resolved && (await cache.get(resolved))];
+    return previous && next && replacesVoidQuote(previous, next) ? resolved : await pick(stored, resolved);
+  }
   return {
-    requestId: thread?.requestId ?? refs.requestId,
-    invoiceId: await pick(thread?.invoiceId, refs.invoiceId),
+    requestId: await pick(thread?.requestId, refs.requestId),
+    invoiceId: await pickQuote(thread?.invoiceId, refs.invoiceId),
     eventId: await pick(thread?.eventId, refs.eventId),
   };
 }
@@ -191,13 +286,31 @@ export async function getOrCreateThreadForBooking(
   return await getOrCreateThreadForRefs(ctx, await resolveBookingRefs(ctx, ref, cache), cache);
 }
 
-/** `getOrCreateThreadForBooking` for ids the caller already resolved. */
+/**
+ * `getOrCreateThreadForBooking` for ids the caller already resolved. `extra`
+ * are more of the booking's threads the caller found (on events past the
+ * first look), merged with the rest.
+ */
 export async function getOrCreateThreadForRefs(
   ctx: MutationCtx,
   refs: BookingRefs,
   cache: BookingDocCache,
+  extra: Doc<"emailThreads">[] = [],
 ): Promise<Doc<"emailThreads">> {
-  const existing = await findThreadForBooking(ctx, refs);
+  // A split booking (threads picked up before its records were linked) merges here.
+  const found = await findBookingThreads(ctx, refs, cache);
+  const threads = [...found, ...extra.filter((thread) => !found.some((known) => known._id === thread._id))];
+  let primary = primaryThread(threads, refs);
+  if (primary?.mergingIntoId) {
+    // Every thread found is emptying elsewhere: the booking's mail goes where that ends up only
+    // if that thread is this booking's (an event moved to a quote with no thread yet leaves its
+    // old thread merging into the old booking). Otherwise the booking starts its own thread,
+    // rather than adopting one whose mail is on its way to someone else's.
+    const end = await mergeDestination(ctx, primary);
+    primary = end ? (await threadsOfBooking(ctx, [end], refs, cache))[0] : undefined;
+  }
+  const existing =
+    primary && threads.length > 1 ? await mergeThreadsInto(ctx, primary, threads) : primary;
   if (!existing) {
     const now = Date.now();
     const threadId = await ctx.db.insert("emailThreads", {
@@ -264,6 +377,29 @@ export async function loadBookingParties(
     ),
   );
   return { request, invoice, clientEmails };
+}
+
+/**
+ * Which booking a reply is written for, for the composer's saved draft and the
+ * send's check that it still goes where it was written. A quote counts as the
+ * request it was made from (its `sourceEventRequestId`, or the request linked
+ * to it), so a request's draft survives being quoted. It never counts as the
+ * request an event came from: an event moved onto another request's quote is
+ * that booking now, even for the same client. Then the quote, the request, and
+ * last the event.
+ */
+export function bookingScope(
+  request: Doc<"eventRequests"> | null,
+  invoice: Doc<"invoices"> | null,
+  refs: BookingRefs,
+): string {
+  if (invoice) {
+    const own =
+      invoice.sourceEventRequestId ?? (request?.linkedInvoiceId === invoice._id ? request._id : undefined);
+    return own ? `request:${own}` : `quote:${invoice._id}`;
+  }
+  if (request) return `request:${request._id}`;
+  return refs.eventId ? `event:${refs.eventId}` : "none";
 }
 
 /** The address staff reply to: the request's contact, else the invoice's, whichever is a usable address. */

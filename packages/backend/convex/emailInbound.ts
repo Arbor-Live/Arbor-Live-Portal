@@ -12,6 +12,9 @@ import { findAuthUsersByIds, listAdminUsersForVertical } from "./lib/auth";
 import type { BookingTarget } from "./lib/bookingChain";
 import { listBookingFollowers } from "./lib/bookingFollowers";
 import { parseBookingAddress } from "./lib/emailAddresses";
+import { lateMarkOnArrival } from "./lib/emailInboxState";
+import { liveBookingForSender } from "./lib/emailSenderMatch";
+import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import {
   type BookingRef,
   getOrCreateThreadForBooking,
@@ -106,7 +109,7 @@ async function findInvoiceByNumberIgnoringCase(ctx: MutationCtx, number: string)
 }
 
 /** The first To/CC/envelope address naming a booking that exists. */
-async function matchByAddress(
+export async function matchByAddress(
   ctx: MutationCtx,
   addresses: string[],
 ): Promise<BookingRef | null> {
@@ -228,7 +231,7 @@ export const recordInboundEmail = internalMutation({
     if (duplicate) return "duplicate";
 
     let thread: Doc<"emailThreads"> | null = null;
-    let matchedBy: "address" | "header" | undefined;
+    let matchedBy: "address" | "header" | "sender" | undefined;
 
     const bookingRef = await matchByAddress(ctx, [...args.to, ...args.cc, ...args.receivedFor]);
     if (bookingRef) {
@@ -237,8 +240,18 @@ export const recordInboundEmail = internalMutation({
     } else {
       const threadId = await matchByHeader(ctx, args);
       if (threadId) {
-        thread = await ctx.db.get(threadId);
+        // A reply to a thread its booking hasn't merged yet lands on the merged one.
+        const live = await mergeThreadWithBooking(ctx, threadId);
+        thread = live?.mergingIntoId ? ((await ctx.db.get(live.mergingIntoId)) ?? live) : live;
         matchedBy = thread ? "header" : undefined;
+      }
+    }
+    if (!thread) {
+      // A fresh email from a client with one live booking is about that booking.
+      const senderBooking = await liveBookingForSender(ctx, args.fromEmail, Date.now());
+      if (senderBooking) {
+        thread = await getOrCreateThreadForBooking(ctx, senderBooking);
+        matchedBy = "sender";
       }
     }
 
@@ -263,12 +276,20 @@ export const recordInboundEmail = internalMutation({
     });
     if (!thread) return "unmatched";
 
+    // Older than the newest email already here: it is new mail all the same (unless it is ours).
+    const lateInboundAt = await lateMarkOnArrival(
+      ctx,
+      thread,
+      { direction: "inbound", fromEmail: args.fromEmail, receivedAt: args.receivedAt },
+      Date.now(),
+    );
     await ctx.db.patch(thread._id, {
       lastMessageAt:
         thread.messageCount === 0
           ? args.receivedAt
           : Math.max(thread.lastMessageAt, args.receivedAt),
       messageCount: thread.messageCount + 1,
+      ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
     });
     await notifyBookingStaff(ctx, thread, {
       resendEmailId: args.resendEmailId,

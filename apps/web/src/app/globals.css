@@ -11,6 +11,11 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  /* Email: a message arriving, and a recipient pill typed twice. */
+  --animate-email-arrive: email-arrive 220ms ease-out;
+  --animate-recipient-flash: recipient-flash 700ms ease-out;
+  /* The inbox fills the viewport below the page header on desktop. */
+  --spacing-inbox: calc(100dvh - 11rem);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-mono: var(--font-jetbrains-mono);
@@ -716,3 +721,37 @@
   background-color: var(--primary);
 }
 
+
+/* Email recipient field: an address typed twice pulses the pill already there. */
+@keyframes recipient-flash {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--ring) 70%, transparent);
+  }
+  30% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+/* A message or pending reply joining a conversation slides in. */
+@keyframes email-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="recipient-chip"],
+  [data-email-arrive] {
+    animation: none !important;
+  }
+}

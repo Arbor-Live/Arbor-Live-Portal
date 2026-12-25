@@ -138,12 +138,110 @@ from there (see [Staff replies](#staff-replies)).
   recipients (`received_for`) that names an existing record wins
   (`matchedBy: "address"`). Otherwise the `In-Reply-To` and `References` ids are
   looked up on stored messages and the first one with a thread wins
-  (`matchedBy: "header"`). The request, its invoice and its events share one
-  thread (`emailThreads`, resolved by
+  (`matchedBy: "header"`). Failing both, a sender who booked under that address
+  and has exactly one live booking gets it filed there. A booking is a request,
+  or a quote made without one. It is live when it has an event that is upcoming
+  or ended in the last 7 days, or, with no events yet, it is an unconverted
+  request or unpaid quote from the last 180 days. A sender with more requests
+  or quotes than one look reads (20 of each) stays Unmatched, since an unread
+  one could be live too. Our own addresses (the shared
+  inbox, the bookings sender, anything on the inbound domain) are never matched
+  this way (`matchedBy: "sender"`,
+  [`lib/emailSenderMatch.ts`](../packages/backend/convex/lib/emailSenderMatch.ts)).
+  The message shows **Matched by sender** and a **Wrong booking?** control that
+  moves it (`emailInbox.fileEmail`) or sends it back to Unmatched
+  (`unfileEmail`). The request, its invoice and its events share one thread
+  (`emailThreads`, resolved by
   [`lib/emailThreads.ts`](../packages/backend/convex/lib/emailThreads.ts)), so
   every address of a booking lands in the same conversation.
-- **Unmatched mail.** Anything else on the domain is stored with no thread and
-  shown nowhere yet. It stays in `emailMessages` for a later inbox view.
+- **Merging split threads.** A request, quote or event can pick up its own
+  thread before they are linked (a quote emailed before the request was
+  converted, an event emailed before it went on the quote). Once they are one
+  booking, the threads merge into the one the request (then quote, then event)
+  already had
+  ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
+  messages and booking emails (sent, queued and failed) move, and the emptied
+  thread is deleted. Booking emails move only once every message has, so a
+  queued reply's headers (read from its thread and the one it merges into)
+  always include the newest email. Threads of different requests, or of
+  quotes with no request in common, never merge, even when an event links them,
+  and neither does a thread whose request or quote the booking doesn't have.
+  An event moved onto another booking's quote stops tying that quote to its
+  original request (`resolveBookingRefs`): a quote made for another request is
+  that booking's even for the same client, and a quote of no request is the
+  request's only if it names the same client or billing contact. A live quote
+  for the same client (billing contact, else email) takes over from a voided
+  one, so re-issuing a quote keeps the conversation. An event taken off a quote
+  that no event is on any more keeps its conversation (an event with no request
+  only: one with a request is that request's booking), unless the event left more
+  than one such quote: then each stays its own client's, and the event starts
+  a fresh one. A booking whose threads are all still emptying elsewhere joins
+  where they end up only if that is its own thread; otherwise it starts its
+  own. So each client keeps
+  their own conversation and replies. Merging can't be undone, so when in doubt the
+  threads stay apart. A read mark survives
+  only for someone who had read both threads: if they had seen everything in
+  each (by when each thread's newest email arrived or was filed, as for
+  unread), the merged thread stays read; otherwise the earlier mark wins, so mail
+  they never saw shows as new. If one thread's newest email is client mail
+  still waiting on us and the merge puts it behind the other's newest (ours,
+  say), the merged thread's `lateInboundAt` is set as the merge begins, as late
+  delivery does, so it doesn't read as answered; conversations we had answered
+  stay read. "Mark unread" on either thread stays on the
+  merged one, and on a thread still emptying it goes to the one it merges into. A send that finishes after its thread merged is
+  recorded on the merged thread (`markBookingEmailSent` reads the
+  notification's current thread). It runs when `eventRequests.convertToEvent`,
+  `events.update` (a new primary quote), `eventSeries.linkInvoice`,
+  `eventSeries.reattachOccurrence` or a new quote from a series or event
+  (`invoices.createDraftForSeries`, `invoices.createDraftForEvent`) links
+  records (each needs edit access to the event or series, as the pages that
+  offer them do: Operations, or a lead of the event or one of its days), on any email that goes through `getOrCreateThreadForBooking` or
+  replies to a thread by header, and once
+  over existing data (`migrations:mergeSplitBookingThreads`, one thread per
+  transaction, since each merge may read its whole budget). Opening a thread
+  in the inbox merges it too (`emailInbox.markRead` returns the thread it now
+  lives on, and the inbox follows it, even mid-merge). One look reads a
+  booking's first 25 events; linking records on a booking with more (a long
+  series) also checks the rest, 25 at a time, in scheduled
+  `emailThreadMerge.discoverEventThreads` runs. A merge moves at most
+  100 messages and 100 booking emails per thread, and about 4 MB of rows in
+  all, across every thread it folds in; the rest finishes in a scheduled
+  `emailThreadMerge.continueMerge`
+  (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
+  each batch. A merge, once begun, keeps its destination: an event moved to
+  another quote meanwhile doesn't send the rest of its thread there. When the
+  destination merges on itself, the rest follows it: `continueMerge` reads the
+  thread's own `mergingIntoId` and follows a chain of unfinished merges to its
+  end (`mergeDestination`, 10 links per look; past that it moves to the
+  furthest thread reached, which carries the mail on), and a thread that finishes merging hands the
+  threads still emptying into it on to where it went, so every batch ends up
+  on the same booking. Only a broken or looping chain starts over from the
+  booking. Meanwhile
+  the inbox lists and counts only the thread it merges into, a link to the
+  emptying thread opens that one (following a chain of unfinished merges to
+  its end, and the inbox puts that thread in the URL), and opening the destination doesn't mark it
+  read until the merge is done (`getForRecord.thread.merging`; its rows keep
+  their own times, so an earlier mark would cover mail not shown yet).
+- **Unmatched mail.** Anything else on the domain is stored with no thread. The
+  inbox's **Unmatched** view lists it (`emailInbox.listUnmatched`, the newest 50
+  not set aside), with the sender's own bookings offered for one click (live
+  ones first, up to 3, for the first 20 senders). Staff file one on its booking by `ALREQ-` / `ALINV-` number or booking
+  address (`fileEmail`, `matchedBy: "manual"`, counted on the thread like any
+  message), or set it aside (`dismissUnmatched` stamps `dismissedAt`; the row is
+  kept). Unmatched mail has the Inbox's own gate: Operations or admins, in Arbor
+  Live's context (an admin previewing an artist's organization can't read it).
+  Filing, moving and unfiling name where staff saw the email (`fromThreadId`,
+  null for Unmatched) and are refused if it moved since: someone moved it, or
+  the conversation it was seen on merged and is gone (it merging on, still
+  there, doesn't count). Filing (or moving) stamps `filedAt`: the email is new on its thread from
+  then on, and filed under a newer email it sets the thread's `lateInboundAt`
+  like late delivery. Moving or unfiling one works the source thread's
+  `lateInboundAt` out again from the mail left (up to 200 messages or about
+  4 MB read; a bigger thread keeps its mark). While the client email that set
+  the mark (late delivery, filing or a merge) is still on the thread, the mark
+  stands. Moving or unfiling mail already
+  on a booking needs Operations access in Arbor Live's context
+  (`requireOperationsAccess`), the same context its booking page is read in.
 - **Stored text.** `bodyText` is the reply with quoted history cut
   ([`lib/stripQuotedReply.ts`](../packages/backend/convex/lib/stripQuotedReply.ts),
   20k chars); `fullText` keeps the whole plain text (100k chars). Attachments are
@@ -155,7 +253,9 @@ from there (see [Staff replies](#staff-replies)).
   short-lived `download_url` (by id, or by filename for rows stored before the id
   was kept), copies the bytes to R2 and adds an `eventArtifacts` document with
   `sourceEmailAttachment` set, which makes a second click a no-op. If Resend no
-  longer has the attachment, the button reports it as unavailable.
+  longer has the attachment, the button reports it as unavailable. The email
+  must still be on the event's booking when the copy is saved; one moved or
+  unfiled while it downloaded is refused and the upload deleted.
 - **Staff notification.** A matched message sends an in-app notification
   (`booking_email_received`, with push) to the invoice manager, request assignee
   and event manager, except a person whose own email sent it. When none of them
@@ -213,8 +313,10 @@ notification stores `booking: { threadId, from }`.
 - **Sending.** Booking emails without attachments go through the component
   with `In-Reply-To` / `References` headers. The quote PDF (`booking_quote_ready`)
   uses the raw SDK (see [Outbound sending](#outbound-sending)).
-  `emailOutbound.getThreadHeaders` reads the thread's stored messages, inbound
-  and outbound: `In-Reply-To` is the newest message's id and `References` is the
+  `emailOutbound.getThreadHeaders` reads the stored messages, inbound and
+  outbound, of the thread the email is on when the headers are built (a merge
+  during rendering moves it), and, while that thread is still emptying into
+  another, of that one too: `In-Reply-To` is the newest message's id and `References` is the
   thread's first id plus the newest nine (ten in all, well under the 998-character
   header line limit).
 - **Recording.** `emailOutbound.markBookingEmailSent` marks the notification sent
@@ -240,13 +342,98 @@ notification stores `booking: { threadId, from }`.
   invoices already reminded are carried along so one on two events gets one
   email.
 
+### Inbox
+
+`/dashboard/inbox` (Operations and admins) lists every booking conversation,
+newest activity first, and opens each one with the same conversation and reply
+box as the booking's Email card
+([`emailInbox.ts`](../packages/backend/convex/emailInbox.ts),
+`components/inbox/`).
+
+- **Rows.** `listThreads` reads the newest 100 threads (`by_lastMessageAt`) and,
+  per thread, its newest message, its booking records and the viewer's read
+  row. Older threads stay on their booking pages; a deep link to one
+  (`?thread=<id>`, the card's "Open in inbox") loads it through
+  `getThreadSummary`.
+- **Needs reply.** The newest email is from outside Arbor Live: not ours, not
+  the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager (its
+  `managerEmail`, else, when that is missing or not an address, the manager's
+  account email, which replies copy), and
+  not from the inbound domain (`teamMailCheck`).
+- **Read budget.** The list, Unmatched and the badge read emails one at a time
+  and stop at about 6 MB (`INBOX_READ_BYTES`, counted as UTF-8 bytes by
+  `lib/docBytes.ts`, as are the merge and late-mail budgets), since an email
+  can carry 100k characters; the list then shows fewer rows and says it is truncated.
+- **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
+  newest email arrived after the viewer last opened it. "Arrived" is the latest
+  of its send time, when it was stored and when it was filed (`filedAt`), so
+  mail fetched late on a retry, or filed from Unmatched, still shows as new.
+  Client mail (by the same rule as Needs reply, so not the quote's manager)
+  dated before the thread's newest email sets `lateInboundAt` when it is
+  stored, and makes the thread new for anyone who opened it before then.
+  Opening the conversation in the inbox or on any booking page calls
+  `markRead` (no write when nothing is new); "Mark unread" sets
+  `markedUnread` on the row, which keeps it unread whoever wrote last until
+  the next open. A conversation deleted by a merge before the click is
+  refused ("open it again") rather than marked where no one sees it. Both
+  need Operations access in Arbor Live's context (`requireOperationsAccess`),
+  since opening a thread can merge it. The sidebar badge is
+  `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).
+- **Mine.** The viewer is the quote's manager, the request's assignee, the
+  event's manager, or follows the request, quote or event. Following or
+  managing any event on the booking's quote counts, not just the one the
+  thread keeps.
+- **Views and search** filter the loaded rows on the client, so the tab counts
+  always match. View, open thread and unmatched email live in the URL
+  (`?view=`, `?thread=`, `?email=`). Keys: `j`/`k` move, `r` reply, `/` search,
+  `esc` close.
+
 ### Staff replies
 
-The Email card on a booking has a reply box.
+The Email card on a booking, and the inbox, have a reply box.
+
+**Recipients on the thread.** `getForRecord` returns every message's `to` and
+`cc` (inbound too) as recipients with a name (from senders' display names, the
+request and invoice contacts, the manager and the shared inbox) and a role:
+`booking` (a booking address or the bookings sender), `client`, `team` (the
+standing CCs) or `other`
+([`lib/emailParticipants.ts`](../packages/backend/convex/lib/emailParticipants.ts)).
+The card shows them as pills and flags people an email copied onto the thread
+for the first time ("added to the thread"). It also returns `client` (the
+reply's To), `standingCc` (what every reply copies, from `previewBookingEmail`,
+shown as locked pills) and `threadPeople` (everyone else seen on the thread,
+newest first, max 12) for the CC suggestions, plus `pendingReplies` (queued
+`booking_reply` rows, shown as "Sending…" until the email goes out).
+
+**CC field.** Typing an address and a space, comma, semicolon or Enter makes a
+pill; a space after a name keeps typing so the suggestions can match it. A
+pasted list (`Name <a@b.com>, c@d.com`) becomes one pill per address. Anything
+that isn't a plain address becomes a red, squiggly pill that blocks Send until
+it is fixed (click it to edit) or removed. Backspace selects then removes the
+last pill. The client's address, the standing CCs and duplicates are refused
+with a hint, and the field stops at 10. Parsing mirrors the server's rule
+(`apps/web/src/lib/email-recipients.ts`). Drafts (message, CC, From and Attach
+quote, with the pending send id) persist per booking and per signed-in
+person in the browser's local storage (`apps/web/src/lib/reply-draft.ts`).
+Each draft records the booking it was written for: the client and
+`getForRecord.draftScope` (`bookingScope`: the request a quote was made from,
+else the quote, the request, or the event), and is restored only there. A
+request's draft survives the request being quoted; an event moved to another
+request's quote keeps its page but starts an empty reply, even for the same
+client. An event with no request has no booking but itself, so its draft
+follows it onto a quote with no request, for the same client only.
+`sendReply` takes the same scope and the client's address
+(`expectedScope`, `expectedTo`) and refuses if the booking changed under the
+composer. In CC, a whole typed address only ever matches itself, so Enter never
+swaps it for a suggestion that contains it. The composer never restores a
+draft for another account, but the drafts are plain text in the browser, so
+they are not private from someone else using the same browser profile. The
+From and Attach controls lock while a reply sends. ⌘/Ctrl+Enter sends.
 
 **Who.** Portal admins and the Operations team (in Arbor Live's context) may
 email clients and make change requests: `sendReply`, `makeChangeRequest` and
-`retryReply` use `requireAdminOrOperations`. Any other Arbor-internal user can
+`retryReply` use `requireOperationsAccess`, so an admin previewing an artist's
+organization can't, as for reading. Any other Arbor-internal user can
 read the thread; `getForRecord` returns `canReply` (`hasOperationsAccess`, so
 `isStaffAdmin` applies) and the card hides the composer, the change-request
 button and "Try again" when it is false. A band-org admin (Better Auth
@@ -269,8 +456,11 @@ button and "Try again" when it is false. A band-org admin (Better Auth
   quote link is never sent. `attachQuote` adds the current
   quote PDF (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
   always carries it).
-- **Idempotency.** `booking_reply:<threadId>:<clientRequestId>`; the composer
-  mints one id per attempt, so a double click queues one email.
+- **Idempotency.** `booking_reply:<userId>:<clientRequestId>`, not keyed on the
+  thread, so an attempt resumed after its thread merged finds its email. The
+  composer mints one id per attempt and a new one on any change (text, CCs,
+  From, Attach quote), and the form is locked while a reply sends, so a double
+  click queues one email and an edited reply is never taken for the last one.
 - **Failures.** A reply that fails to send stays on `emailNotifications` as
   `failed`; `getForRecord` returns it in `failedReplies` (index
   `by_booking_threadId_and_status`), the card shows it as "Not sent" with the
@@ -286,13 +476,21 @@ went out for review (`clientReviewReadyAt`; an earlier email is stale), while th
 invoice is not void and is still pending. The invoice is the thread's own
 (`thread.invoiceId`), else the request's `linkedInvoiceId`, for the button and the
 action alike. `getForRecord` returns `canMakeChangeRequest` per message with the
-same rules.
+same rules, and `changeRequestQuoteId`, the quote it would change. The action
+requires that quote (`invoiceId`, sent back by the button) and refuses if the
+email has since moved to a booking with another quote, so a change never lands
+on a quote staff didn't see. A tab loaded before the button sent it is asked
+to reload (`EMAIL_CHANGE_RELOAD`); the quote is never guessed.
 
 **Trust.** "From the client" means the inbound `From` header matches the
 request's or invoice's email. Resend Receiving does not give us an SPF or DKIM
 result and we store none, so the header can be spoofed. The confirm dialog and
 the staff member's judgment of the message are the safeguard; nothing automatic
-acts on an emailed message.
+changes a booking because of an emailed message. Matching by sender does act
+on the `From` header alone: it files the email on that booking and tells the
+booking's staff in-app, as mail to the booking's own address would. That reaches
+only our own staff, never changes a quote or emails anyone, and **Wrong
+booking?** moves it.
 
 ### Text a person types
 
@@ -460,6 +658,16 @@ npx convex env set NEWSLETTER_FROM "Arbor Live <newsletter@arbor.st>"
 
 `RESEND_API_KEY` is shared with transactional mail and must be able to create
 contacts and broadcasts.
+
+## Rolling back the inbox
+
+Fix forward; don't redeploy an older backend. Once the shared inbox is live,
+messages carry `matchedBy: "sender"` or `"manual"`, `dismissedAt` and
+`filedAt`, and threads carry `mergingIntoId` and `lateInboundAt`, which the
+earlier schema refuses, so its deploy fails validation. Merged threads stay
+merged: the migration can't be undone, and rolling back Vercel alone leaves
+Convex as it is. A recovery deploy has to keep the new schema and the
+scheduled `emailThreadMerge` functions until pending merges finish.
 
 ## Local testing checklist
 

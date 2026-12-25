@@ -970,6 +970,7 @@ export default defineSchema({
     .index("by_clientApprovalStatus", ["clientApprovalStatus"])
     .index("by_publicApprovalToken", ["publicApprovalToken"])
     .index("by_sourceEventRequestId", ["sourceEventRequestId"])
+    .index("by_clientEmail", ["clientEmail"])
     .index("by_createdAt", ["createdAt"])
     .index("by_groupId", ["groupId"])
     .index("by_paymentReceivedAt", ["paymentReceivedAt"])
@@ -2113,10 +2114,34 @@ export default defineSchema({
     lastMessageAt: v.number(),
     messageCount: v.number(),
     createdAt: v.number(),
+    /**
+     * Set while this thread's rows move into another booking thread
+     * (`lib/emailThreadMerge.ts`); the thread is deleted once it is empty.
+     */
+    mergingIntoId: v.optional(v.id("emailThreads")),
+    /**
+     * When client mail dated before the thread's newest email was last stored
+     * (a fetch that had to be retried). It is new to anyone who opened the
+     * thread before then, though it isn't the newest message.
+     */
+    lateInboundAt: v.optional(v.number()),
   })
     .index("by_requestId", ["requestId"])
     .index("by_invoiceId", ["invoiceId"])
-    .index("by_eventId", ["eventId"]),
+    .index("by_eventId", ["eventId"])
+    .index("by_lastMessageAt", ["lastMessageAt"])
+    .index("by_mergingIntoId", ["mergingIntoId"]),
+
+  /** When each staff member last opened a booking thread, for the inbox's unread dots. */
+  emailThreadReads: defineTable({
+    userId: v.string(),
+    threadId: v.id("emailThreads"),
+    readAt: v.number(),
+    /** They chose "Mark unread": it stays unread for them until they open it again. */
+    markedUnread: v.optional(v.boolean()),
+  })
+    .index("by_userId_and_threadId", ["userId", "threadId"])
+    .index("by_threadId", ["threadId"]),
 
   /** Mail received on the inbound domain (Resend Receiving), see docs/resend-email.md. */
   emailMessages: defineTable({
@@ -2146,13 +2171,25 @@ export default defineSchema({
         resendAttachmentId: v.optional(v.string()),
       }),
     ),
-    matchedBy: v.optional(v.union(v.literal("address"), v.literal("header"))),
+    /**
+     * `manual`: staff filed it on a booking from the inbox. `sender`: it named
+     * no booking, but its sender booked under that address and has exactly one
+     * live booking (`lib/emailSenderMatch.ts`).
+     */
+    matchedBy: v.optional(
+      v.union(v.literal("address"), v.literal("header"), v.literal("manual"), v.literal("sender")),
+    ),
     receivedAt: v.number(),
+    /** Unmatched mail staff set aside as not about any booking (spam, newsletters). */
+    dismissedAt: v.optional(v.number()),
+    /** When staff last filed or moved it onto its thread: it is new there from then on. */
+    filedAt: v.optional(v.number()),
     /** Set when staff turned this client message into the quote change request. */
     changeRequestedAt: v.optional(v.number()),
     changeRequestedByUserId: v.optional(v.string()),
   })
     .index("by_threadId_and_receivedAt", ["threadId", "receivedAt"])
+    .index("by_threadId_and_dismissedAt_and_receivedAt", ["threadId", "dismissedAt", "receivedAt"])
     .index("by_resendEmailId", ["resendEmailId"])
     .index("by_messageId", ["messageId"]),
 

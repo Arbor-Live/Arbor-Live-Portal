@@ -7,6 +7,7 @@ import {
   sameSectionTemplates,
 } from "@arbor/format";
 import { v } from "convex/values";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -50,7 +51,11 @@ import {
 } from "./lib/eventGroupTemplates";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
-import { canEditEventGroupForUser, requireEventEditAccess } from "./lib/eventAccess";
+import {
+  canEditEventGroupForUser,
+  requireEventEditAccess,
+  requireEventGroupEditAccess,
+} from "./lib/eventAccess";
 import { limitedSeries, limitedSeriesDay } from "./lib/eventViewer";
 import { syncCrewCostAfterStatusChange, syncEventCrewCostUsd } from "./lib/crewCost";
 import {
@@ -336,6 +341,8 @@ export const linkInvoice = mutation({
     return await withReportableErrors("eventSeries.linkInvoice", async () => {
     const series = await ctx.db.get(args.id);
     if (!series) appError("EVENT_SERIES_NOT_FOUND", "Event series not found.");
+    // Linking also merges the quote's conversation with the series' for good.
+    await requireGroupEdit(ctx, series);
     if (isMultiDayGroup(series)) {
       appError("SERIES_MULTI_DAY_USE_DAY_INVOICE", "A multi-day booking is billed through its days' invoice.");
     }
@@ -352,6 +359,8 @@ export const linkInvoice = mutation({
       await syncEventStatusForLinkedInvoice(ctx, occurrence._id, args.invoiceId, occurrence.status);
     }
     await syncLinkedEventsPrimaryHostFromInvoice(ctx, args.invoiceId);
+    // The series' events and the quote are one booking, so one email conversation.
+    await mergeBookingThreads(ctx, { invoiceId: args.invoiceId });
     return args.id;
     });
   },
@@ -409,11 +418,7 @@ async function requireGroup(ctx: MutationCtx, id: Id<"eventSeries">) {
  * edit a copy without rates and notes, and saving that would erase them.
  */
 async function requireGroupEdit(ctx: MutationCtx, group: Doc<"eventSeries">) {
-  const user = await requireAuth(ctx);
-  const days = await listOccurrencesForSeries(ctx, group._id);
-  if (!(await canEditEventGroupForUser(ctx, user, group, days))) {
-    appError("EVENT_EDIT_FORBIDDEN", "You do not have permission to edit this event.");
-  }
+  await requireEventGroupEditAccess(ctx, group);
 }
 
 async function requireGroupDay(ctx: MutationCtx, id: Id<"eventSeries">, eventId: Id<"events">) {
@@ -986,8 +991,8 @@ export const reattachOccurrence = mutation({
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.reattachOccurrence", async () => {
-    const event = await ctx.db.get(args.eventId);
-    if (!event) appError("EVENT_NOT_FOUND", "Event not found.");
+    // Reattaching resets the day and can merge its email into the series' conversation.
+    const event = await requireEventEditAccess(ctx, args.eventId);
     if (!event.seriesId) appError("EVENT_NOT_IN_SERIES", "Event is not part of a series.");
     if (!event.seriesDetached) appError("EVENT_ALREADY_ATTACHED", "Event is already attached to the series.");
 
@@ -1056,6 +1061,9 @@ export const reattachOccurrence = mutation({
           refreshed.status,
         );
       }
+      // Back on the series quote: what it was emailed while detached joins the series'
+      // conversation. Merged by the event, which is scanned however many occurrences there are.
+      if (!isMultiDayGroup(series)) await mergeBookingThreads(ctx, { eventId: args.eventId });
     }
 
     return args.eventId;

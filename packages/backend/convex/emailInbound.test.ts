@@ -153,6 +153,8 @@ describe("recordInboundEmail", () => {
       await record(
         t,
         inbound({
+          // A stranger: the booking's own client would be matched by their address.
+          fromEmail: "stranger@elsewhere.test",
           to: ["alreq-zzzzzzz@arbor.st", "info@arbor.st"],
           receivedFor: ["alreq-zzzzzzz@arbor.st"],
           references: ["unknown@x.test"],

@@ -16,6 +16,7 @@ import {
   RESEND_RECEIVING_URL,
   type ResendAttachment,
 } from "./lib/emailAttachments";
+import { mergeDestination } from "./lib/emailThreadMerge";
 import { findThreadForBooking, resolveBookingRefs } from "./lib/emailThreads";
 import { appError } from "./lib/errors";
 import { requireEventEditAccess } from "./lib/eventAccess";
@@ -69,16 +70,7 @@ export const loadAttachmentForEvent = internalQuery({
     await requireEventEditAccess(ctx, args.eventId);
 
     const message = await ctx.db.get(args.messageId);
-    const thread = await findThreadForBooking(
-      ctx,
-      await resolveBookingRefs(ctx, { eventId: args.eventId }),
-    );
-    if (
-      !message ||
-      message.direction !== "inbound" ||
-      !message.threadId ||
-      message.threadId !== thread?._id
-    ) {
+    if (!message || !(await isOnEventThread(ctx, message, args.eventId))) {
       appError("EMAIL_ATTACHMENT_NOT_FOUND", "That email is not on this event's booking thread.");
     }
     const attachment = message.attachments[args.index];
@@ -93,6 +85,20 @@ export const loadAttachmentForEvent = internalQuery({
     };
   },
 });
+
+/**
+ * A client's email on the event's booking thread, or on a thread still
+ * emptying into it (a merge in progress), so its files may be copied there.
+ */
+async function isOnEventThread(ctx: QueryCtx, message: Doc<"emailMessages">, eventId: Id<"events">) {
+  if (message.direction !== "inbound" || !message.threadId) return false;
+  const thread = await findThreadForBooking(ctx, await resolveBookingRefs(ctx, { eventId }));
+  if (!thread) return false;
+  if (message.threadId === thread._id) return true;
+  // Still on a thread emptying (perhaps by way of others) into the event's.
+  const own = await ctx.db.get(message.threadId);
+  return own !== null && (await mergeDestination(ctx, own))?._id === thread._id;
+}
 
 function unavailable(): never {
   return appError(
@@ -231,6 +237,10 @@ export const recordAttachmentArtifact = internalMutation({
     const attachment = message?.attachments[args.index];
     if (!message || !attachment) {
       appError("EMAIL_ATTACHMENT_NOT_FOUND", "That attachment no longer exists.");
+    }
+    // Staff may have moved or unfiled the email while it downloaded; the action then drops the copy.
+    if (!(await isOnEventThread(ctx, message, args.eventId))) {
+      appError("EMAIL_ATTACHMENT_MOVED", "That email moved off this event's booking while its file was copied.");
     }
     const now = Date.now();
     const artifactId = await ctx.db.insert("eventArtifacts", {

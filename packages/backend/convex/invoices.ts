@@ -9,6 +9,7 @@ import {
   requireAuth,
   type AuthUser,
 } from "./lib/auth";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
 import { isAlumniStatus, resolveUserStatus } from "./lib/userStatus";
@@ -21,7 +22,11 @@ import {
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
-import { canSeeInvoiceForUser, requireEventEditAccess } from "./lib/eventAccess";
+import {
+  canSeeInvoiceForUser,
+  requireEventEditAccess,
+  requireEventGroupEditAccess,
+} from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
@@ -2748,6 +2753,7 @@ export const createDraftForSeries = mutation({
     return await withReportableErrors("invoices.createDraftForSeries", async () => {
       const series = await ctx.db.get(args.seriesId);
       if (!series) appError("EVENT_SERIES_NOT_FOUND", "Event series not found.");
+      await requireEventGroupEditAccess(ctx, series);
       if (isMultiDayGroup(series)) {
         appError(
           "SERIES_MULTI_DAY_USE_DAY_INVOICE",
@@ -2776,6 +2782,8 @@ export const createDraftForSeries = mutation({
       await ctx.db.patch(id, {
         billableOccurrenceCountAtSave: billableCount > 0 ? billableCount : undefined,
       });
+      // Occurrences emailed before the quote existed: one conversation now, on the quote.
+      await mergeBookingThreads(ctx, { invoiceId: id });
 
       return { id, publicApprovalToken };
     });
@@ -2879,6 +2887,8 @@ export const createDraftForEvent = mutation({
       // The quote's host is the host of every day it bills, including a day
       // that had none or another one.
       if (client.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, id);
+      // Days emailed before the quote existed: one conversation now, on the quote.
+      await mergeBookingThreads(ctx, { invoiceId: id });
 
       return { id, publicApprovalToken, linkedEventIds: days.map((day) => day._id) };
     });
