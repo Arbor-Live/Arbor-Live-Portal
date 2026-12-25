@@ -310,7 +310,7 @@ export function ItemsManager() {
           </ListSummary>
           {outList?.truncated ? (
             <p className="text-xs text-status-amber-700 dark:text-status-amber-200" data-testid="items-out-truncated">
-              Some gear that&apos;s out on a rental may not show as out.
+              Some gear that&apos;s out on a rental may still show as in.
             </p>
           ) : null}
 
@@ -457,7 +457,7 @@ export function ItemsManager() {
                           .join(" · ")}
                       />
                       {lifecycle !== "retired" && outOnById.has(item._id) ? (
-                        <RowFlag tone="sky" className="md:hidden">
+                        <RowFlag tone="sky" className="inline-block max-w-40 truncate md:hidden">
                           Out on {outOnById.get(item._id)!.eventTitle}
                         </RowFlag>
                       ) : null}

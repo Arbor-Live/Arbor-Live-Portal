@@ -37,7 +37,14 @@ export function StaffEquipmentBar({ assetId }: { assetId: string }) {
                 {staff.outOnRental.eventTitle}
               </Link>{" "}
               since {formatDate(staff.outOnRental.since)}
-              {staff.outOnRental.viaLabel ? ` (inside ${staff.outOnRental.viaLabel})` : null}
+            </p>
+          ) : null}
+          {staff.outInCase ? (
+            <p data-testid="staff-equipment-in-case">
+              Inside {staff.outInCase.caseLabel ?? "a case"}, which is out on{" "}
+              <Link className="underline" href={`/dashboard/events/${staff.outInCase.eventId}`}>
+                {staff.outInCase.eventTitle}
+              </Link>
             </p>
           ) : null}
           <p className="text-muted-foreground" data-testid="staff-equipment-home">

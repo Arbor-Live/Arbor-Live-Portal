@@ -146,9 +146,11 @@ function ItemSheetBody({
         description={[
           formatTypeDisplay(item.type ?? { name: "Unknown type", model: "Unknown type" }),
           item.outOnRental
-            ? `Out on ${item.outOnRental.eventTitle} since ${formatDate(item.outOnRental.since)}${item.outOnRental.viaLabel ? ` (inside ${item.outOnRental.viaLabel})` : ""}`
+            ? `Out on ${item.outOnRental.eventTitle} since ${formatDate(item.outOnRental.since)}`
             : (item.location?.path ?? "No location"),
-          item.containedInAsset ? `inside ${inventoryItemLabel(item.containedInAsset)}` : null,
+          item.containedInAsset
+            ? `inside ${inventoryItemLabel(item.containedInAsset)}${item.outInCase ? `, which is out on ${item.outInCase.eventTitle}` : ""}`
+            : null,
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -162,9 +164,6 @@ function ItemSheetBody({
               </Link>
             </SheetField>
             <SheetField label="Since">{formatDate(item.outOnRental.since)}</SheetField>
-            {item.outOnRental.viaLabel ? (
-              <SheetField label="Inside">{item.outOnRental.viaLabel}</SheetField>
-            ) : null}
             <SheetField label="Home">{item.location?.path ?? "No location"}</SheetField>
           </SheetFields>
         </SheetSection>

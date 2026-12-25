@@ -813,11 +813,12 @@ export const get = query({
       listPreviousAssetIds(ctx, item._id),
       item.retirement?.replacementItemId ? ctx.db.get(item.retirement.replacementItemId) : null,
     ]);
-    const outOnRental = (await isArborInternalViewer(ctx)) ? await resolveOutForItem(ctx, item) : null;
+    const resolved = (await isArborInternalViewer(ctx)) ? await resolveOutForItem(ctx, item) : null;
     return {
       ...row,
       lifecycle: lifecycleOf(item),
-      outOnRental,
+      outOnRental: resolved?.out ?? null,
+      outInCase: resolved?.inOutCase ?? null,
       previousAssetIds,
       replacementItem: replacement
         ? { _id: replacement._id, assetId: replacement.assetId, serialNumber: replacement.serialNumber }
@@ -1001,7 +1002,7 @@ export const staffFinderContext = query({
       }
     }
     if (!item?.assetId) return null;
-    const [type, location, outOnRental] = await Promise.all([
+    const [type, location, resolved] = await Promise.all([
       ctx.db.get(item.typeId),
       item.storageLocationId ? ctx.db.get(item.storageLocationId) : null,
       resolveOutForItem(ctx, item),
@@ -1013,7 +1014,8 @@ export const staffFinderContext = query({
       lifecycle: lifecycleOf(item),
       openDamageCount: item.openDamageCount ?? 0,
       locationPath: location?.path ?? null,
-      outOnRental,
+      outOnRental: resolved.out,
+      outInCase: resolved.inOutCase,
     };
   },
 });
