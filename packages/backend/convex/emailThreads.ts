@@ -32,6 +32,7 @@ import {
 } from "./lib/emailThreads";
 import { publicQuoteUrl, requestTrackingUrl } from "./email/constants";
 import { enqueueEmail } from "./email/enqueue";
+import { type QuoteAttachmentPayload, quoteAttachmentFilename } from "./email/quoteAttachment";
 import { attachmentSourceKey } from "./lib/emailAttachments";
 import { MAX_ATTACHMENTS } from "./lib/inboundEmail";
 import { bookingDirectory, recipientValue, threadPeople } from "./lib/emailParticipants";
@@ -545,6 +546,26 @@ export const makeChangeRequest = mutation({
 });
 
 /**
+ * The quote PDF is built from the quote as it is when the email goes out, and staff can try a
+ * failed reply again days later: the quote must still have something to show, and still be for
+ * the client the reply was written to.
+ */
+async function requireQuoteStillAttachable(ctx: MutationCtx, notification: Doc<"emailNotifications">) {
+  if (!quoteAttachmentFilename(notification)) return;
+  const { invoiceId } = notification.payload as QuoteAttachmentPayload;
+  const attachable = await attachableQuote(ctx, invoiceId ? await ctx.db.get(invoiceId) : null);
+  if (!attachable.invoice) appError(attachable.code, attachable.message);
+  const { requestId } = await resolveBookingRefs(ctx, { invoiceId: attachable.invoice._id });
+  const request = requestId ? await ctx.db.get(requestId) : null;
+  if (clientReplyAddress(request, attachable.invoice) !== notification.to.toLowerCase()) {
+    appError(
+      "EMAIL_RETRY_CLIENT_CHANGED",
+      "The client's email on this quote has changed since. Write a new reply, so the quote goes to the right person.",
+    );
+  }
+}
+
+/**
  * Queue a failed reply again. Same notification and idempotency key, so the
  * client still gets one email and the thread records it once when it goes out.
  */
@@ -560,6 +581,7 @@ export const retryReply = mutation({
     if (notification.status !== "failed") {
       appError("EMAIL_RETRY_NOT_FAILED", "Only a reply that failed to send can be tried again.");
     }
+    await requireQuoteStillAttachable(ctx, notification);
     await ctx.db.patch(notification._id, { status: "queued", error: undefined });
     await ctx.scheduler.runAfter(0, internal.email.send.sendQueuedEmail, {
       notificationId: notification._id,

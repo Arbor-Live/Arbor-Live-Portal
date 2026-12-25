@@ -465,7 +465,8 @@ button and "Try again" when it is false. A band-org admin (Better Auth
   `failed`; `getForRecord` returns it in `failedReplies` (index
   `by_booking_threadId_and_status`), the card shows it as "Not sent" with the
   error, and `retryReply` queues the same notification again (same idempotency
-  key).
+  key). With a quote attached, it refuses when that quote has no lines for the
+  client any more or its client's address has changed: the PDF is built fresh.
 
 `emailThreads.makeChangeRequest` turns a client's emailed message into the formal
 quote change request through `requestInvoiceQuoteChanges`, with the message text

@@ -1212,11 +1212,11 @@ describe("emailThreads.sendReply details", () => {
 });
 
 describe("failed replies", () => {
-  async function sendOneReply(t: Test, ids: { requestId: never }, staff: Test) {
+  async function sendOneReply(t: Test, ids: { requestId: never }, staff: Test, attachQuote = false) {
     await staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId: ids.requestId,
       body: "Wired mics work.",
-      attachQuote: false,
+      attachQuote,
       clientRequestId: "attempt-1",
     }));
     const rows = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
@@ -1258,6 +1258,28 @@ describe("failed replies", () => {
       ),
     );
     expect(scheduled.map((row) => row.args[0])).toContainEqual({ notificationId: notification._id });
+  });
+
+  it("refuses to retry with a quote that has emptied or changed client, and sends it once put right", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const notification = await sendOneReply(t, ids as never, staff, true);
+    await t.run(async (ctx) => ctx.db.patch(notification._id, { status: "failed", error: "boom" }));
+    const retry = () => staff.mutation(api.emailThreads.retryReply, { notificationId: notification._id });
+    const status = async () => (await t.run(async (ctx) => ctx.db.get(notification._id)))?.status;
+
+    await deleteLines(t, ids.invoiceId);
+    await expect(retry()).rejects.toThrow(/QUOTE_NO_LINES/);
+    await seedFeeLine(t, ids.invoiceId);
+
+    await t.run(async (ctx) => ctx.db.patch(ids.requestId, { email: "someone-else@client.test" }));
+    await expect(retry()).rejects.toThrow(/EMAIL_RETRY_CLIENT_CHANGED/);
+    expect(await status()).toBe("failed");
+
+    await t.run(async (ctx) => ctx.db.patch(ids.requestId, { email: "maya@client.test" }));
+    await retry();
+    expect(await status()).toBe("queued");
   });
 
   it("ignores failures of other emails and bounds the preview", async () => {
