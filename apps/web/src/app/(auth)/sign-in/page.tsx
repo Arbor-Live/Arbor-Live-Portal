@@ -17,7 +17,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useConvexForm } from "@/hooks/use-convex-form";
-import { safeRedirectOrDashboard } from "@/lib/safe-redirect";
+import { safeRedirectOrDashboard, withHash } from "@/lib/safe-redirect";
 import { signInSchema, type SignInFormValues } from "@/lib/validations/auth";
 
 function authErrorMessage(error: { message?: unknown }, fallback: string) {
@@ -57,7 +57,7 @@ export default function SignInPage() {
     }
     // Better Auth rejects callback URLs with characters it doesn't allow, which
     // would block sign-in for a mangled link; navigate ourselves instead.
-    window.location.assign(redirectTarget);
+    window.location.assign(withHash(redirectTarget, window.location.hash));
     return result;
   });
 
@@ -69,7 +69,7 @@ export default function SignInPage() {
       if (result.error) {
         throw new Error(authErrorMessage(result.error, "Unable to sign in with passkey."));
       }
-      window.location.href = redirectTarget;
+      window.location.href = withHash(redirectTarget, window.location.hash);
     } catch (error) {
       setPasskeyError(error instanceof Error ? error.message : "Unable to sign in with passkey.");
     } finally {

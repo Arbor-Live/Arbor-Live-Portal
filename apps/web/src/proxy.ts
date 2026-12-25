@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { RETURN_TO_HEADER } from "@/lib/safe-redirect";
+import { clampReturnPath, RETURN_TO_HEADER } from "@/lib/safe-redirect";
 
 export function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
@@ -8,10 +8,12 @@ export function proxy(request: NextRequest) {
   const query = params.toString();
 
   const headers = new Headers(request.headers);
-  headers.set(RETURN_TO_HEADER, query ? `${pathname}?${query}` : pathname);
+  const returnTo = clampReturnPath(query ? `${pathname}?${query}` : pathname);
+  if (returnTo) headers.set(RETURN_TO_HEADER, returnTo);
+  else headers.delete(RETURN_TO_HEADER);
   return NextResponse.next({ request: { headers } });
 }
 
 export const config = {
-  matcher: ["/dashboard", "/dashboard/:path*"],
+  matcher: ["/dashboard", "/dashboard/:path*", "/onboarding", "/onboarding/:path*"],
 };
