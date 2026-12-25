@@ -8,6 +8,8 @@ import {
   applyPatchEdits,
   buildPatchDiffPlan,
   describePatchEdit,
+  mergePatchPlans,
+  patchPlanKey,
   type EventPatchAllocation,
   type PatchDiffPlan,
   type PatchEditOp,
@@ -27,8 +29,6 @@ export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 /** Long enough to fold a burst of keystrokes into one write. */
 const SAVE_DEBOUNCE_MS = 450;
 const HISTORY_LIMIT = 100;
-
-const planKey = (plan: PatchPlan | null | undefined) => JSON.stringify(plan ?? null);
 
 export type ShowFileStudio = {
   status: "loading" | "ready";
@@ -66,34 +66,50 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   const [history, setHistory] = useState<History | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
 
-  // What the server last confirmed, and the write in flight (if any).
-  const confirmedRef = useRef<string | null>(null);
+  // The working copy lives in a ref, mirrored to state for rendering, so a save
+  // or a second edit in the same tick always reads the newest one.
+  const historyRef = useRef<History | null>(null);
+  /** The plan the server last confirmed. */
+  const confirmedRef = useRef<PatchPlan>(DEFAULT_PATCH_PLAN);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inflightRef = useRef<Promise<boolean> | null>(null);
-  const latestRef = useRef<PatchPlan | null>(null);
+  /** The one save running, if any. */
+  const writerRef = useRef<Promise<boolean> | null>(null);
 
-  // Hydrate once, then adopt server changes (another tab, a teammate) only
-  // while nothing local is waiting to save — never over an unsaved edit.
-  useEffect(() => {
-    if (saved === undefined) return;
-    const serverKey = planKey(saved);
-    const quiet = timerRef.current === null && inflightRef.current === null;
-    setHistory((current) => {
+  const commit = useCallback((next: History) => {
+    historyRef.current = next;
+    setHistory(next);
+  }, []);
+
+  /**
+   * Take in the server's plan (another tab, a teammate). Unsaved edits and every
+   * undo step are merged onto it, so neither side's work is lost and an undo
+   * never takes a teammate's change away.
+   */
+  const adopt = useCallback(
+    (server: PatchPlan) => {
+      const base = confirmedRef.current;
+      confirmedRef.current = server;
+      const current = historyRef.current;
       if (!current) {
-        confirmedRef.current = serverKey;
-        return { past: [], present: saved ?? DEFAULT_PATCH_PLAN, future: [] };
+        commit({ past: [], present: server, future: [] });
+        return;
       }
-      if (!quiet || serverKey === confirmedRef.current) return current;
-      confirmedRef.current = serverKey;
-      if (serverKey === planKey(current.present)) return current;
-      return { ...current, present: saved ?? DEFAULT_PATCH_PLAN };
-    });
-  }, [saved]);
+      if (patchPlanKey(base) === patchPlanKey(server)) return;
+      const onto = (entry: HistoryEntry) => ({ ...entry, plan: mergePatchPlans(base, entry.plan, server) });
+      commit({
+        past: current.past.map(onto),
+        present: mergePatchPlans(base, current.present, server),
+        future: current.future.map(onto),
+      });
+    },
+    [commit],
+  );
+
+  useEffect(() => {
+    if (saved !== undefined) adopt(saved ?? DEFAULT_PATCH_PLAN);
+  }, [saved, adopt]);
 
   const present = history?.present ?? null;
-  useEffect(() => {
-    latestRef.current = present;
-  }, [present]);
 
   const allocate = useCallback(
     (plan: PatchPlan) => allocateEventPatch(bands, plan),
@@ -106,38 +122,38 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   );
   const diffs = useMemo(() => (allocation ? buildPatchDiffPlan(allocation) : null), [allocation]);
 
-  const write = useCallback(async (): Promise<boolean> => {
-    // Loop rather than recurse: an edit made while a write is in flight is
-    // sent straight after it lands.
-    for (;;) {
-      const plan = latestRef.current;
-      if (!plan) return true;
-      const key = planKey(plan);
-      if (key === confirmedRef.current) {
-        setSaveStatus("saved");
-        return true;
-      }
-      setSaveStatus("saving");
-      const run = savePlan({ eventId, plan })
-        .then(() => {
-          confirmedRef.current = key;
+  /** Save until the server has the working copy. Joins a save already running. */
+  const write = useCallback((): Promise<boolean> => {
+    if (writerRef.current) return writerRef.current;
+    const save = async (): Promise<boolean> => {
+      for (;;) {
+        const plan = historyRef.current?.present;
+        if (!plan) return true;
+        if (patchPlanKey(plan) === patchPlanKey(confirmedRef.current)) {
+          setSaveStatus("saved");
           return true;
-        })
-        .catch((error: unknown) => {
+        }
+        setSaveStatus("saving");
+        try {
+          const result = await savePlan({ eventId, plan, expected: confirmedRef.current });
+          // Someone saved first: merge onto theirs and go round again.
+          if (result.saved) confirmedRef.current = plan;
+          else adopt(result.current ?? DEFAULT_PATCH_PLAN);
+        } catch (error) {
           notify.error(getConvexErrorMessage(error, "Could not save the show file."));
+          setSaveStatus("error");
           return false;
-        });
-      inflightRef.current = run;
-      const ok = await run;
-      inflightRef.current = null;
-      if (!ok) {
-        setSaveStatus("error");
-        return false;
+        }
+        // A newer edit already has its own debounced save coming.
+        if (timerRef.current !== null) return true;
       }
-      // A newer edit already has its own debounced save coming.
-      if (timerRef.current !== null) return true;
-    }
-  }, [eventId, savePlan]);
+    };
+    const run = save().finally(() => {
+      writerRef.current = null;
+    });
+    writerRef.current = run;
+    return run;
+  }, [adopt, eventId, savePlan]);
 
   const scheduleSave = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -149,78 +165,85 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   }, [write]);
 
   const flush = useCallback(async () => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    if (inflightRef.current) await inflightRef.current;
-    return write();
-  }, [write]);
-
-  // Don't lose a pending edit to a tab close or route change.
-  useEffect(() => {
-    return () => {
+    for (;;) {
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
-        void write();
       }
+      if (!(await write())) return false;
+      const plan = historyRef.current?.present;
+      if (!plan || patchPlanKey(plan) === patchPlanKey(confirmedRef.current)) return true;
+    }
+  }, [write]);
+
+  // Don't lose a pending edit: send it as soon as the tab is hidden (the last
+  // moment a closing tab reliably runs code) or the Studio unmounts.
+  useEffect(() => {
+    const sendPending = () => {
+      if (!timerRef.current) return;
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+      void write();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") sendPending();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      sendPending();
     };
   }, [write]);
 
   const apply = useCallback(
     (ops: PatchEditOp | PatchEditOp[], label?: string) => {
       const list = Array.isArray(ops) ? ops : [ops];
-      if (list.length === 0) return;
-      setHistory((current) => {
-        if (!current) return current;
-        const next = applyPatchEdits(current.present, list, allocate);
-        if (planKey(next) === planKey(current.present)) return current;
-        const description =
-          label ??
-          (list.length === 1
-            ? describePatchEdit(list[0]!, allocate(current.present))
-            : `${list.length} changes`);
-        return {
-          past: [...current.past, { plan: current.present, label: description }].slice(-HISTORY_LIMIT),
-          present: next,
-          future: [],
-        };
+      const current = historyRef.current;
+      if (!current || list.length === 0) return;
+      const next = applyPatchEdits(current.present, list, allocate);
+      if (patchPlanKey(next) === patchPlanKey(current.present)) return;
+      const description =
+        label ??
+        (list.length === 1
+          ? describePatchEdit(list[0]!, allocate(current.present))
+          : `${list.length} changes`);
+      commit({
+        past: [...current.past, { plan: current.present, label: description }].slice(-HISTORY_LIMIT),
+        present: next,
+        future: [],
       });
       scheduleSave();
     },
-    [allocate, scheduleSave],
+    [allocate, commit, scheduleSave],
   );
 
   const undo = useCallback(() => {
-    setHistory((current) => {
-      const last = current?.past.at(-1);
-      if (!current || !last) return current;
-      return {
-        past: current.past.slice(0, -1),
-        present: last.plan,
-        future: [{ plan: current.present, label: last.label }, ...current.future],
-      };
+    const current = historyRef.current;
+    const last = current?.past.at(-1);
+    if (!current || !last) return;
+    commit({
+      past: current.past.slice(0, -1),
+      present: last.plan,
+      future: [{ plan: current.present, label: last.label }, ...current.future],
     });
     scheduleSave();
-  }, [scheduleSave]);
+  }, [commit, scheduleSave]);
 
   const redo = useCallback(() => {
-    setHistory((current) => {
-      const next = current?.future[0];
-      if (!current || !next) return current;
-      return {
-        past: [...current.past, { plan: current.present, label: next.label }],
-        present: next.plan,
-        future: current.future.slice(1),
-      };
+    const current = historyRef.current;
+    const next = current?.future[0];
+    if (!current || !next) return;
+    commit({
+      past: [...current.past, { plan: current.present, label: next.label }],
+      present: next.plan,
+      future: current.future.slice(1),
     });
     scheduleSave();
-  }, [scheduleSave]);
+  }, [commit, scheduleSave]);
 
   const preview = useCallback(
     (ops: PatchEditOp[]) => {
-      const base = latestRef.current ?? DEFAULT_PATCH_PLAN;
+      const base = historyRef.current?.present ?? DEFAULT_PATCH_PLAN;
       const plan = applyPatchEdits(base, ops, allocate);
       return { plan, allocation: bands.length > 0 ? allocate(plan) : null };
     },

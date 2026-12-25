@@ -1,0 +1,52 @@
+import { test, expect } from "@playwright/test";
+import { runConvex } from "../helpers/convex";
+
+test.describe("show file studio", () => {
+  test("builds the patch from the riders, takes edits and keeps them", async ({ page }) => {
+    const seeded = runConvex("e2eHelpers:seedShowFileNight", {
+      eventTitle: `E2E Show File ${Date.now()}`,
+    }) as { eventPath: string };
+
+    await page.goto(`${seeded.eventPath}/show-file`);
+    const studio = page.getByTestId("show-file-studio");
+    await expect(studio).toBeVisible({ timeout: 30_000 });
+    // 14 rows across three bands; one box, keys run mono to fit.
+    await expect(page.getByTestId("show-file-summary")).toContainText("14 channels");
+
+    // Second snake from the night panel.
+    await page.getByRole("radio", { name: "Two snakes" }).click();
+    await expect(page.getByTestId("show-file-summary")).toContainText("/32 sockets");
+
+    // Rename from the inspector.
+    await studio.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]').click();
+    const inspector = page.getByTestId("channel-inspector");
+    const name = inspector.getByLabel("Desk name");
+    await name.fill("Lead");
+    await name.press("Enter");
+    await expect(
+      studio.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]'),
+    ).toContainText("Lead");
+
+    // A write-in on an empty socket.
+    await page.keyboard.press("Escape");
+    await studio.getByTestId("faceplate-socket-empty").first().click();
+    const dialog = page.getByTestId("write-in-dialog");
+    await dialog.getByRole("button", { name: "Host mic" }).click();
+    await dialog.getByRole("button", { name: "Add input" }).click();
+    await expect(studio.getByText("Host mic")).toBeVisible();
+    await expect(page.getByTestId("show-file-summary")).toContainText("15 channels");
+
+    // Undo takes the write-in back off; redo restores it.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByTestId("show-file-summary")).toContainText("14 channels");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(page.getByTestId("show-file-summary")).toContainText("15 channels");
+
+    await expect(page.getByTestId("show-file-save-status")).toHaveText("Saved", { timeout: 15_000 });
+    await page.reload();
+    await expect(page.getByTestId("show-file-summary")).toContainText("15 channels", { timeout: 30_000 });
+    await expect(
+      page.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]'),
+    ).toContainText("Lead");
+  });
+});

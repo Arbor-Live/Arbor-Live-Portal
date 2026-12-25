@@ -3,6 +3,7 @@
 import { ArrowsClockwiseIcon, HeadphonesIcon, WarningIcon } from "@phosphor-icons/react";
 import {
   countPatchEdits,
+  isLayoutPinned,
   wingColorHex,
   type EventPatchAllocation,
   type PatchEditOp,
@@ -34,7 +35,7 @@ export function NightPanel({
   const { confirm } = useAppDialog();
   const scopeScenes = plan.scopeScenes ?? true;
   const edits = countPatchEdits(plan);
-  const pinned = plan.edits?.rows?.some((edit) => edit.snake !== undefined) ?? false;
+  const pinned = isLayoutPinned(plan);
   const warnings = [...new Set([...allocation.warnings, ...deskWarnings])];
 
   return (
@@ -64,7 +65,7 @@ export function NightPanel({
               : plan.secondSnake
                 ? "Box A fills first; the rest continues on box B (A.17–32)."
                 : allocation.monoToFit.length > 0
-                  ? `${allocation.monoToFit.join(", ")} runs mono to fit one box.`
+                  ? `${allocation.monoToFit.join(", ")} run${allocation.monoToFit.length === 1 ? "s" : ""} mono to fit one box.`
                   : "Everything fits on one SD16."}
           </p>
         </div>
@@ -90,10 +91,17 @@ export function NightPanel({
               : "Every scene recalls the whole desk. Expect to re-gain between sets."}
           </p>
         </div>
-        {canEdit && edits > 0 ? (
+        {canEdit && (edits > 0 || pinned) ? (
           <div className="flex flex-wrap items-center justify-between gap-2 p-4">
             <p className="text-sm text-muted-foreground">
-              {edits} hand edit{edits === 1 ? "" : "s"} on top of the riders.
+              {[
+                edits > 0 ? `${edits} hand edit${edits === 1 ? "" : "s"}` : null,
+                pinned ? "sockets arranged by hand" : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")
+                .replace(/^./, (c) => c.toUpperCase())}
+              .
             </p>
             <div className="flex gap-2">
               {pinned ? (

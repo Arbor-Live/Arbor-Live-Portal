@@ -99,14 +99,14 @@ function WriteInForm({
     const trimmed = name.trim();
     if (!trimmed) return;
     const id = newCustomInputId();
-    const ops: PatchEditOp[] = [
+    apply(
       {
         type: "addCustom",
         input: { id, name: trimmed, sourceKey: sourceKey || undefined, stereo, phantom, di, bands },
+        ...(target ? { at: target } : {}),
       },
-    ];
-    if (target) ops.push({ type: "move", key: `custom:${id}`, snake: target.snake, port: target.port });
-    apply(ops, `Add ${trimmed}`);
+      `Add ${trimmed}`,
+    );
     onDone();
   }
 
