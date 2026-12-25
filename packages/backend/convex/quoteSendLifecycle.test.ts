@@ -1124,7 +1124,7 @@ test("a line that gets its lineup position after the send doesn't block approval
   await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
 
   // Staff link the event and save: the same lines, and the artist line now gets a position on the bill.
-  const eventId = await seedEvent(t);
+  const eventId = await seedEvent(t, { invoiceId });
   await staff.mutation(api.invoices.updateDraft, {
     id: invoiceId,
     issueDate: "2026-11-03",
