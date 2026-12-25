@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearSentDraft, loadDraft, saveDraft, type SavedDraft } from "./reply-draft";
+import { autosaveDraft, clearSentDraft, loadDraft, saveDraft, type SavedDraft } from "./reply-draft";
 
 const KEY = "arbor:email-reply-draft:requestId:r1";
 const maya = { raw: "maya@x.com", email: "maya@x.com", valid: true };
@@ -48,5 +48,27 @@ describe("clearSentDraft", () => {
   it("round-trips the send id", () => {
     saveDraft(KEY, sent);
     expect(loadDraft(KEY)).toEqual(sent);
+  });
+});
+
+describe("two composers on one booking (two tabs)", () => {
+  it("keeps the newer tab's draft when the older one finishes sending and empties", () => {
+    const first = new Set<string>();
+    const second = new Set<string>();
+    const sent: SavedDraft = { body: "Hi Maya", cc: [], typing: "", requestId: "attempt-1" };
+    autosaveDraft(KEY, sent, first);
+    // The second tab writes a different reply while the first is still sending.
+    autosaveDraft(KEY, { body: "Also, parking?", cc: [], typing: "", requestId: "attempt-2" }, second);
+
+    clearSentDraft(KEY, sent);
+    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-3" }, first);
+    expect(loadDraft(KEY)?.body).toBe("Also, parking?");
+  });
+
+  it("still clears a composer's own draft when it is emptied", () => {
+    const owned = new Set<string>();
+    autosaveDraft(KEY, { body: "Hi", cc: [], typing: "", requestId: "attempt-1" }, owned);
+    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-2" }, owned);
+    expect(loadDraft(KEY)).toBeNull();
   });
 });

@@ -115,6 +115,11 @@ function seenFrom(message: Doc<"emailMessages">) {
   return Math.max(message.receivedAt, message._creationTime);
 }
 
+/** Client mail stored late (dated before the newest email) that the viewer hasn't opened since. */
+function lateUnread(thread: Doc<"emailThreads">, readAt: number | null) {
+  return thread.lateInboundAt !== undefined && (readAt === null || readAt < thread.lateInboundAt);
+}
+
 /**
  * New mail from outside Arbor Live the viewer hasn't opened since it arrived:
  * the newest email, or an older one stored after they last looked.
@@ -125,7 +130,7 @@ function isUnread(
   fromTeam: boolean,
   readAt: number | null,
 ) {
-  if (thread.lateInboundAt !== undefined && readAt !== null && readAt < thread.lateInboundAt) return true;
+  if (lateUnread(thread, readAt)) return true;
   return !fromTeam && (readAt === null || readAt < seenFrom(latest));
 }
 
@@ -368,8 +373,7 @@ export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
         readAtFor(ctx, userId, thread._id),
       ]);
       if (!latest) return false;
-      const lateUnread = thread.lateInboundAt !== undefined && readAt !== null && readAt < thread.lateInboundAt;
-      if (latest.direction === "outbound" && !lateUnread) return false;
+      if (latest.direction === "outbound" && !lateUnread(thread, readAt)) return false;
       // The booking's records only matter for inbound mail: a deleted booking, or the manager writing.
       const docs = await loadThreadDocs(ctx, thread);
       if (!threadTarget(docs)) return false;

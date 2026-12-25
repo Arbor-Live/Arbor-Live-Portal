@@ -38,9 +38,13 @@ export function loadDraft(key: string): SavedDraft | null {
   }
 }
 
+function isEmpty(draft: SavedDraft) {
+  return !draft.body.trim() && draft.cc.length === 0 && !draft.typing.trim();
+}
+
 export function saveDraft(key: string, draft: SavedDraft) {
   try {
-    if (!draft.body.trim() && draft.cc.length === 0 && !draft.typing.trim()) {
+    if (isEmpty(draft)) {
       window.localStorage.removeItem(key);
     } else {
       window.localStorage.setItem(key, JSON.stringify(draft));
@@ -48,6 +52,21 @@ export function saveDraft(key: string, draft: SavedDraft) {
   } catch {
     // Private windows and blocked storage just don't keep drafts.
   }
+}
+
+/**
+ * A composer's autosave. `owned` holds the send ids this composer has saved
+ * under: an empty composer (just sent, or cleared) removes the stored draft only
+ * if it is one of its own, never a newer one another tab or composer saved.
+ */
+export function autosaveDraft(key: string, draft: SavedDraft, owned: Set<string>) {
+  if (isEmpty(draft)) {
+    const stored = loadDraft(key);
+    if (stored?.requestId && !owned.has(stored.requestId)) return;
+  } else if (draft.requestId) {
+    owned.add(draft.requestId);
+  }
+  saveDraft(key, draft);
 }
 
 function sameContent(a: SavedDraft, b: SavedDraft) {

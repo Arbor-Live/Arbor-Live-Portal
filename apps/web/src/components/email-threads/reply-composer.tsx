@@ -12,7 +12,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { MAX_REPLY_CC, recipientLabel, splitRecipients } from "@/lib/email-recipients";
 import { notify } from "@/lib/notify";
-import { clearSentDraft, loadDraft, saveDraft, type SavedDraft } from "@/lib/reply-draft";
+import { autosaveDraft, clearSentDraft, loadDraft, type SavedDraft } from "@/lib/reply-draft";
 import { cn } from "@/lib/utils";
 import { RecipientChip, type Recipient } from "./recipient-chip";
 import { RecipientInput, type DraftRecipient } from "./recipient-input";
@@ -112,6 +112,8 @@ export function ReplyComposer(props: {
     if (!sending) setClientRequestId(crypto.randomUUID());
   }
 
+  // The send ids this composer saved its draft under (a restored draft's is its own too).
+  const [owned] = useState(() => new Set(initial?.requestId ? [initial.requestId] : []));
   const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId });
   const dirty = useRef(false);
 
@@ -120,17 +122,17 @@ export function ReplyComposer(props: {
     dirty.current = true;
     const timer = window.setTimeout(() => {
       dirty.current = false;
-      saveDraft(key, latest.current);
+      autosaveDraft(key, latest.current, owned);
     }, DRAFT_SAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, body, cc, typing, clientRequestId]);
+  }, [key, body, cc, typing, clientRequestId, owned]);
 
   // Switching conversations unmounts the composer: keep what was typed in the last moment.
   useEffect(
     () => () => {
-      if (dirty.current) saveDraft(key, latest.current);
+      if (dirty.current) autosaveDraft(key, latest.current, owned);
     },
-    [key],
+    [key, owned],
   );
 
   const invalid = cc.filter((recipient) => !recipient.valid);
@@ -175,7 +177,7 @@ export function ReplyComposer(props: {
     }
     // Saved as sent, so a composer reopened mid-send restores exactly this, under the same id.
     const sent: SavedDraft = { body, cc: all, typing: "", requestId: clientRequestId };
-    saveDraft(key, sent);
+    autosaveDraft(key, sent, owned);
     setSending(true);
     try {
       await sendReply({

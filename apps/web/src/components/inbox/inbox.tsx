@@ -8,6 +8,7 @@ import { api, type Id } from "@/lib/convex-api";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PendingQuery } from "@/lib/pending-query";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { InboxRow, UnmatchedRow } from "./inbox-list";
@@ -140,31 +141,25 @@ export function Inbox() {
   const list = useQuery(api.emailInbox.listThreads, {});
   const unmatched = useQuery(api.emailInbox.listUnmatched, { now: unmatchedNow });
 
-  // Pane actions finish after an await: they read the URL as it is then, not as it was, counting
-  // a navigation already asked for but not yet committed (staff picked another row meanwhile).
-  const latestQuery = useRef(params.toString());
+  // Pane actions finish after an await: they check the query as last asked for, which counts a
+  // navigation not yet committed (staff picked another row meanwhile).
+  const [query] = useState(() => new PendingQuery(params.toString()));
   useLayoutEffect(() => {
-    latestQuery.current = params.toString();
-  }, [params]);
+    query.commit(params.toString());
+  }, [params, query]);
   const setParams = useCallback(
     (next: Record<string, string | null>) => {
-      const merged = new URLSearchParams(latestQuery.current);
-      for (const [key, value] of Object.entries(next)) {
-        if (value === null) merged.delete(key);
-        else merged.set(key, value);
-      }
-      const query = merged.toString();
-      latestQuery.current = query;
-      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+      const search = query.apply(next);
+      router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
     },
-    [pathname, router],
+    [pathname, router, query],
   );
   /** Apply a pane's completion only while that pane is still the one open (or about to be). */
   const ifStillOpen = useCallback(
     (key: "thread" | "email", id: string, next: Record<string, string | null>) => {
-      if (new URLSearchParams(latestQuery.current).get(key) === id) setParams(next);
+      if (query.isOpen(key, id)) setParams(next);
     },
-    [setParams],
+    [query, setParams],
   );
 
   const threads = useMemo(() => list?.threads ?? [], [list]);

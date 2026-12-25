@@ -174,6 +174,31 @@ describe("emailInbox.listThreads", () => {
     expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
   });
 
+  it("shows a late client email as unread to someone who never opened the thread, after our reply", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 4, 18) }));
+    // Staff answered from their own mail: the newest message is ours.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({
+        resendEmailId: "re_2",
+        messageId: "m2@client.test",
+        fromEmail: "alex@arbor.st",
+        receivedAt: Date.UTC(2026, 10, 6, 18),
+      }),
+    );
+    const { user, as } = await opsViewer(t);
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ resendEmailId: "re_3", messageId: "m3@client.test", receivedAt: Date.UTC(2026, 10, 5, 18) }),
+    );
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
+  });
+
   it("calls a booking Mine for whoever follows or runs any of its days", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);
