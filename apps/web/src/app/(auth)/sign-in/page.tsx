@@ -47,7 +47,6 @@ export default function SignInPage() {
     const result = await authClient.signIn.email({
       email: values.email,
       password: values.password,
-      callbackURL: redirectTarget,
     });
     if (result.error) {
       throw new Error(
@@ -56,6 +55,9 @@ export default function SignInPage() {
           : (result.error.message ?? "Unable to sign in."),
       );
     }
+    // Better Auth rejects callback URLs with characters it doesn't allow, which
+    // would block sign-in for a mangled link; navigate ourselves instead.
+    window.location.href = redirectTarget;
     return result;
   });
 

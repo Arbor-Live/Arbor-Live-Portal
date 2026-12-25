@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
 import { api } from "@/lib/convex-api";
 import { ADMIN_ARTIST_PARAM, resolveAdminArtistId } from "@/lib/admin-artist-selection";
@@ -67,7 +67,6 @@ export function useAdminBandSelection() {
 }
 
 export function AdminBandSelectionProvider({ children }: { children: ReactNode }) {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const shell = useSessionShell();
@@ -105,12 +104,12 @@ export function AdminBandSelectionProvider({ children }: { children: ReactNode }
 
   const setOrganizationId = useCallback(
     (next: string) => {
-      setAdminBandOrgStorage(next);
-      const params = new URLSearchParams(searchParams.toString());
+      const params = new URLSearchParams(window.location.search);
       params.set(ADMIN_ARTIST_PARAM, next);
-      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+      window.history.replaceState(null, "", `${pathname}?${params.toString()}`);
+      setAdminBandOrgStorage(next);
     },
-    [pathname, router, searchParams],
+    [pathname],
   );
 
   return (

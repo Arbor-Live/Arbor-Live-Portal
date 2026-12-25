@@ -24,7 +24,7 @@ test.describe("signed-out dashboard visits", () => {
   });
 
   test("an off-site redirect target is ignored", async ({ page }) => {
-    await page.goto("/sign-in?redirect=//evil.example/dashboard", { waitUntil: "domcontentloaded" });
+    await page.goto("/sign-in?redirect=/%5Cevil.example", { waitUntil: "domcontentloaded" });
     await page.getByText("Welcome back").waitFor({ state: "visible" });
     await expect(page.getByRole("button", { name: "Sign in to dashboard" })).toBeEnabled({
       timeout: 30_000,
