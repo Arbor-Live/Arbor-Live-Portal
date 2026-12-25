@@ -2119,6 +2119,12 @@ export default defineSchema({
      * (`lib/emailThreadMerge.ts`); the thread is deleted once it is empty.
      */
     mergingIntoId: v.optional(v.id("emailThreads")),
+    /**
+     * When client mail dated before the thread's newest email was last stored
+     * (a fetch that had to be retried). It is new to anyone who opened the
+     * thread before then, though it isn't the newest message.
+     */
+    lateInboundAt: v.optional(v.number()),
   })
     .index("by_requestId", ["requestId"])
     .index("by_invoiceId", ["invoiceId"])

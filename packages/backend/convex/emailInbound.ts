@@ -11,7 +11,7 @@ import { bookingRequestsAdminUrl, eventDashboardUrl, invoiceDashboardUrl } from 
 import { findAuthUsersByIds, listAdminUsersForVertical } from "./lib/auth";
 import type { BookingTarget } from "./lib/bookingChain";
 import { listBookingFollowers } from "./lib/bookingFollowers";
-import { parseBookingAddress } from "./lib/emailAddresses";
+import { inboundEmailDomain, parseBookingAddress } from "./lib/emailAddresses";
 import { liveBookingForSender } from "./lib/emailSenderMatch";
 import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import {
@@ -275,12 +275,18 @@ export const recordInboundEmail = internalMutation({
     });
     if (!thread) return "unmatched";
 
+    // Older than the newest email already here: it is new mail all the same.
+    const late =
+      thread.messageCount > 0 &&
+      args.receivedAt < thread.lastMessageAt &&
+      !args.fromEmail.trim().toLowerCase().endsWith(`@${inboundEmailDomain()}`);
     await ctx.db.patch(thread._id, {
       lastMessageAt:
         thread.messageCount === 0
           ? args.receivedAt
           : Math.max(thread.lastMessageAt, args.receivedAt),
       messageCount: thread.messageCount + 1,
+      ...(late ? { lateInboundAt: Date.now() } : {}),
     });
     await notifyBookingStaff(ctx, thread, {
       resendEmailId: args.resendEmailId,

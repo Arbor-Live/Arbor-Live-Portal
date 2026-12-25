@@ -9109,6 +9109,12 @@ type SeedEmail = {
 };
 
 /** Test-only: put `emails` on the booking's thread as if they had been received or sent. */
+/** The thread `seedThreadEmails` made for a seeded message, from its id; null for unmatched mail. */
+function seededThreadId(ctx: MutationCtx, resendEmailId: string) {
+  const owner = /^seed_([^_]+)_\d+_\d+$/.exec(resendEmailId)?.[1];
+  return owner ? ctx.db.normalizeId("emailThreads", owner) : null;
+}
+
 async function seedThreadEmails(
   ctx: MutationCtx,
   ref: { requestId: Id<"eventRequests"> },
@@ -9178,9 +9184,10 @@ export const seedEmailInbox = mutation({
       const threads = new Set<Id<"emailThreads">>();
       for (const row of rows) {
         if (!row.resendEmailId.startsWith("seed_")) continue;
-        // Unmatched mail is seeded with no thread; one it was filed onto since is someone
-        // else's booking, so only the threads the seeder made go.
-        if (row.threadId && !row.resendEmailId.startsWith("seed_unmatched_")) threads.add(row.threadId);
+        // The thread the seeder made is in the id (`seed_<threadId>_…`), not wherever the
+        // message is now: staff may have filed or moved it onto someone else's booking.
+        const ownerId = seededThreadId(ctx, row.resendEmailId);
+        if (ownerId) threads.add(ownerId);
         await ctx.db.delete(row._id);
       }
       for (const threadId of threads) {

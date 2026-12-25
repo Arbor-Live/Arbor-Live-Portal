@@ -240,7 +240,7 @@ export async function mergeThreadsInto(
  * have not seen, so the merged thread reads as new for them.
  */
 function covers(readAt: number, thread: Doc<"emailThreads">) {
-  return thread.messageCount === 0 || readAt >= thread.lastMessageAt;
+  return thread.messageCount === 0 || readAt >= Math.max(thread.lastMessageAt, thread.lateInboundAt ?? 0);
 }
 
 async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into: Doc<"emailThreads">) {
@@ -356,6 +356,9 @@ export async function moveThread(
     eventId: settled.eventId ?? from.eventId,
     subject: settled.subject ?? from.subject,
     createdAt: Math.min(settled.createdAt, from.createdAt),
+    ...(from.lateInboundAt !== undefined
+      ? { lateInboundAt: Math.max(settled.lateInboundAt ?? 0, from.lateInboundAt) }
+      : {}),
   });
   // Read marks someone set on `from` mid-merge have nowhere to go.
   const lateReads = await ctx.db

@@ -115,8 +115,17 @@ function seenFrom(message: Doc<"emailMessages">) {
   return Math.max(message.receivedAt, message._creationTime);
 }
 
-/** New mail from outside Arbor Live the viewer hasn't opened since it arrived. */
-function isUnread(latest: Doc<"emailMessages">, fromTeam: boolean, readAt: number | null) {
+/**
+ * New mail from outside Arbor Live the viewer hasn't opened since it arrived:
+ * the newest email, or an older one stored after they last looked.
+ */
+function isUnread(
+  thread: Doc<"emailThreads">,
+  latest: Doc<"emailMessages">,
+  fromTeam: boolean,
+  readAt: number | null,
+) {
+  if (thread.lateInboundAt !== undefined && readAt !== null && readAt < thread.lateInboundAt) return true;
   return !fromTeam && (readAt === null || readAt < seenFrom(latest));
 }
 
@@ -275,7 +284,7 @@ async function summarizeThread(
       attachmentCount: latest.attachments.length,
     },
     needsReply: !fromTeam,
-    unread: isUnread(latest, fromTeam, readAt),
+    unread: isUnread(thread, latest, fromTeam, readAt),
     mine: isMine(docs, thread, userId, followed),
   };
 }
@@ -358,11 +367,13 @@ export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
         latestMessage(ctx, thread._id),
         readAtFor(ctx, userId, thread._id),
       ]);
-      if (!latest || latest.direction === "outbound") return false;
+      if (!latest) return false;
+      const lateUnread = thread.lateInboundAt !== undefined && readAt !== null && readAt < thread.lateInboundAt;
+      if (latest.direction === "outbound" && !lateUnread) return false;
       // The booking's records only matter for inbound mail: a deleted booking, or the manager writing.
       const docs = await loadThreadDocs(ctx, thread);
       if (!threadTarget(docs)) return false;
-      return isUnread(latest, isFromTeam(latest, docs.invoice), readAt);
+      return isUnread(thread, latest, isFromTeam(latest, docs.invoice), readAt);
     }),
   );
   return flags.filter(Boolean).length;
@@ -387,9 +398,9 @@ export const markRead = mutation({
       .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", thread._id))
       .unique();
     const latest = await latestMessage(ctx, thread._id);
-    const seen = latest ? seenFrom(latest) : thread.lastMessageAt;
-    if (existing && existing.readAt >= Math.max(seen, thread.lastMessageAt)) return { threadId: thread._id };
-    const readAt = Math.max(Date.now(), seen, thread.lastMessageAt);
+    const seen = Math.max(latest ? seenFrom(latest) : 0, thread.lastMessageAt, thread.lateInboundAt ?? 0);
+    if (existing && existing.readAt >= seen) return { threadId: thread._id };
+    const readAt = Math.max(Date.now(), seen);
     if (existing) await ctx.db.patch(existing._id, { readAt });
     else await ctx.db.insert("emailThreadReads", { userId, threadId: thread._id, readAt });
     return { threadId: thread._id };

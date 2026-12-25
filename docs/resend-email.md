@@ -311,7 +311,9 @@ box as the booking's Email card
 - **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
   newest email arrived after the viewer last opened it. "Arrived" is the later
   of its send time and when it was stored, so mail fetched late on a retry
-  still shows as new. Opening the
+  still shows as new. Client mail dated before the thread's newest email sets
+  `lateInboundAt` when it is stored, and makes the thread new for anyone who
+  opened it before then. Opening the
   conversation in the inbox or on any booking page calls `markRead` (no write
   when nothing is new); "Mark unread" deletes the row. The sidebar badge is
   `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).

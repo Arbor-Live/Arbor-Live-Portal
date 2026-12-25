@@ -140,27 +140,29 @@ export function Inbox() {
   const list = useQuery(api.emailInbox.listThreads, {});
   const unmatched = useQuery(api.emailInbox.listUnmatched, { now: unmatchedNow });
 
-  // Pane actions finish after an await: they read the URL as it is then, not as it was.
-  const latestParams = useRef(params);
+  // Pane actions finish after an await: they read the URL as it is then, not as it was, counting
+  // a navigation already asked for but not yet committed (staff picked another row meanwhile).
+  const latestQuery = useRef(params.toString());
   useLayoutEffect(() => {
-    latestParams.current = params;
+    latestQuery.current = params.toString();
   }, [params]);
   const setParams = useCallback(
     (next: Record<string, string | null>) => {
-      const merged = new URLSearchParams(latestParams.current.toString());
+      const merged = new URLSearchParams(latestQuery.current);
       for (const [key, value] of Object.entries(next)) {
         if (value === null) merged.delete(key);
         else merged.set(key, value);
       }
       const query = merged.toString();
+      latestQuery.current = query;
       router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     },
     [pathname, router],
   );
-  /** Apply a pane's completion only while that pane is still the one open. */
+  /** Apply a pane's completion only while that pane is still the one open (or about to be). */
   const ifStillOpen = useCallback(
     (key: "thread" | "email", id: string, next: Record<string, string | null>) => {
-      if (latestParams.current.get(key) === id) setParams(next);
+      if (new URLSearchParams(latestQuery.current).get(key) === id) setParams(next);
     },
     [setParams],
   );

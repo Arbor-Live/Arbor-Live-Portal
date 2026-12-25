@@ -12,6 +12,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { MAX_REPLY_CC, recipientLabel, splitRecipients } from "@/lib/email-recipients";
 import { notify } from "@/lib/notify";
+import { clearSentDraft, loadDraft, saveDraft, type SavedDraft } from "@/lib/reply-draft";
 import { cn } from "@/lib/utils";
 import { RecipientChip, type Recipient } from "./recipient-chip";
 import { RecipientInput, type DraftRecipient } from "./recipient-input";
@@ -23,68 +24,9 @@ export const MAX_REPLY_CHARS = 10_000;
 const COUNTER_FROM = 8_000;
 const DRAFT_SAVE_MS = 400;
 
-/**
- * `requestId` is the send attempt this draft belongs to. It is kept with the
- * draft so a send still in flight when the composer closes is retried under the
- * same id, and the backend queues it once.
- */
-type SavedDraft = { body: string; cc: DraftRecipient[]; typing: string; requestId?: string };
-
 function draftKey(record: BookingMessagesRecord) {
   const [kind, id] = Object.entries(record)[0]!;
   return `arbor:email-reply-draft:${kind}:${id}`;
-}
-
-function isDraftRecipient(value: unknown): value is DraftRecipient {
-  if (!value || typeof value !== "object") return false;
-  const recipient = value as Record<string, unknown>;
-  return (
-    typeof recipient.email === "string" &&
-    typeof recipient.raw === "string" &&
-    typeof recipient.valid === "boolean" &&
-    (recipient.name === undefined || typeof recipient.name === "string")
-  );
-}
-
-/** Drafts live in this browser only: a convenience, never relied on. */
-function loadDraft(key: string): SavedDraft | null {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedDraft>;
-    return {
-      body: typeof parsed.body === "string" ? parsed.body : "",
-      cc: Array.isArray(parsed.cc) ? parsed.cc.filter(isDraftRecipient) : [],
-      typing: typeof parsed.typing === "string" ? parsed.typing : "",
-      requestId: typeof parsed.requestId === "string" && parsed.requestId ? parsed.requestId : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveDraft(key: string, draft: SavedDraft) {
-  try {
-    if (!draft.body.trim() && draft.cc.length === 0 && !draft.typing.trim()) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, JSON.stringify(draft));
-    }
-  } catch {
-    // Private windows and blocked storage just don't keep drafts.
-  }
-}
-
-/**
- * Clear the saved draft once its send went through, unless it has been edited
- * since: another composer on the same booking may have saved newer text.
- */
-function clearSentDraft(key: string, sent: { body: string; requestId: string }) {
-  const stored = loadDraft(key);
-  if (!stored) return;
-  if (stored.requestId && stored.requestId !== sent.requestId) return;
-  if (stored.body !== sent.body) return;
-  saveDraft(key, { body: "", cc: [], typing: "" });
 }
 
 function dedupe(recipients: DraftRecipient[]) {
@@ -165,6 +107,11 @@ export function ReplyComposer(props: {
   const bodyId = `${props.idPrefix}-body`;
   const ccId = `${props.idPrefix}-cc`;
 
+  /** A changed reply is a new email: it must not be taken for a retry of the one before. */
+  function edited() {
+    if (!sending) setClientRequestId(crypto.randomUUID());
+  }
+
   const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId });
   const dirty = useRef(false);
 
@@ -202,6 +149,7 @@ export function ReplyComposer(props: {
       .slice(0, Math.max(0, room))
       .map((person) => ({ raw: person.email, email: person.email, name: person.name, valid: true }));
     if (fresh.length < people.length) notify.info(`Up to ${MAX_REPLY_CC} CC addresses.`);
+    edited();
     setCc((current) => dedupe([...current, ...fresh]));
   }
 
@@ -225,6 +173,9 @@ export function ReplyComposer(props: {
       document.getElementById(ccId)?.focus();
       return;
     }
+    // Saved as sent, so a composer reopened mid-send restores exactly this, under the same id.
+    const sent: SavedDraft = { body, cc: all, typing: "", requestId: clientRequestId };
+    saveDraft(key, sent);
     setSending(true);
     try {
       await sendReply({
@@ -235,7 +186,7 @@ export function ReplyComposer(props: {
         clientRequestId,
         ...sendAs,
       });
-      clearSentDraft(key, { body, requestId: clientRequestId });
+      clearSentDraft(key, sent);
       setClientRequestId(crypto.randomUUID());
       setBody("");
       setCc([]);
@@ -274,9 +225,15 @@ export function ReplyComposer(props: {
           <RecipientInput
             id={ccId}
             value={cc}
-            onChange={setCc}
+            onChange={(next) => {
+              edited();
+              setCc(next);
+            }}
             draft={typing}
-            onDraftChange={setTyping}
+            onDraftChange={(next) => {
+              edited();
+              setTyping(next);
+            }}
             locked={props.standingCc}
             to={props.client}
             suggestions={props.threadPeople}
@@ -353,7 +310,10 @@ export function ReplyComposer(props: {
         ref={bodyRef}
         id={bodyId}
         value={body}
-        onChange={(event) => setBody(event.target.value)}
+        onChange={(event) => {
+          edited();
+          setBody(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();

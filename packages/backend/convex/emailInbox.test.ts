@@ -152,6 +152,28 @@ describe("emailInbox.listThreads", () => {
     expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
   });
 
+  it("shows an older email stored late as unread, though a newer one was already there", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 5, 18) }));
+    const { user, as } = await opsViewer(t);
+    const [row] = (await as.query(api.emailInbox.listThreads, {})).threads;
+    await as.mutation(api.emailInbox.markRead, { threadId: row!.threadId });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Sent before the email already on the thread, stored after the last open.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ resendEmailId: "re_2", messageId: "m2@client.test", receivedAt: Date.UTC(2026, 10, 4, 18) }),
+    );
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
+
+    await as.mutation(api.emailInbox.markRead, { threadId: row!.threadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
+  });
+
   it("calls a booking Mine for whoever follows or runs any of its days", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);
