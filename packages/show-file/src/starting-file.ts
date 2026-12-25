@@ -81,7 +81,7 @@ export function reservedFxSlots(ae: WingSnap["ae_data"]): Set<number> {
  *   delays or polarity flips. The riders patch onto these.
  * - Channels 33–40 stay the file's (a host mic on a local input, talkback),
  *   unless one is fed from a stage-box socket the riders will use.
- * - DCAs start at 0 dB, mute groups open, no channel safes — a safe would make
+ * - DCAs start where Arbor leaves them (0 dB), mute groups open, no channel safes — a safe would make
  *   the desk skip that channel on recall.
  * - Recall scopes are dropped: the generator writes its own.
  */

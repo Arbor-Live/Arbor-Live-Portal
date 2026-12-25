@@ -85,11 +85,18 @@ export const downloadByEventId = action({
     bytes: v.bytes(),
     fileName: v.string(),
     warnings: v.array(v.string()),
+    /** Set when the saved starting file could not be used. Always worth showing. */
+    startingFileWarning: v.union(v.null(), v.string()),
   }),
   handler: async (
     ctx,
     args,
-  ): Promise<{ bytes: ArrayBuffer; fileName: string; warnings: string[] }> => {
+  ): Promise<{
+    bytes: ArrayBuffer;
+    fileName: string;
+    warnings: string[];
+    startingFileWarning: string | null;
+  }> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("You must be signed in.");
 
@@ -123,6 +130,7 @@ export const downloadByEventId = action({
     return {
       bytes,
       fileName: result.fileName,
+      startingFileWarning: starting.warnings[0] ?? null,
       warnings: [...starting.warnings, ...result.warnings],
     };
   },

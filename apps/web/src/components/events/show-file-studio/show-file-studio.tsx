@@ -452,6 +452,7 @@ function DownloadButton({
             if (!(await flush())) return;
             const result = await download({ eventId, target });
             downloadBytes(result.bytes, result.fileName, "application/zip");
+            if (result.startingFileWarning) notify.warning(result.startingFileWarning);
           } catch (error) {
             notify.error(getConvexErrorMessage(error, "Could not build the show file."));
           } finally {

@@ -13,7 +13,7 @@ import {
 import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { planVocalFx } from "./fx-plan";
+import { inUse, planVocalFx } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
@@ -100,6 +100,9 @@ function applyAllocation(
 ): WingSnap {
   const snap = structuredClone(template);
   const channels = snap.ae_data.ch;
+  // Read off the blueprint before its buses are renamed for tonight, so what a
+  // house file keeps for itself never depends on the bill.
+  const reserved = reservedFxSlots(template.ae_data);
 
   // Rebuild the desk from the bill: name only the DCAs the bill justifies, and
   // drop the template's stray bus insert. Channel inserts are rebuilt below,
@@ -189,7 +192,7 @@ function applyAllocation(
   // Vocal inserts are part of a rebuilt channel strip, not the template: clear
   // every owned channel's inserts, then put PCORR/DE-S2 on the vocals. This is
   // shared with band snaps, so a changed channel never recalls a stray insert.
-  applyVocalFx(snap, allocation);
+  applyVocalFx(snap, allocation, reserved);
   // Free FX engines the bill never reaches. The blueprint is a source of
   // models, not content: an unused amp sim or spare PCORR squatting a slot (and
   // the DSP behind it) goes back to NONE so a real effect can use it.
@@ -363,16 +366,7 @@ function rebuildMonitorBuses(
       if (!bus) continue;
       const monitor = byBus.get(key);
       if (!monitor) {
-        // Nothing monitors here tonight, so an insert on it frees its engine too.
-        buses[key] = {
-          ...bus,
-          name: "",
-          col: 1,
-          icon: 0,
-          tags: "",
-          preins: { on: false, ins: "NONE" },
-          postins: { on: false, ins: "NONE" },
-        };
+        buses[key] = { ...bus, name: "", col: 1, icon: 0, tags: "" };
         continue;
       }
       buses[key] = {
@@ -467,7 +461,11 @@ function clearStrayBusInserts(snap: WingSnap): void {
  * The template left PCORR on channels 1–4, so every owned channel's inserts are
  * cleared first and re-added to vocals only.
  */
-function applyVocalFx(snap: WingSnap, allocation: EventPatchAllocation): void {
+function applyVocalFx(
+  snap: WingSnap,
+  allocation: EventPatchAllocation,
+  reserved: ReadonlySet<number>,
+): void {
   // Every channel the patch owns starts with no inserts. The template left
   // PCORR on its own channels, and a band scene that recalls a changed channel
   // must not drag that stray insert back in.
@@ -482,16 +480,13 @@ function applyVocalFx(snap: WingSnap, allocation: EventPatchAllocation): void {
   // Read the blueprint's loaded engines (slot + model) — not hardcoded. An
   // engine already on a bus or the mains keeps its slot but is not on offer.
   const fx = snap.ae_data.fx ?? {};
-  const reserved = reservedFxSlots(snap.ae_data);
   const engines: BlueprintEngine[] = Object.entries(fx)
     .map(([slot, engine]) => ({
       slot: Number(slot),
       model: (engine as { mdl?: string }).mdl ?? "",
     }))
     .filter((engine) => engine.model && engine.model !== "NONE")
-    .map((engine) =>
-      reserved.has(engine.slot) ? { ...engine, model: `${engine.model} (in use)` } : engine,
-    )
+    .map((engine) => (reserved.has(engine.slot) ? inUse(engine) : engine))
     .sort((a, b) => a.slot - b.slot);
 
   const vocals = allocation.ports

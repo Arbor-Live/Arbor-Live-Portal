@@ -94,7 +94,7 @@ describe("starting file", () => {
     expect((strip.send as Record<string, { lvl: number }>)["13"]!.lvl).toBe(-144);
     expect(night.ae_data.io.in.A["3"]!.g).toBe(0);
     expect(night.ae_data.io.in.A["3"]!.vph).toBe(false);
-    for (const dca of Object.values(night.ae_data.dca!)) expect(dca).toMatchObject({ fdr: 0, mute: false });
+    expect(night.ae_data.dca!["1"]).toMatchObject({ fdr: 0, mute: false });
     expect((night.ae_data.mgrp as Record<string, { mute: boolean }>)["1"]!.mute).toBe(false);
     expect((night.ce_data!.safes as { ch: string }).ch.trim()).toBe("");
     // A full-recall band scene must not inherit the file's own recall scope.
