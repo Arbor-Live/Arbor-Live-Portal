@@ -974,7 +974,8 @@ Update `YEARS` there when the Registrar publishes new dates.
 - An event can link more than one invoice. `events.invoiceId` is the primary:
   it drives status, the pull list, the host, and payment reminders. Other
   invoices are rows in `eventInvoiceLinks` (max 12 per event). The event margin
-  and pipeline booked revenue add those invoices in. An invoice with no primary
+  and pipeline booked revenue add those invoices in, leaving out void ones: a
+  void invoice bills nothing. An invoice with no primary
   events still links back to events that list it as additional, and does not
   own their pull list. Extra invoices stay on the occurrence you edit; a series
   still shares one primary invoice. An event can carry extra invoices with no
