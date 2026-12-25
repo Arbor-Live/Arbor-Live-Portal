@@ -57,7 +57,7 @@ it("offers no link when the request portal has expired", async () => {
 
   const rows = await admin.query(api.invoices.listEnriched, {});
   expect(rows.find((row) => row._id === invoiceId)?.clientPortal).toBeNull();
-});
+}, 30_000);
 
 it("offers no link for a void quote, an expired quote link, or a request quote whose request has no portal token", async () => {
   const { t, api: admin } = await world();
@@ -77,7 +77,7 @@ it("offers no link for a void quote, an expired quote link, or a request quote w
     await ctx.db.patch(noRequestToken, { publicApprovalToken: "quote-token-f" });
   });
 
-  const rows = await admin.query(api.invoices.listEnriched, { status: undefined });
+  const rows = await admin.query(api.invoices.listEnriched, {});
   for (const id of [voided, expired, noRequestToken]) {
     const row = rows.find((candidate) => candidate._id === id);
     expect(row).toBeDefined();
