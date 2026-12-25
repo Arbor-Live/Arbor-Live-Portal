@@ -8,36 +8,27 @@ import { CrewDashboard } from "@/components/crew-portal/crew-dashboard";
 import { useSessionShell } from "@/components/session-shell-provider";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useViewMode } from "@/components/view-mode-provider";
+import { resolveDashboardHome } from "@/lib/dashboard-home";
 
 export function DashboardHomeClient() {
   const router = useRouter();
   const shell = useSessionShell();
   const { viewMode } = useViewMode();
-  const viewer = shell?.viewer;
-  const activeOrganization = shell === undefined ? undefined : (shell?.activeOrganization ?? null);
+  const view = resolveDashboardHome({
+    viewer: shell?.viewer,
+    activeOrganizationType: shell?.activeOrganization?.organizationType,
+    organizationLoaded: shell !== undefined,
+  });
 
   useEffect(() => {
-    if (!viewer || activeOrganization === undefined) return;
-    if (viewer.isAdmin && activeOrganization?.organizationType === "arbor_internal") {
-      return;
-    }
-    if (activeOrganization?.organizationType === "band") {
-      return;
-    }
-    if (!viewer.isCrewOnly) {
-      router.replace("/dashboard/events");
-    }
-  }, [viewer, activeOrganization, router]);
+    if (view === "events") router.replace("/dashboard/events");
+  }, [view, router]);
 
-  if (!viewer || activeOrganization === undefined) {
-    return <Skeleton className="h-48 w-full" />;
-  }
-
-  if (viewer.isAdmin && activeOrganization?.organizationType === "arbor_internal") {
+  if (view === "admin") {
     return viewMode === "crew" ? <CrewDashboard /> : <AdminDashboard />;
   }
 
-  if (activeOrganization?.organizationType === "band") {
+  if (view === "artist") {
     // The shows list reads `?show=` with useSearchParams, which needs a Suspense boundary.
     return (
       <Suspense fallback={<Skeleton className="h-48 w-full" />}>
@@ -46,12 +37,7 @@ export function DashboardHomeClient() {
     );
   }
 
-  // Everything left is on its way out: admins previewing a non-Arbor org and
-  // non-crew staff are redirected to /dashboard/events by the effect above, so
-  // hold the same loading shell until it runs.
-  if (viewer.isAdmin || !viewer.isCrewOnly) {
-    return <Skeleton className="h-48 w-full" />;
-  }
+  if (view === "crew") return <CrewDashboard />;
 
-  return <CrewDashboard />;
+  return <Skeleton className="h-48 w-full" />;
 }

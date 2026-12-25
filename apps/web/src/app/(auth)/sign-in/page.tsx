@@ -17,6 +17,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useConvexForm } from "@/hooks/use-convex-form";
+import { safeRedirectOrDashboard } from "@/lib/safe-redirect";
 import { signInSchema, type SignInFormValues } from "@/lib/validations/auth";
 
 function authErrorMessage(error: { message?: unknown }, fallback: string) {
@@ -27,8 +28,7 @@ export default function SignInPage() {
   const searchParams = useSearchParams();
   const emailFromQuery = useMemo(() => searchParams.get("email") ?? "", [searchParams]);
   const redirectTarget = useMemo(() => {
-    const target = searchParams.get("redirect") ?? "/dashboard";
-    return target.startsWith("/") && !target.startsWith("//") ? target : "/dashboard";
+    return safeRedirectOrDashboard(searchParams.get("redirect"));
   }, [searchParams]);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);

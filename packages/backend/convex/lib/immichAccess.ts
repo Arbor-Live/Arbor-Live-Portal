@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { hasBandEventParticipation as bandIsLinkedToEvent } from "./eventBandAccess";
+import { isArtistOrganizationType } from "./organizationType";
 import {
   getCanonicalAlbumLink,
   listAlbumLinksForEntity,
@@ -39,7 +40,7 @@ export async function requireEventMediaAccess(
   const context = await getActiveOrganizationContextOrNull(ctx);
   if (!context) throw new Error("No active organization context.");
   if (context.organizationType === "arbor_internal") return context;
-  if (context.organizationType === "band") {
+  if (isArtistOrganizationType(context.organizationType)) {
     await requireBandEventAccess(ctx, eventId, context.organizationId);
     return context;
   }
@@ -54,7 +55,10 @@ export async function requireBandAlbumAccess(
   const context = await getActiveOrganizationContextOrNull(ctx);
   if (!context) throw new Error("No active organization context.");
   if (context.organizationType === "arbor_internal") return context;
-  if (context.organizationType === "band" && context.organizationId === organizationId) {
+  if (
+    isArtistOrganizationType(context.organizationType) &&
+    context.organizationId === organizationId
+  ) {
     return context;
   }
   throw new Error("You do not have access to this artist album.");
@@ -100,13 +104,19 @@ export async function requireAssetAccess(
     if (!albumLink) continue;
 
     if (albumLink.entityType === "band") {
-      if (context.organizationType === "band" && context.organizationId === albumLink.entityId) {
+      if (
+        isArtistOrganizationType(context.organizationType) &&
+        context.organizationId === albumLink.entityId
+      ) {
         return;
       }
       continue;
     }
 
-    if (albumLink.entityType === "event" && context.organizationType === "band") {
+    if (
+      albumLink.entityType === "event" &&
+      isArtistOrganizationType(context.organizationType)
+    ) {
       const linked = await hasBandEventParticipation(
         ctx,
         albumLink.entityId as Id<"events">,

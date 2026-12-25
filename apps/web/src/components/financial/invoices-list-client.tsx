@@ -13,7 +13,12 @@ import {
   type FilterDefinition,
   type FilterState,
 } from "@/components/filter-bar";
-import { copyQuoteLink, InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
+import {
+  clientPortalLinkLabel,
+  copyClientPortalLink,
+  InvoiceSheet,
+  invoiceIdParam,
+} from "@/components/financial/invoice-sheet";
 import { usePaymentActions } from "@/components/financial/payment-actions";
 import { EmptyState, ListSummary, RowCell, RowGroup, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
@@ -296,9 +301,9 @@ export function InvoicesListClient() {
                             <DropdownMenuItem asChild>
                               <Link href={`/dashboard/ops-center/invoices/${invoice._id}`}>Open invoice</Link>
                             </DropdownMenuItem>
-                            {invoice.publicApprovalToken ? (
-                              <DropdownMenuItem onSelect={() => void copyQuoteLink(invoice.publicApprovalToken!)}>
-                                Copy quote link
+                            {invoice.clientPortal ? (
+                              <DropdownMenuItem onSelect={() => void copyClientPortalLink(invoice.clientPortal!.path)}>
+                                {clientPortalLinkLabel(invoice.clientPortal.portal)}
                               </DropdownMenuItem>
                             ) : null}
                             <DropdownMenuItem onSelect={() => void duplicate(invoice)}>Duplicate</DropdownMenuItem>

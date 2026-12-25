@@ -39,11 +39,15 @@ export function invoiceIdParam(value: string | null): Id<"invoices"> | null {
   return value && /^[0-9a-z]{20,40}$/.test(value) ? (value as Id<"invoices">) : null;
 }
 
-export async function copyQuoteLink(token: string) {
-  const url = `${window.location.origin}/event/${token}`;
+export function clientPortalLinkLabel(portal: "request" | "quote") {
+  return portal === "request" ? "Copy request link" : "Copy quote link";
+}
+
+export async function copyClientPortalLink(path: string) {
+  const url = `${window.location.origin}${path}`;
   try {
     await navigator.clipboard.writeText(url);
-    notify.success("Quote link copied.");
+    notify.success("Link copied.");
   } catch {
     notify.error("Could not copy the link.");
   }
@@ -296,10 +300,10 @@ function InvoiceSheetBody({
         }
       >
         <InvoicePdfDownloadButton invoiceId={invoiceId} invoiceNumber={invoice.invoiceNumber} size="sm" label="PDF" />
-        {invoice.publicApprovalToken ? (
-          <Button type="button" size="sm" variant="outline" onClick={() => void copyQuoteLink(invoice.publicApprovalToken!)}>
+        {data.clientPortal ? (
+          <Button type="button" size="sm" variant="outline" onClick={() => void copyClientPortalLink(data.clientPortal!.path)}>
             <LinkSimpleIcon />
-            Copy quote link
+            {clientPortalLinkLabel(data.clientPortal.portal)}
           </Button>
         ) : null}
         <Button asChild size="sm">

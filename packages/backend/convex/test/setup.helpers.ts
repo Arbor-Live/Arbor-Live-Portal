@@ -8,6 +8,7 @@ import {
 import { components } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import betterAuthSchema from "../betterAuth/schema";
+import type { ArtistOrganizationType } from "../lib/organizationType";
 import type { UserVertical } from "../lib/userVerticals";
 import schema from "../schema";
 
@@ -32,7 +33,7 @@ export type TestOrg = {
   organizationId: string;
   name: string;
   slug: string;
-  type: "arbor_internal" | "band";
+  type: "arbor_internal" | ArtistOrganizationType;
 };
 
 export function makeTest(): TestConvex<typeof schema> {
@@ -74,7 +75,7 @@ let orgSeq = 0;
 
 export async function createOrg(
   t: Test,
-  opts: { type: "arbor_internal" | "band"; name?: string },
+  opts: { type: "arbor_internal" | ArtistOrganizationType; name?: string },
 ): Promise<TestOrg> {
   orgSeq += 1;
   const name = opts.name ?? (opts.type === "arbor_internal" ? "Arbor Live" : `Test Band ${orgSeq}`);

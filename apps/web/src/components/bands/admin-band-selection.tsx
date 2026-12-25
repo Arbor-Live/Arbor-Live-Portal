@@ -4,13 +4,17 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
 import { api } from "@/lib/convex-api";
+import { ADMIN_ARTIST_PARAM, resolveAdminArtistId } from "@/lib/admin-artist-selection";
 import { isArtistOrganizationType } from "@/lib/artist-types";
+import { artistWorkspaceTabFromPathname } from "@/lib/artist-workspace-tabs";
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 
 const STORAGE_KEY = "arbor.adminBandOrganizationId";
@@ -63,6 +67,9 @@ export function useAdminBandSelection() {
 }
 
 export function AdminBandSelectionProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const shell = useSessionShell();
   const viewer = useSessionViewer();
   const activeOrg = shell?.activeOrganization;
@@ -79,22 +86,32 @@ export function AdminBandSelectionProvider({ children }: { children: ReactNode }
     getAdminBandOrgStorageServerSnapshot,
   );
 
+  const urlArtistId = searchParams.get(ADMIN_ARTIST_PARAM);
   const organizationId = useMemo(() => {
     if (!isAdminManaging) return null;
-    if (bands === undefined) return organizationIdState;
-    if (bands.length === 0) return null;
-    if (
-      organizationIdState &&
-      bands.some((band) => band.organizationId === organizationIdState)
-    ) {
-      return organizationIdState;
-    }
-    return bands[0]?.organizationId ?? organizationIdState;
-  }, [bands, isAdminManaging, organizationIdState]);
+    return resolveAdminArtistId({
+      fromUrl: urlArtistId,
+      fromStorage: organizationIdState,
+      knownIds: bands?.map((band) => band.organizationId),
+    });
+  }, [bands, isAdminManaging, organizationIdState, urlArtistId]);
 
-  const setOrganizationId = useCallback((next: string) => {
-    setAdminBandOrgStorage(next);
-  }, []);
+  useEffect(() => {
+    if (!artistWorkspaceTabFromPathname(pathname)) return;
+    if (organizationId && organizationId === urlArtistId && organizationId !== organizationIdState) {
+      setAdminBandOrgStorage(organizationId);
+    }
+  }, [organizationId, urlArtistId, organizationIdState, pathname]);
+
+  const setOrganizationId = useCallback(
+    (next: string) => {
+      setAdminBandOrgStorage(next);
+      const params = new URLSearchParams(searchParams.toString());
+      params.set(ADMIN_ARTIST_PARAM, next);
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    },
+    [pathname, router, searchParams],
+  );
 
   return (
     <AdminBandSelectionContext.Provider

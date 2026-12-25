@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/sidebar";
 import { isAuthenticated, preloadAuthQuery } from "@/lib/auth-server";
 import { api } from "@/lib/convex-api";
+import { RETURN_TO_HEADER, signInUrlFor } from "@/lib/safe-redirect";
 import { ViewModeProvider } from "@/components/view-mode-provider";
 
 export default async function DashboardLayout({
@@ -28,7 +30,7 @@ export default async function DashboardLayout({
 }) {
   const authed = await isAuthenticated();
   if (!authed) {
-    redirect("/sign-in");
+    redirect(signInUrlFor((await headers()).get(RETURN_TO_HEADER)));
   }
 
   const preloadedShell = await preloadAuthQuery(api.users.getSessionShell);

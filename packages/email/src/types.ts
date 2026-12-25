@@ -258,6 +258,7 @@ export type PaymentProofSubmittedEmailProps = {
   paymentReference: string;
   financeContactEmail?: string;
   portalUrl: string;
+  ctaLabel?: string;
   managerName: string;
   managerEmail?: string;
 };
