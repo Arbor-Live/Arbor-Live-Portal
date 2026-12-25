@@ -63,6 +63,49 @@ async function seedSplitBooking(t: Test) {
   return { invoiceId, eventId, quoteThreadId: quoteThread._id, eventThreadId: eventThread._id };
 }
 
+/** `ctx` with every row its queries return counted into `tally` (bytes as JSON). */
+function countingReads<C extends { db: object }>(ctx: C, tally: { bytes: number }): C {
+  const count = (value: unknown) => {
+    for (const row of Array.isArray(value) ? value : [value]) {
+      if (row && typeof row === "object" && "_id" in row) tally.bytes += JSON.stringify(row).length;
+    }
+  };
+  const wrap = (value: unknown): unknown => {
+    if (value instanceof Promise) return value.then((result) => (count(result), result));
+    if (!value || typeof value !== "object") return value;
+    return new Proxy(value, {
+      get(target, prop) {
+        const member = Reflect.get(target, prop, target) as unknown;
+        if (prop === Symbol.asyncIterator && typeof member === "function") {
+          return () => {
+            const iterator = (member as () => AsyncIterator<unknown>).call(target);
+            return {
+              next: async () => {
+                const step = await iterator.next();
+                if (!step.done) count(step.value);
+                return step;
+              },
+              return: async () => (await iterator.return?.()) ?? { done: true, value: undefined },
+            };
+          };
+        }
+        if (typeof member !== "function") return member;
+        return (...args: unknown[]) => wrap((member as (...a: unknown[]) => unknown).apply(target, args));
+      },
+    });
+  };
+  const db = new Proxy(ctx.db, {
+    get(target, prop) {
+      const member = Reflect.get(target, prop, target) as unknown;
+      if (prop === "query" && typeof member === "function") {
+        return (table: string) => wrap((member as (t: string) => unknown).call(target, table));
+      }
+      return typeof member === "function" ? (member as (...a: unknown[]) => unknown).bind(target) : member;
+    },
+  });
+  return { ...ctx, db };
+}
+
 async function linkEventToQuote(t: Test, eventId: Id<"events">, invoiceId: Id<"invoices">) {
   await t.run((ctx) => ctx.db.patch(eventId, { invoiceId }));
 }
@@ -547,6 +590,67 @@ describe("merging a booking's email threads", () => {
       expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toBeNull();
       const notifications = await t.run((ctx) => ctx.db.query("emailNotifications").collect());
       expect(notifications.map((row) => row.booking?.threadId)).toEqual(Array(6).fill(ids.quoteThreadId));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers whole threads once one mutation's budget is spent across many of them", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+      await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-bbbbbbb@arbor.st"] }));
+      // Eight days of one booking, each with its own thread and one long failed reply.
+      const eventIds: Id<"events">[] = [];
+      for (let index = 0; index < 8; index += 1) {
+        const eventId = await seedEvent(t, {});
+        eventIds.push(eventId);
+        await t.mutation(
+          internal.emailInbound.recordInboundEmail,
+          inbound({ to: [bookingAddressFor({ kind: "event", id: eventId })] }),
+        );
+        await t.run(async (ctx) => {
+          const thread = await ctx.db
+            .query("emailThreads")
+            .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+            .first();
+          await ctx.db.insert("emailNotifications", {
+            template: "booking_reply",
+            status: "failed",
+            to: "maya@client.test",
+            subject: "Re: About our booking",
+            booking: { threadId: thread!._id, from: "bookings@arbor.st" },
+            idempotencyKey: `reply-day-${index}`,
+            payload: { body: "x".repeat(900_000) },
+            error: "Bounced",
+            createdAt: Date.now(),
+          });
+          await ctx.db.patch(eventId, { invoiceId });
+        });
+      }
+
+      const tally = { bytes: 0 };
+      await t.run((ctx) => mergeBookingThreads(countingReads(ctx, tally), { invoiceId }));
+      // About the 4 MB budget plus the row that crossed it, not every thread's long reply (7+ MB).
+      expect(tally.bytes).toBeLessThan(5_000_000);
+      // The first mutation stopped at its budget: some days' threads wait, untouched, for the follow-up.
+      const waiting = await t.run(async (ctx) =>
+        (await ctx.db.query("emailThreads").collect()).filter((thread) => thread.mergingIntoId),
+      );
+      expect(waiting.length).toBeGreaterThan(1);
+      const untouched = await t.run(async (ctx) =>
+        (await ctx.db.query("emailNotifications").collect()).filter((row) =>
+          waiting.some((thread) => thread._id === row.booking?.threadId),
+        ),
+      );
+      expect(untouched.length).toBeGreaterThan(1);
+
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+      expect(threads).toEqual([expect.objectContaining({ invoiceId, messageCount: 9 })]);
+      const notifications = await t.run((ctx) => ctx.db.query("emailNotifications").collect());
+      expect(new Set(notifications.map((row) => row.booking?.threadId))).toEqual(new Set([threads[0]!._id]));
     } finally {
       vi.useRealTimers();
     }

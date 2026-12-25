@@ -292,40 +292,44 @@ export async function moveThread(
     await ctx.db.patch(from._id, { mergingIntoId: into._id });
   }
 
-  // Read one message at a time so a thread of long emails stops before the limit, not after.
+  // One row at a time, checking the budget before each read, so neither a thread of long emails
+  // nor many threads after the budget ran out read past it. Each moved row leaves the index
+  // range, so `first()` is always the next one. Once the budget is spent the rest is left to
+  // the follow-up, which finds out what remains.
+  const spent = () => budget.messages <= 0 || budget.bytes <= 0;
   const messages: Doc<"emailMessages">[] = [];
-  let more = false;
-  for await (const message of ctx.db
-    .query("emailMessages")
-    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", from._id))) {
-    if (budget.messages <= 0 || budget.bytes <= 0) {
-      more = true;
-      break;
-    }
+  while (!spent()) {
+    const message = await ctx.db
+      .query("emailMessages")
+      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", from._id))
+      .first();
+    if (!message) break;
+    await ctx.db.patch(message._id, { threadId: into._id });
     messages.push(message);
     budget.messages -= 1;
     budget.bytes -= approxBytes(message);
   }
-  for (const message of messages) await ctx.db.patch(message._id, { threadId: into._id });
 
   // Booking emails the same way, against what is left of the same budget.
-  const notifications: Doc<"emailNotifications">[] = [];
-  for await (const notification of ctx.db
-    .query("emailNotifications")
-    .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))) {
-    if (notifications.length >= MOVE_BATCH || budget.bytes <= 0) {
-      more = true;
+  let notificationsMoved = 0;
+  let notificationsLeft = false;
+  while (budget.bytes > 0) {
+    if (notificationsMoved >= MOVE_BATCH) {
+      notificationsLeft = true;
       break;
     }
-    notifications.push(notification);
-    budget.bytes -= approxBytes(notification);
-  }
-  for (const notification of notifications) {
-    if (!notification.booking) continue;
+    const notification = await ctx.db
+      .query("emailNotifications")
+      .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
+      .first();
+    if (!notification?.booking) break;
     await ctx.db.patch(notification._id, {
       booking: { ...notification.booking, threadId: into._id },
     });
+    notificationsMoved += 1;
+    budget.bytes -= approxBytes(notification);
   }
+  const more = spent() || notificationsLeft;
 
   const target = (await ctx.db.get(into._id)) ?? into;
   const newestMoved = Math.max(0, ...messages.map((message) => message.receivedAt));
