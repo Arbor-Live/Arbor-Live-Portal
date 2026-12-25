@@ -67,12 +67,19 @@ export function LineAvailability({
   item,
   shortages,
 }: {
-  item: { lineKind: "type" | "package"; typeId?: string; packageContents?: Array<{ typeName: string }> };
+  item: {
+    lineKind: "type" | "package";
+    typeId?: string;
+    packageContents?: Array<{ typeId?: string; typeName: string }>;
+  };
   shortages: Shortage[];
 }) {
-  const names = new Set(item.packageContents?.map((content) => content.typeName));
   const mine = shortages.filter((shortage) =>
-    item.lineKind === "package" ? names.has(shortage.typeName) : shortage.typeId === item.typeId,
+    item.lineKind === "package"
+      ? item.packageContents?.some((content) =>
+          content.typeId ? content.typeId === shortage.typeId : content.typeName === shortage.typeName,
+        )
+      : shortage.typeId === item.typeId,
   );
   if (mine.length === 0) return null;
   return (

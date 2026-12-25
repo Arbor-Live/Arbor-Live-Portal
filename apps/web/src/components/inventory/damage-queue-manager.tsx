@@ -54,12 +54,13 @@ export function DamageQueueManager() {
   // then leaves the URL so a reload or a back press doesn't reopen it.
   const startNewReport = searchParams.get("new") === "1";
   // `?asset=` (the staff bar on a scanned tag's page) starts the report on that unit.
-  const [startAsset] = useState(() => searchParams.get("asset") ?? undefined);
+  const [startAsset, setStartAsset] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!startNewReport) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot open from a deep link
     setWizardOpen(true);
     const params = new URLSearchParams(window.location.search);
+    setStartAsset(params.get("asset") ?? undefined);
     params.delete("new");
     params.delete("asset");
     const query = params.toString();
@@ -286,7 +287,14 @@ export function DamageQueueManager() {
         }}
       />
 
-      <DamageReportWizard open={wizardOpen} onOpenChange={setWizardOpen} initialAssetRaw={startAsset} />
+      <DamageReportWizard
+        open={wizardOpen}
+        onOpenChange={(open) => {
+          setWizardOpen(open);
+          if (!open) setStartAsset(undefined);
+        }}
+        initialAssetRaw={startAsset}
+      />
     </div>
   );
 }

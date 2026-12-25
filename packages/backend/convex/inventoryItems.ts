@@ -11,7 +11,7 @@ import {
   type ListFilter,
 } from "./lib/listFilters";
 import { assetIdLookupCandidates, canonicalizeAssetIdTag } from "./lib/assetScan";
-import { resolveInventoryItemByScan } from "./lib/rentalFulfillment";
+import { findItemByOldAssetId, resolveInventoryItemByScan } from "./lib/rentalFulfillment";
 import { listOutOnRental, resolveOutOnRental, type OutOnRental } from "./lib/rentalOut";
 import { appError, withReportableErrors } from "./lib/errors";
 import {
@@ -238,10 +238,7 @@ export const list = query({
         )
         .sort((a, b) => itemSortKey(a).localeCompare(itemSortKey(b)));
 
-      const page = (await hydrateInventoryItems(ctx, matched)).map((item) => ({
-        ...item,
-        outOn: outOn.get(item._id) ?? null,
-      }));
+      const page = await hydrateInventoryItems(ctx, matched);
       return { ...scanned, page };
     }
 
@@ -249,7 +246,6 @@ export const list = query({
     const hydrated = await hydrateInventoryItems(ctx, result.page);
     const page = hydrated
       .filter((item) => matchesInventoryFilters(item, args, outOn))
-      .map((item) => ({ ...item, outOn: null as OutOnRental | null }))
       .sort((a, b) => itemSortKey(a).localeCompare(itemSortKey(b)));
     return { ...result, page };
   },
@@ -963,6 +959,27 @@ export const resolveByScan = query({
   },
 });
 
+const MAX_OUT_LOOKUP_IDS = 500;
+
+/**
+ * Which of these units are out on a rental, for the items list rows (the list
+ * query itself stays free of rental reads). Staff only; empty for everyone
+ * else. Pass the ids on screen.
+ */
+export const outOnRentalFor = query({
+  args: { ids: v.array(v.id("inventoryItems")) },
+  handler: async (ctx, args) => {
+    if (!(await isArborInternalViewer(ctx))) return [];
+    if (args.ids.length > MAX_OUT_LOOKUP_IDS) {
+      appError("OUT_LOOKUP_TOO_MANY_IDS", `Too many units to look up (max ${MAX_OUT_LOOKUP_IDS}, got ${args.ids.length}).`);
+    }
+    const rows = await Promise.all(
+      args.ids.map(async (itemId) => ({ itemId, out: await resolveOutOnRental(ctx, itemId) })),
+    );
+    return rows.flatMap((row) => (row.out ? [{ itemId: row.itemId, ...row.out }] : []));
+  },
+});
+
 /**
  * What the QR page (`/e/<assetId>`) offers signed-in Arbor staff on top of the
  * public finder page: the unit to open, where it lives, and the rental it's
@@ -973,8 +990,23 @@ export const staffFinderContext = query({
   args: { assetId: v.string() },
   handler: async (ctx, args) => {
     if (!(await isArborInternalViewer(ctx))) return null;
-    const item = await resolveInventoryItemByScan(ctx, args.assetId);
-    if (!item) return null;
+    // The same lookup the public page does (tag, then an old tag), so staff see
+    // the bar exactly where the finder page resolves; short links need the wall clock.
+    let item: Doc<"inventoryItems"> | null = null;
+    for (const candidate of assetIdLookupCandidates(args.assetId.trim())) {
+      item = await ctx.db
+        .query("inventoryItems")
+        .withIndex("by_assetId", (q) => q.eq("assetId", candidate))
+        .unique();
+      if (item) break;
+    }
+    if (!item) {
+      for (const candidate of assetIdLookupCandidates(args.assetId.trim())) {
+        item = await findItemByOldAssetId(ctx, candidate);
+        if (item) break;
+      }
+    }
+    if (!item?.assetId) return null;
     const [type, location, outOnRental] = await Promise.all([
       ctx.db.get(item.typeId),
       item.storageLocationId ? ctx.db.get(item.storageLocationId) : null,

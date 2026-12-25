@@ -89,6 +89,7 @@ type BorrowRequest = {
   /** When the booked rental's pickup and return were completed, if they were. */
   pickedUpAt?: number;
   returnedAt?: number;
+  returnDueAt?: number;
   createdAt: number;
 };
 

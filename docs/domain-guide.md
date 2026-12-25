@@ -1047,12 +1047,13 @@ Update `YEARS` there when the Registrar publishes new dates.
   what's recorded and warn rather than block.
   - A unit is **out on a rental** once a Dry Rental / Rental with Crew delivery
     that scanned it is completed and its return isn't processed
-    (`lib/rentalOut.ts`; the newest packed row for the unit decides). The item
+    (`lib/rentalOut.ts`; the delivery that completed last decides). The item
     panel says "Out on <event> since <date>" instead of its shelf location, the
     items list has an **Out** filter, and Crewed Events never mark gear out.
   - `inventoryAvailability.check` compares what lines ask for with owned
-    **active** units (not retired, not in repair) minus what other events'
-    pull lists claim over the dates (any event type except cancelled; a
+    **active** units (not retired, not in repair) minus the most other events'
+    pull lists hold at once over the dates (any event type except cancelled;
+    shows that run back to back share the same units; a
     borrow request is claimed through the Dry Rental event approval books).
     Touching ends don't overlap. The pull list and the borrow-request review
     panel show "8 needed · 6 free on these dates" with the conflicting

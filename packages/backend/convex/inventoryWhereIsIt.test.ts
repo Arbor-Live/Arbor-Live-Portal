@@ -236,6 +236,30 @@ describe("inventoryAvailability.check", () => {
     expect(result.shortages[0]).toMatchObject({ needed: 1, owned: 3, claimed: 3, free: 0 });
   });
 
+  test("shows that run one after another share the same units; overlapping ones add up", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    await seedUnits(t, sm58, 6);
+    await seedEvent(t, { title: "Friday show", startAt: BASE + 6 * HOUR, endAt: BASE + 10 * HOUR, lines: [{ typeId: sm58, quantity: 4 }] });
+    await seedEvent(t, { title: "Saturday show", startAt: BASE + DAY + 6 * HOUR, endAt: BASE + DAY + 10 * HOUR, lines: [{ typeId: sm58, quantity: 4 }] });
+    const window = { startAt: BASE, endAt: BASE + 2 * DAY };
+
+    const sequential = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      ...window,
+      lines: [{ typeId: sm58, quantity: 2 }],
+    });
+    expect(sequential.shortages).toEqual([]);
+
+    await seedEvent(t, { title: "Late Friday add-on", startAt: BASE + 8 * HOUR, endAt: BASE + 12 * HOUR, lines: [{ typeId: sm58, quantity: 1 }] });
+    const stacked = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      ...window,
+      lines: [{ typeId: sm58, quantity: 2 }],
+    });
+    expect(stacked.shortages[0]).toMatchObject({ needed: 2, owned: 6, claimed: 5, free: 1 });
+    expect(stacked.shortages[0]!.conflicts).toHaveLength(3);
+  });
+
   test("package lines count their contents, on both sides", async () => {
     const t = makeTest();
     const staff = await arborStaff(t);
@@ -291,27 +315,40 @@ describe("inventoryAvailability.check", () => {
 });
 
 describe("pickOutUnit", () => {
-  const unit = (overrides: Partial<Doc<"eventRentalUnits">>) =>
-    ({
+  const packed = (
+    overrides: Partial<Doc<"eventRentalUnits">> = {},
+    fulfillment: Partial<Doc<"eventRentalFulfillments">> | null = { status: "completed", completedAt: 100 },
+  ) => ({
+    unit: {
       _id: "unit" as Id<"eventRentalUnits">,
       outboundStatus: "scanned",
       inventoryItemId: "item" as Id<"inventoryItems">,
+      updatedAt: 1,
       ...overrides,
-    }) as Doc<"eventRentalUnits">;
-
-  test("out until the return is processed", () => {
-    expect(pickOutUnit([unit({})])).not.toBeNull();
-    expect(pickOutUnit([unit({ returnStatus: "pending" })])).not.toBeNull();
-    expect(pickOutUnit([unit({ returnStatus: "scanned" })])).toBeNull();
-    expect(pickOutUnit([unit({ returnStatus: "manual" })])).toBeNull();
+    } as Doc<"eventRentalUnits">,
+    fulfillment: fulfillment as Doc<"eventRentalFulfillments"> | null,
   });
 
-  test("the newest packed unit decides, and unpacked rows are skipped", () => {
-    const newest = unit({ _id: "new" as Id<"eventRentalUnits">, returnStatus: "scanned" });
-    const stale = unit({ _id: "old" as Id<"eventRentalUnits"> });
-    expect(pickOutUnit([newest, stale])).toBeNull();
-    const pendingRow = unit({ outboundStatus: "pending", inventoryItemId: undefined });
-    expect(pickOutUnit([pendingRow, stale])?._id).toBe("old");
+  test("out until the return is processed", () => {
+    expect(pickOutUnit([packed()])?.since).toBe(100);
+    expect(pickOutUnit([packed({ returnStatus: "pending" })])).not.toBeNull();
+    expect(pickOutUnit([packed({ returnStatus: "scanned" })])).toBeNull();
+    expect(pickOutUnit([packed({ returnStatus: "manual" })])).toBeNull();
+  });
+
+  test("gear still being packed, or never packed, is not out", () => {
+    expect(pickOutUnit([packed({}, { status: "in_progress" })])).toBeNull();
+    expect(pickOutUnit([packed({}, null)])).toBeNull();
+    expect(pickOutUnit([packed({ outboundStatus: "pending", inventoryItemId: undefined })])).toBeNull();
+  });
+
+  test("the delivery that completed last decides, whatever order the rows were created in", () => {
+    const returnedEarlier = packed({ _id: "a" as Id<"eventRentalUnits">, returnStatus: "scanned" }, { status: "completed", completedAt: 50 });
+    const outNow = packed({ _id: "b" as Id<"eventRentalUnits"> }, { status: "completed", completedAt: 200 });
+    expect(pickOutUnit([returnedEarlier, outNow])?.unit._id).toBe("b");
+    expect(pickOutUnit([outNow, returnedEarlier])?.unit._id).toBe("b");
+    const returnedLater = packed({ _id: "c" as Id<"eventRentalUnits">, returnStatus: "scanned" }, { status: "completed", completedAt: 300 });
+    expect(pickOutUnit([outNow, returnedLater])).toBeNull();
   });
 });
 
@@ -371,7 +408,8 @@ describe("out on a rental", () => {
       out: { operator: "is", values: ["out"] },
     });
     expect(page.page.map((row) => row._id)).toEqual([out]);
-    expect(page.page[0]!.outOn?.eventTitle).toBe("Spring formal rental");
+    const outRows = await asUser(t, staff).query(api.inventoryItems.outOnRentalFor, { ids: [out!, shelved!] });
+    expect(outRows).toEqual([{ itemId: out, eventId, eventTitle: "Spring formal rental", since: BASE - HOUR }]);
     const inList = await asUser(t, staff).query(api.inventoryItems.list, {
       paginationOpts: { numItems: 50, cursor: null },
       out: { operator: "is", values: ["in"] },
@@ -404,8 +442,8 @@ describe("out on a rental", () => {
     const [item] = await seedUnits(t, sm58, 1);
     const first = await seedEvent(t, { title: "Old rental", startAt: BASE - 30 * DAY, endAt: BASE - 29 * DAY });
     const second = await seedEvent(t, { title: "Newer rental", startAt: BASE, endAt: BASE + DAY });
-    await seedRental(t, item!, { eventId: first });
-    await seedRental(t, item!, { eventId: second, returnStatus: "scanned" });
+    await seedRental(t, item!, { eventId: first, completedAt: BASE - 30 * DAY });
+    await seedRental(t, item!, { eventId: second, returnStatus: "scanned", completedAt: BASE });
 
     expect((await asUser(t, staff).query(api.inventoryItems.get, { id: item! }))?.outOnRental).toBeNull();
     const page = await asUser(t, staff).query(api.inventoryItems.list, {
@@ -413,6 +451,55 @@ describe("out on a rental", () => {
       out: { operator: "is", values: ["out"] },
     });
     expect(page.page).toEqual([]);
+  });
+});
+
+describe("out on a rental, overlapping packing sessions", () => {
+  test("a row created first but delivered last still decides", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "SM58");
+    const [item] = await seedUnits(t, typeId, 1);
+    const now = Date.now();
+    const eventA = await seedEvent(t, { title: "Rental A", startAt: BASE, endAt: BASE + DAY, eventType: "Dry Rental" });
+    const eventB = await seedEvent(t, { title: "Rental B", startAt: BASE, endAt: BASE + DAY, eventType: "Dry Rental" });
+    await t.run(async (ctx) => {
+      const make = async (eventId: Id<"events">, completedAt: number, returnStatus?: "scanned") => {
+        const fulfillmentId = await ctx.db.insert("eventRentalFulfillments", {
+          eventId,
+          direction: "outbound",
+          status: "completed",
+          startedAt: now,
+          completedAt,
+        });
+        await ctx.db.insert("eventRentalUnits", {
+          eventId,
+          fulfillmentId,
+          inventoryItemId: item!,
+          label: "SM58",
+          outboundStatus: "scanned",
+          returnStatus,
+          createdAt: now,
+          updatedAt: now,
+        });
+      };
+      await make(eventA, BASE + DAY);
+      await make(eventB, BASE, "scanned");
+    });
+
+    const detail = await asUser(t, staff).query(api.inventoryItems.get, { id: item! });
+    expect(detail?.outOnRental).toMatchObject({ eventId: eventA, eventTitle: "Rental A" });
+    const rows = await asUser(t, staff).query(api.inventoryItems.outOnRentalFor, { ids: [item!] });
+    expect(rows.map((row) => row.itemId)).toEqual([item]);
+  });
+
+  test("artists and anonymous viewers get no rental lookup", async () => {
+    const t = makeTest();
+    const band = await bandMember(t);
+    const typeId = await seedType(t, "SM58");
+    const [item] = await seedUnits(t, typeId, 1);
+    expect(await asUser(t, band).query(api.inventoryItems.outOnRentalFor, { ids: [item!] })).toEqual([]);
+    expect(await t.query(api.inventoryItems.outOnRentalFor, { ids: [item!] })).toEqual([]);
   });
 });
 
@@ -484,7 +571,7 @@ describe("borrow request loan progress", () => {
     });
 
     const rows = await asUser(t, staff).query(api.equipmentBorrowRequests.list, {});
-    expect(rows.find((row) => row._id === requestId)).toMatchObject({ pickedUpAt: BASE });
+    expect(rows.find((row) => row._id === requestId)).toMatchObject({ pickedUpAt: BASE, returnDueAt: BASE + DAY });
     expect(rows.find((row) => row._id === requestId)?.returnedAt).toBeUndefined();
 
     await t.run(async (ctx) => {

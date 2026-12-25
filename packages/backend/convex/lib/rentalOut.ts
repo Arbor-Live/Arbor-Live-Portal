@@ -11,26 +11,41 @@ export type OutOnRental = {
 
 /** A unit's rental rows to read: its newest few decide where it is. */
 const RECENT_UNITS = 10;
-/** Provisional: far more units are out at once than Arbor owns of most types. */
-const MAX_OUT_CANDIDATES = 500;
+/**
+ * Provisional: rows whose return was never processed stay in the candidate set
+ * for good, so a long-running portal can pass this. Past it, the oldest
+ * unreturned gear drops out of the Out filter (its item panel stays right).
+ * Revisit with a flag on the item if that starts to happen.
+ */
+const MAX_OUT_CANDIDATES = 1000;
+
+export type PackedUnit = {
+  unit: Doc<"eventRentalUnits">;
+  fulfillment: Doc<"eventRentalFulfillments"> | null;
+};
 
 /**
- * The rental row that says where a unit is. `units` is newest first; the first
- * one that was actually packed (scanned onto a rental) decides. Out until its
- * return is processed; any other return outcome puts it back on the books.
- * `missing` is not "out": a missing-unit marker is a separate signal.
+ * The rental that last took the unit out. Only units scanned onto a delivery
+ * that was completed count (gear that's merely staged is still where it was),
+ * and the latest delivery wins by when it completed: rows are created when
+ * packing starts, so row order says nothing about which rental has the unit.
+ * Out until that rental's return is processed; any other return outcome puts
+ * it back on the books. `missing` is not "out": a missing-unit marker is a
+ * separate signal.
  */
-export function pickOutUnit(units: Doc<"eventRentalUnits">[]): Doc<"eventRentalUnits"> | null {
-  const latest = units.find((unit) => unit.outboundStatus === "scanned" && unit.inventoryItemId);
+export function pickOutUnit(rows: PackedUnit[]): { unit: Doc<"eventRentalUnits">; since: number } | null {
+  let latest: { unit: Doc<"eventRentalUnits">; since: number } | null = null;
+  for (const { unit, fulfillment } of rows) {
+    if (unit.outboundStatus !== "scanned" || !unit.inventoryItemId) continue;
+    if (fulfillment?.status !== "completed") continue;
+    const since = fulfillment.completedAt ?? unit.updatedAt;
+    if (!latest || since > latest.since) latest = { unit, since };
+  }
   if (!latest) return null;
-  return (latest.returnStatus ?? "pending") === "pending" ? latest : null;
+  return (latest.unit.returnStatus ?? "pending") === "pending" ? latest : null;
 }
 
-/**
- * The rental a unit is out on, if its delivery was completed and the return
- * hasn't been processed. Gear that's only packed (delivery still in progress)
- * is still where it was.
- */
+/** The rental a unit is out on, if its delivery was completed and the return isn't processed. */
 export async function resolveOutOnRental(
   ctx: QueryCtx,
   itemId: Id<"inventoryItems">,
@@ -40,15 +55,16 @@ export async function resolveOutOnRental(
     .withIndex("by_inventoryItemId", (q) => q.eq("inventoryItemId", itemId))
     .order("desc")
     .take(RECENT_UNITS);
-  const unit = pickOutUnit(units);
-  if (!unit) return null;
-  const [fulfillment, event] = await Promise.all([ctx.db.get(unit.fulfillmentId), ctx.db.get(unit.eventId)]);
-  if (!fulfillment || fulfillment.status !== "completed" || !event) return null;
-  return {
-    eventId: event._id,
-    eventTitle: event.title,
-    since: fulfillment.completedAt ?? unit.updatedAt,
-  };
+  if (units.length === 0) return null;
+  const fulfillmentIds = [...new Set(units.map((unit) => unit.fulfillmentId))];
+  const fulfillments = new Map(
+    (await Promise.all(fulfillmentIds.map((id) => ctx.db.get(id)))).flatMap((row) => (row ? [[row._id, row] as const] : [])),
+  );
+  const out = pickOutUnit(units.map((unit) => ({ unit, fulfillment: fulfillments.get(unit.fulfillmentId) ?? null })));
+  if (!out) return null;
+  const event = await ctx.db.get(out.unit.eventId);
+  if (!event) return null;
+  return { eventId: event._id, eventTitle: event.title, since: out.since };
 }
 
 /** Every unit currently out on a rental, for the items list's Out filter. */

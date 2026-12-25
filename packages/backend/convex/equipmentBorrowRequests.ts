@@ -276,22 +276,31 @@ export const acceptCourtesy = mutation({
 
 /**
  * Where an approved request's gear is, read off the Dry Rental event it
- * booked: when the pickup and the return were completed. Anything else (not
- * approved, or no scan flow run yet) leaves both unset.
+ * booked: when the pickup and the return were completed, and the event's own
+ * end, which staff may have moved since the request was made. Anything else
+ * (not approved, or no scan flow run yet) leaves them unset.
  */
 async function withLoanProgress<T extends Doc<"equipmentBorrowRequests">>(ctx: QueryCtx, rows: T[]) {
   return await Promise.all(
     rows.map(async (row) => {
       const eventId = row.status === "approved" ? row.convertedEventId : undefined;
-      const fulfillments = eventId
-        ? await ctx.db
-            .query("eventRentalFulfillments")
-            .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-            .take(20)
-        : [];
+      const [event, fulfillments] = eventId
+        ? await Promise.all([
+            ctx.db.get(eventId),
+            ctx.db
+              .query("eventRentalFulfillments")
+              .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+              .take(20),
+          ])
+        : [null, []];
       const completedAt = (direction: "outbound" | "return") =>
         fulfillments.find((entry) => entry.direction === direction && entry.status === "completed")?.completedAt;
-      return { ...row, pickedUpAt: completedAt("outbound"), returnedAt: completedAt("return") };
+      return {
+        ...row,
+        pickedUpAt: completedAt("outbound"),
+        returnedAt: completedAt("return"),
+        returnDueAt: event?.endAt,
+      };
     }),
   );
 }

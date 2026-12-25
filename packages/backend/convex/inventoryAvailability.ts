@@ -4,7 +4,8 @@ import { requireArborInternalContext, requireAuth } from "./lib/auth";
 import { appError } from "./lib/errors";
 import { checkAvailability, sumTypeNeeds } from "./lib/inventoryAvailability";
 
-const MAX_LINES = 300;
+/** A pull list reads at most this many lines, so it can never send more. */
+const MAX_LINES = 500;
 
 const needLineValue = v.object({
   lineKind: v.optional(v.union(v.literal("type"), v.literal("package"))),

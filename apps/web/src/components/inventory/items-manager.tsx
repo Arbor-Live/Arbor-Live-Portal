@@ -93,6 +93,10 @@ export function ItemsManager() {
     { search: search || undefined, ...activeFilters(filters) },
     { initialNumItems: 100 },
   );
+  const outOnRows = useQuery(api.inventoryItems.outOnRentalFor, {
+    ids: items.slice(0, 500).map((item) => item._id),
+  });
+  const outOnById = useMemo(() => new Map((outOnRows ?? []).map((row) => [row.itemId, row])), [outOnRows]);
   const itemSummaries = useQuery(api.inventoryItems.listSummaries, {});
   const types = useQuery(api.inventoryTypes.listOptions, {});
   const locations = useQuery(api.storageLocations.list, {});
@@ -460,8 +464,8 @@ export function ItemsManager() {
                       <RowCell className="w-48 truncate" align="left" hideBelow="md" muted>
                         {lifecycle === "retired"
                           ? "—"
-                          : item.outOn
-                            ? `Out on ${item.outOn.eventTitle}`
+                          : outOnById.has(item._id)
+                            ? `Out on ${outOnById.get(item._id)!.eventTitle}`
                             : (item.location?.path ?? "No location")}
                       </RowCell>
                       <RowCell className="w-36 truncate" align="left" hideBelow="lg" muted>

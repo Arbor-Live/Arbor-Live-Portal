@@ -6,9 +6,10 @@ import { listFulfillmentPackageBom } from "./packageBom";
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Provisional: the longest an event is assumed to run, so a window only reads
- * events that started up to this long before it. Rentals run days, not months.
+ * events that started up to this long before it. Borrow loans have no length
+ * limit; one longer than this is missed. Revisit with an `endAt` index.
  */
-const EVENT_LOOKBACK_MS = 30 * DAY_MS;
+const EVENT_LOOKBACK_MS = 90 * DAY_MS;
 /** Provisional: events read per check. Hitting it sets `truncated` rather than guessing. */
 const MAX_EVENTS_IN_WINDOW = 600;
 /** Provisional: more units of one type than Arbor owns of any model. */
@@ -41,7 +42,7 @@ export type TypeAvailability = {
   needed: number;
   /** Active units: not retired, not in repair. */
   owned: number;
-  /** Quantity other events' pull lists claim in the window. */
+  /** The most other events' pull lists hold at once in the window. */
   claimed: number;
   free: number;
   conflicts: Claim[];
@@ -50,6 +51,23 @@ export type TypeAvailability = {
 /** Two spans overlap when each starts before the other ends; touching ends don't count. */
 export function windowsOverlap(a: Window, b: Window) {
   return a.startAt < b.endAt && a.endAt > b.startAt;
+}
+
+/**
+ * The most gear the claims hold at once, clipped to the window. Shows that run
+ * back to back share the same units, so they don't add up. Claims that end as
+ * another starts never count together.
+ */
+export function peakClaimed(claims: Claim[], window: Window) {
+  let peak = 0;
+  for (const claim of claims) {
+    const at = Math.max(claim.startAt, window.startAt);
+    const holding = claims
+      .filter((other) => other.startAt <= at && other.endAt > at)
+      .reduce((sum, other) => sum + other.quantity, 0);
+    peak = Math.max(peak, holding);
+  }
+  return peak;
 }
 
 /** Total gear per type that a set of lines asks for, packages expanded to their contents. */
@@ -169,7 +187,7 @@ export async function checkAvailability(
     truncated,
     types: ids.map((typeId, index) => {
       const conflicts = claims.get(typeId) ?? [];
-      const claimed = conflicts.reduce((sum, claim) => sum + claim.quantity, 0);
+      const claimed = peakClaimed(conflicts, options.window);
       return {
         typeId,
         typeName: types[index]?.name ?? "Unknown type",
