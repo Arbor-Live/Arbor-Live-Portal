@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { setupApplyOutcome } from "@/lib/event-series";
 import { formatUsd } from "@/lib/format";
 import { notify } from "@/lib/notify";
 import { crewLineRateUsd, crewPersonHours, isBillableCrewRow, type CrewRow } from "./invoice-draft-model";
@@ -262,8 +263,9 @@ function CrewScheduleEditor({ draft }: { draft: InvoiceDraft }) {
     try {
       const result = await applyDaySetup({ eventId: selectedDayEventId, ...args });
       draft.invalidateCrewBuckets();
+      const applied = `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`;
       notify.success(
-        `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`,
+        result.scheduleApplied ? `${applied} ${setupApplyOutcome("multi_day", result)}` : applied,
       );
       return true;
     } catch (error) {

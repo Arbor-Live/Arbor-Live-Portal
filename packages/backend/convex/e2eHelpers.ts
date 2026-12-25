@@ -3236,6 +3236,171 @@ export const seedOrphanedOpenShifts = mutation({
   },
 });
 
+/**
+ * Test-only: a weekly series with staffed days and a template that has moved
+ * on from them. The first occurrence is over, the next two are upcoming. Every
+ * day has Setup (first crew member), Show (second) and Strike (first, plus an
+ * open slot, or the second crew member with `fullyStaffed`). The template
+ * starts Setup an hour earlier, and the crew template has one slot per shift.
+ */
+export const seedStaffedSeries = mutation({
+  args: {
+    title: v.string(),
+    crew: v.array(v.object({ userId: v.string(), name: v.string() })),
+    fullyStaffed: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    seriesId: v.id("eventSeries"),
+    runOfShowTemplatePath: v.string(),
+    crewTemplatePath: v.string(),
+    days: v.array(v.object({ eventId: v.id("events"), schedulePath: v.string() })),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const [setupCrew, showCrew] = args.crew;
+    if (!setupCrew || !showCrew) throw new Error("seedStaffedSeries needs two crew members.");
+    const now = Date.now();
+    const HOUR = 3_600_000;
+    const windows = [-7, 7, 14].map((daysAhead) => futureEventWindow(daysAhead));
+    const showMs = windows[0]!.endAt - windows[0]!.startAt;
+    const sections = [
+      { blockType: "setup" as const, label: "Setup", offsetMs: -2 * HOUR, durationMs: 2 * HOUR },
+      { blockType: "show" as const, label: "Show", offsetMs: 0, durationMs: showMs },
+      { blockType: "strike" as const, label: "Strike", offsetMs: showMs, durationMs: HOUR },
+    ];
+    const templateSections = sections.map((section) =>
+      section.label === "Setup" ? { ...section, offsetMs: -3 * HOUR, durationMs: 3 * HOUR } : section,
+    );
+    const seriesId = await ctx.db.insert("eventSeries", {
+      kind: "recurring",
+      title: args.title,
+      status: "active",
+      anchorStartAt: windows[0]!.startAt,
+      anchorEndAt: windows[0]!.endAt,
+      intervalWeeks: 1,
+      occurrenceCount: windows.length,
+      timezone: "America/Los_Angeles",
+      requiresShowWindow: true,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      blockTemplates: templateSections.map((section) => ({
+        blockType: section.blockType,
+        label: section.label,
+        dayIndex: 0,
+        offsetMs: section.offsetMs,
+        durationMs: section.durationMs,
+      })),
+      shiftTemplates: templateSections.flatMap((section, blockTemplateIndex) =>
+        Array.from({ length: section.label === "Strike" ? 2 : 1 }, () => ({
+          role: section.label,
+          blockTemplateIndex,
+          offsetMs: section.offsetMs,
+          durationMs: section.durationMs,
+        })),
+      ),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const days: Array<{ eventId: Id<"events">; schedulePath: string }> = [];
+    for (const [occurrenceIndex, window] of windows.entries()) {
+      const eventId = await ctx.db.insert("events", {
+        title: args.title,
+        status: "tentative",
+        visibility: "public",
+        publicToken: makeToken(),
+        seriesId,
+        occurrenceIndex,
+        seriesDetached: false,
+        startAt: window.startAt,
+        endAt: window.endAt,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: true,
+        eventType: "Crewed Event",
+        teamsInterested: ["Sound"],
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const section of sections) {
+        const startsAt = window.startAt + section.offsetMs;
+        const endsAt = startsAt + section.durationMs;
+        const scheduleBlockId = await ctx.db.insert("eventScheduleBlocks", {
+          eventId,
+          blockType: section.blockType,
+          label: section.label,
+          dayIndex: 0,
+          startsAt,
+          endsAt,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const onSection = [
+          section.label === "Show" ? showCrew : setupCrew,
+          ...(section.label === "Strike" ? [args.fullyStaffed ? showCrew : undefined] : []),
+        ];
+        for (const person of onSection) {
+          await ctx.db.insert("eventCrewShifts", {
+            eventId,
+            scheduleBlockId,
+            role: section.label,
+            personName: person?.name,
+            userId: person?.userId,
+            startsAt,
+            endsAt,
+            hours: Number((section.durationMs / HOUR).toFixed(2)),
+            postedToExpense: false,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+      days.push({ eventId, schedulePath: `/dashboard/events/${eventId}/schedule` });
+    }
+    return {
+      seriesId,
+      runOfShowTemplatePath: `/dashboard/events/series/${seriesId}/run-of-show`,
+      crewTemplatePath: `/dashboard/events/series/${seriesId}/crew`,
+      days,
+    };
+  },
+});
+
+/**
+ * Test-only: an event's crew as the board shows it, in start order: who is on
+ * which section, and when.
+ */
+export const getEventCrewBySection = query({
+  args: { eventId: v.id("events") },
+  returns: v.array(
+    v.object({
+      userId: v.union(v.string(), v.null()),
+      section: v.union(v.string(), v.null()),
+      startsAt: v.number(),
+      endsAt: v.number(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const shifts = await ctx.db
+      .query("eventCrewShifts")
+      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", args.eventId))
+      .take(200);
+    const rows = [];
+    for (const shift of shifts) {
+      const block = shift.scheduleBlockId ? await ctx.db.get(shift.scheduleBlockId) : null;
+      rows.push({
+        userId: shift.userId?.trim() || null,
+        section: block?.label ?? null,
+        startsAt: shift.startsAt,
+        endsAt: shift.endsAt,
+      });
+    }
+    return rows;
+  },
+});
+
 export const getEventCrewAssignmentState = query({
   args: { eventId: v.id("events") },
   returns: v.object({

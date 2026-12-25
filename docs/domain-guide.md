@@ -375,9 +375,14 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   everyone on a shift with their profile phone (email if none) and trainees
   with their application phone (`buildEventTeamContacts` in
   `lib/eventContacts.ts`). Public contact views don't include them.
+- **Unlinked shifts**: a staffing shift on no section shows in an amber
+  banner on the crew board. "Delete empty slots"
+  (`eventCrew.deleteUnassignedShifts`) removes only the ones with nobody on
+  them; a shift with someone assigned is kept, and its row offers "Move to
+  section", which links it and gives it that section's times.
 - **Trainees** (shifts with `crewApplicationId` and no `userId`) shadow: they
   never fill a slot, never count toward staffing, crew cost, or invoice crew
-  lines, and are never removed by "Delete unlinked shifts". Editors that don't
+  lines, and are never removed by "Delete empty slots". Editors that don't
   send `crewApplicationId` back keep it (`eventCrew.upsertShifts`). Staff
   admins can assign one from the event's Run of Show tab (Trainees → Assign
   trainee): same `assignTraineeToEvent` mutation and readiness check as Crew
@@ -552,12 +557,37 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   templates are relative to each day's start — Run of Show sections
   (`blockTemplates`), crew slots per section (`shiftTemplates`) and **positions**
   (`positionTemplates`, applied as `eventArtistNeeds` rows tagged with a
-  `templateKey`). Every apply uses one scope: all days · this day and later ·
-  this day only; detached and cancelled days are skipped. Applying never
-  touches acts' soundcheck/set blocks, assigned crew, or a position that is
-  filled, named as an outside act, not open, has a submitted inquiry, or stands
-  for an invoice artist line; it only adds, moves or removes open template
-  positions and unfilled crew slots, and re-applying is idempotent. A position
+  `templateKey`). Every apply uses one scope: all upcoming days · this day and
+  later · this day only; detached and cancelled days are skipped, and "all"
+  leaves out days that are over (`selectDaysForSetupApply`; a day picked by
+  hand is still applied). Applying never touches acts' soundcheck/set blocks
+  or a position that is filled, named as an outside act, not open, has a
+  submitted inquiry, or stands for an invoice artist line; it only adds, moves
+  or removes open template positions and unfilled crew slots, and re-applying
+  is idempotent. Replacing a day's sections never drops crew: each shift moves
+  to the section that stands for its old one and takes its times (its call time
+  moves by as much), unless the shift's own times were customized. Sections
+  pair within one block type, strongest signal first: same name and times, same
+  name, same times, then two guesses: same place among sections of that type,
+  then the next unclaimed one (`matchSections` in `@arbor/format`
+  `crewTemplateSections.ts`). A guess can land crew on the nearest section of
+  the same type after an ambiguous rename, or when one section is removed and
+  another of its type is added in the same edit. A shift with no counterpart
+  stays on the day, unlinked. Crew template slots name their section by its
+  place in offset order, so saving or importing a Run of Show template moves
+  them with their sections (`remapCrewSlots`, same guesses); a slot whose
+  section was removed with no stand-in is taken off the crew template, and the
+  save says how many. Templates saved before that can carry stale section
+  numbers: a slot is put back on the one section whose times it has exactly
+  (`repairCrewSlotSections`), on every save and apply, and a slot that points
+  at no section is kept as it is. The crew template editor keeps an unsaved
+  draft through any change to the sections and carries its slots along, and a
+  crew save names the sections it was made against so the server can do the
+  same. When the crew template is applied, a staffed shift fills a slot of its
+  role: on the slot's section at its times, then at its times, then on its
+  section. Importing crew from a day takes a slot only when its section pairs
+  with a template section by name or times, and says how many it skipped. A
+  position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated
