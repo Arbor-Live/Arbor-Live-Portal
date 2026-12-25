@@ -573,13 +573,16 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   - Spreading and detaching are separate. On a series, "this occurrence only"
     detaches the occurrence only when the save sets a template field. Status,
     visibility, cart event, OT premium and crew buffer never detach.
-  - The host follows the invoice to the days in scope. A group that stays on
-    its own invoice keeps its host. Each day keeps its own co-hosts, minus one
-    that became its primary host.
+  - The host follows the invoice to the days in scope. When the edited day
+    leaves its booking's invoice (a split or a move), the edit reaches the days
+    in scope but not the booking they leave. Each day keeps its own co-hosts,
+    minus one that became its primary host.
   - A moved start moves the weekly rule so that the edited occurrence keeps its
     new window, and the occurrences in scope follow the rule. A moved end alone
-    leaves every start where it is. Run of Show blocks, crew shifts and
-    positions of the moved occurrences keep their old clock times.
+    leaves every start where it is, and the save is refused when the new end
+    does not fit an occurrence in scope (before its start, or about a day
+    after it). Run of Show blocks, crew shifts and positions of the moved
+    occurrences keep their old clock times.
 - Band participation in events is tracked in `eventBandParticipations`
   (headliner/support/other). That row is the canonical **assignment**: staff
   manage it from the event workspace **Lineup** tab (not Promo).

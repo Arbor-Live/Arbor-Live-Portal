@@ -975,7 +975,7 @@ export const update = mutation({
             )
           : await propagateSeriesTemplateFields(ctx, group._id, editedDay, scope, now, {
               fields: editedGroupFields("recurring", args),
-              // The client sends both times together: only an edge that moved counts.
+              // Only an edge that moved counts, whatever the caller sent.
               movesStart: args.startAt !== undefined && args.startAt !== existing.startAt,
               movesEnd: args.endAt !== undefined && args.endAt !== existing.endAt,
               dayState: overrides,
@@ -995,7 +995,12 @@ export const update = mutation({
 
     // Moving a day between invoices (or its date) reshapes the bookings' groups.
     // Cancelled days don't count toward a booking, so status reshapes it too.
-    if (args.invoiceId !== undefined || args.startAt !== undefined || prevStatus !== nextStatus) {
+    if (
+      args.invoiceId !== undefined ||
+      args.startAt !== undefined ||
+      args.endAt !== undefined ||
+      prevStatus !== nextStatus
+    ) {
       await syncMultiDayGroupsForInvoices(ctx, [existing.invoiceId, nextInvoiceId], now);
     }
 

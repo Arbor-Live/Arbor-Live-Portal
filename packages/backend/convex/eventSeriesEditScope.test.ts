@@ -103,11 +103,12 @@ async function seedBooking(
   dayCount: number,
   invoice: { invoiceId: Id<"invoices">; hostGroupId: Id<"invoiceGroups"> },
   host: string,
+  firstInDays = 7,
 ) {
   const eventIds = await t.run(async (ctx) => {
     const ids: Id<"events">[] = [];
     for (let day = 0; day < dayCount; day += 1) {
-      const startAt = NOW + (7 + day) * DAY;
+      const startAt = NOW + (firstInDays + day) * DAY;
       ids.push(
         await ctx.db.insert("events", {
           title: `Festival day ${day + 1}`,
@@ -132,7 +133,7 @@ async function seedBooking(
     }
     return ids;
   });
-  await staff.mutation(api.events.update, { id: eventIds[0]!, startAt: NOW + 7 * DAY });
+  await staff.mutation(api.events.update, { id: eventIds[0]!, startAt: NOW + firstInDays * DAY });
   return eventIds;
 }
 
@@ -496,10 +497,8 @@ test("an end-time-only change leaves every occurrence's start where it is", asyn
   });
   const second = before[1]!;
 
-  // The event page sends both times even when only the end moved.
   await staff.mutation(api.events.update, {
     id: second._id,
-    startAt: second.startAt,
     endAt: second.endAt + HOUR / 2,
     editScope: "future",
   });
@@ -527,9 +526,12 @@ test("moving later days of a booking to another invoice leaves the first days' h
   const groupId = grouped[0]!.seriesId!;
   expect(grouped.map((row) => row.seriesId)).toEqual(Array(4).fill(groupId));
 
+  const venueId = await seedVenue(t, "Main hall");
+
   await staff.mutation(api.events.update, {
     id: eventIds[2]!,
     invoiceId: second.invoiceId,
+    venueId,
     editScope: "future",
   });
 
@@ -540,6 +542,7 @@ test("moving later days of a booking to another invoice leaves the first days' h
     second.invoiceId,
     second.invoiceId,
   ]);
+  expect(rows.map((row) => row.venueName)).toEqual([undefined, undefined, "Main hall", "Main hall"]);
   expect(rows.map((row) => row.host)).toEqual([
     "Dorm council",
     "Dorm council",
@@ -550,6 +553,123 @@ test("moving later days of a booking to another invoice leaves the first days' h
   expect(group.invoiceId).toBe(first.invoiceId);
   expect(group.hostGroupId).toBe(first.hostGroupId);
   expect(group.host).toBe("Dorm council");
+  expect(group.venueName).toBeUndefined();
+});
+
+test("moving a whole booking to a free invoice takes its group along with the edit", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const first = await seedHostedInvoice(t, "ALINV-BOOK4", "Dorm council");
+  const second = await seedHostedInvoice(t, "ALINV-BOOK5", "Music club");
+  const eventIds = await seedBooking(t, staff, 3, first, "Dorm council");
+  const groupId = (await occurrences(t, eventIds))[0]!.seriesId!;
+  expect(groupId).toBeDefined();
+  const venueId = await seedVenue(t, "Main hall");
+
+  await staff.mutation(api.events.update, {
+    id: eventIds[0]!,
+    invoiceId: second.invoiceId,
+    venueId,
+    editScope: "all",
+  });
+
+  const rows = await occurrences(t, eventIds);
+  expect(rows.map((row) => row.invoiceId)).toEqual(Array(3).fill(second.invoiceId));
+  expect(rows.map((row) => row.host)).toEqual(Array(3).fill("Music club"));
+  expect(rows.map((row) => row.venueName)).toEqual(Array(3).fill("Main hall"));
+  expect(rows.map((row) => row.seriesId)).toEqual(Array(3).fill(groupId));
+  const group = await seriesOf(t, groupId);
+  expect(group.invoiceId).toBe(second.invoiceId);
+  expect(group.hostGroupId).toBe(second.hostGroupId);
+  expect(group.venueName).toBe("Main hall");
+});
+
+test("moving a whole booking onto another booking's invoice leaves that booking as it was", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const first = await seedHostedInvoice(t, "ALINV-BOOK6", "Dorm council");
+  const second = await seedHostedInvoice(t, "ALINV-BOOK7", "Music club");
+  const movedIds = await seedBooking(t, staff, 2, first, "Dorm council");
+  const otherIds = await seedBooking(t, staff, 2, second, "Music club", 14);
+  const movedGroupId = (await occurrences(t, movedIds))[0]!.seriesId!;
+  const otherGroupId = (await occurrences(t, otherIds))[0]!.seriesId!;
+  expect(movedGroupId).toBeDefined();
+  expect(otherGroupId).toBeDefined();
+  const venueId = await seedVenue(t, "Main hall");
+
+  await staff.mutation(api.events.update, {
+    id: movedIds[0]!,
+    invoiceId: second.invoiceId,
+    venueId,
+    editScope: "all",
+  });
+
+  const moved = await occurrences(t, movedIds);
+  expect(moved.map((row) => row.invoiceId)).toEqual(Array(2).fill(second.invoiceId));
+  expect(moved.map((row) => row.host)).toEqual(Array(2).fill("Music club"));
+  expect(moved.map((row) => row.venueName)).toEqual(Array(2).fill("Main hall"));
+  expect(moved.map((row) => row.seriesId)).toEqual(Array(2).fill(otherGroupId));
+  const others = await occurrences(t, otherIds);
+  expect(others.map((row) => row.venueName)).toEqual([undefined, undefined]);
+  expect(others.map((row) => row.seriesId)).toEqual(Array(2).fill(otherGroupId));
+  expect((await seriesOf(t, otherGroupId)).venueName).toBeUndefined();
+  expect(await t.run(async (ctx) => await ctx.db.get(movedGroupId))).toBeNull();
+});
+
+test("an end-time-only change leaves a rule that starts after the new end as it was", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const { seriesId, eventIds } = await seedWeeklySeries(staff);
+  const before = await occurrences(t, eventIds);
+  // The rule can sit later than an occurrence, once later ones moved with "this and future".
+  const ruleStartAt = before[0]!.startAt + 4 * HOUR;
+  const ruleEndAt = before[0]!.endAt + 4 * HOUR;
+  await t.run(async (ctx) =>
+    ctx.db.patch(seriesId, { anchorStartAt: ruleStartAt, anchorEndAt: ruleEndAt }),
+  );
+  const last = before[3]!;
+
+  await staff.mutation(api.events.update, {
+    id: last._id,
+    endAt: last.endAt + HOUR / 2,
+    editScope: "future",
+  });
+
+  const rows = await occurrences(t, eventIds);
+  expect(rows[3]?.endAt).toBe(last.endAt + HOUR / 2);
+  const series = await seriesOf(t, seriesId);
+  expect(series.anchorStartAt).toBe(ruleStartAt);
+  expect(series.anchorEndAt).toBe(ruleEndAt);
+});
+
+test("an end-time-only change that would make another occurrence longer than a day is refused", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const at = (date: string, time: string) => pacificDateAndTimeToMs(date, time)!;
+  // 11 PM to 2 AM, weekly from Thursday, February 4, 2027.
+  const { eventIds } = await seedWeeklySeries(staff, { startAt: at("2027-02-04", "23:00") });
+  // Occurrences 3 and 4 move past midnight: 12:30 AM to 3 AM.
+  await staff.mutation(api.events.update, {
+    id: eventIds[2]!,
+    startAt: at("2027-02-19", "00:30"),
+    endAt: at("2027-02-19", "03:00"),
+    editScope: "future",
+  });
+  const before = await occurrences(t, eventIds);
+  expect(before[3]?.startAt).toBe(at("2027-02-26", "00:30"));
+
+  // Occurrence 2 still starts at 11 PM. Ending it at 1 AM "the next day" would
+  // end occurrence 3 a day after its 12:30 AM start.
+  await expect(
+    staff.mutation(api.events.update, {
+      id: eventIds[1]!,
+      endAt: at("2027-02-12", "01:00"),
+      editScope: "future",
+    }),
+  ).rejects.toThrow(/longer than 24 hours/);
+
+  const rows = await occurrences(t, eventIds);
+  expect(rows.map((row) => row.endAt)).toEqual(before.map((row) => row.endAt));
 });
 
 test("clearing a booking's invoice for all days frees the days and still spreads the venue", async () => {

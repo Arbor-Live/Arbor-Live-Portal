@@ -654,16 +654,14 @@ export async function propagateSharedDayFields(
   ) {
     return [];
   }
-  // A group that stays on its own invoice keeps that invoice's host: a split
-  // moves only the days in scope.
-  const groupFields =
-    group.invoiceId === sourceDay.invoiceId
-      ? fields
-      : fields.filter((field) => field !== "hostGroupId" && field !== "host");
-  await ctx.db.replace(groupId, {
-    ...withSharedDayFields(group, sourceDay, groupFields),
-    updatedAt: now,
-  });
+  // An edited day that left the group's invoice is leaving the group: a split
+  // or a move changes the days in scope, not the booking the others stay in.
+  if (group.invoiceId === sourceDay.invoiceId) {
+    await ctx.db.replace(groupId, {
+      ...withSharedDayFields(group, sourceDay, fields),
+      updatedAt: now,
+    });
+  }
   const days = selectDaysInScope(
     await listGroupDays(ctx, groupId),
     scope,
@@ -778,6 +776,23 @@ export type SeriesOverviewAffectedOccurrence = {
   invoiceId: Id<"invoices"> | undefined;
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the edited occurrence's end clock time, mapped onto another start,
+ * gives a usable window. It does not when that start is after the end, or on
+ * the other side of midnight (the window would run about a day long).
+ */
+function endFitsStart(
+  edited: Pick<Doc<"events">, "startAt" | "endAt">,
+  startAt: number,
+  endAt: number,
+): "fits" | "before_start" | "too_long" {
+  if (endAt <= startAt) return "before_start";
+  if (edited.endAt - edited.startAt < DAY_MS && endAt - startAt > DAY_MS) return "too_long";
+  return "fits";
+}
+
 const SERIES_TEMPLATE_FIELD_SET: ReadonlySet<string> = new Set([
   ...SERIES_TEMPLATE_FIELDS,
   ...SHARED_DAY_FIELDS,
@@ -836,7 +851,12 @@ export async function propagateSeriesTemplateFields(
     template.anchorStartAt = addPacificWeeks(sourceDay.startAt, weeksToAnchor);
     template.anchorEndAt = addPacificWeeks(sourceDay.endAt, weeksToAnchor);
   } else if (edit.movesEnd) {
-    template.anchorEndAt = occurrenceEndAt(series.anchorStartAt, sourceDay.startAt, sourceDay.endAt);
+    // The rule can start at another time than the edited occurrence. It keeps
+    // its window when the new end does not fit that start.
+    const ruleEndAt = occurrenceEndAt(series.anchorStartAt, sourceDay.startAt, sourceDay.endAt);
+    if (endFitsStart(sourceDay, series.anchorStartAt, ruleEndAt) === "fits") {
+      template.anchorEndAt = ruleEndAt;
+    }
   }
   if (fields.length > 0 || movesTimes) {
     await ctx.db.replace(seriesId, { ...template, updatedAt: now });
@@ -855,11 +875,21 @@ export async function propagateSeriesTemplateFields(
       next.startAt = groupDayStartAt(template, day);
       next.endAt = occurrenceEndAt(next.startAt, template.anchorStartAt, template.anchorEndAt);
     } else if (edit.movesEnd) {
+      // The end keeps the edited occurrence's clock time, which only fits an
+      // occurrence that starts on the same side of midnight and before it.
       next.endAt = occurrenceEndAt(day.startAt, sourceDay.startAt, sourceDay.endAt);
-      if (next.endAt <= next.startAt) {
+      const fit = endFitsStart(sourceDay, next.startAt, next.endAt);
+      const on = formatPacificShortDate(pacificDateKey(day.startAt));
+      if (fit === "before_start") {
         appError(
           "EVENT_END_BEFORE_START",
-          `The new end time is not after the start of the occurrence on ${formatPacificShortDate(pacificDateKey(day.startAt))}.`,
+          `The new end time is not after the start of the occurrence on ${on}.`,
+        );
+      }
+      if (fit === "too_long") {
+        appError(
+          "EVENT_END_TOO_LATE",
+          `The new end time would make the occurrence on ${on} longer than 24 hours.`,
         );
       }
     }

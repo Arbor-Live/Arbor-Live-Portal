@@ -55,6 +55,7 @@ import type { SaveStatus } from "@/hooks/use-convex-form";
 import { useBeforeUnload } from "@/hooks/use-before-unload";
 import { useNavigationGuard } from "@/hooks/use-navigation-guard";
 import {
+  baselineAfterSave,
   buildEventUpdatePatch,
   changedDraftKeys,
   dirtySections,
@@ -486,7 +487,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     try {
       if (keys.length > 0) {
         await updateEvent({ id: eventId, ...patch, editScope });
-        setBaseline(draftSnapshot);
+        setBaseline((prev) => (prev ? baselineAfterSave(prev, draftSnapshot, keys) : prev));
       }
     } catch (error) {
       return failSave(`Couldn’t save event details: ${getConvexErrorMessage(error)}`);

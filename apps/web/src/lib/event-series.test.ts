@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  baselineAfterSave,
   buildEventUpdatePatch,
   changedDraftKeys,
   EMPTY_EVENT_DRAFT,
   type EventDraft,
 } from "@/components/events/workspace/event-draft";
+import { localDateTimeInputToMs } from "./crew-availability";
 import { groupSpreadLabels } from "./event-series";
 
 const SAVED: EventDraft = {
@@ -114,5 +116,32 @@ describe("groupSpreadLabels", () => {
   it("never asks on a standalone event or a detached occurrence", () => {
     expect(promptFields(null, { venueId: "venue-1" })).toEqual([]);
     expect(promptFields({ ...SERIES, seriesDetached: true }, { venueId: "venue-1" })).toEqual([]);
+  });
+});
+
+describe("buildEventUpdatePatch times", () => {
+  it("sends only the time that changed", () => {
+    const endMoved: EventDraft = { ...SAVED, endAt: "2027-01-08T22:00" };
+    expect(buildEventUpdatePatch(endMoved, changedDraftKeys(endMoved, SAVED), OPTIONS)).toEqual({
+      endAt: localDateTimeInputToMs("2027-01-08T22:00"),
+    });
+    const startMoved: EventDraft = { ...SAVED, startAt: "2027-01-08T17:00" };
+    expect(buildEventUpdatePatch(startMoved, changedDraftKeys(startMoved, SAVED), OPTIONS)).toEqual({
+      startAt: localDateTimeInputToMs("2027-01-08T17:00"),
+    });
+  });
+});
+
+describe("baselineAfterSave", () => {
+  it("moves only the saved keys, so a colleague's newer save is not this user's edit", () => {
+    // While the scope prompt was open, a colleague's notes landed in the baseline and the draft.
+    const rebasedBaseline: EventDraft = { ...SAVED, notes: "Colleague's note" };
+    const savedSnapshot: EventDraft = { ...SAVED, venueId: "venue-1" };
+    const draft: EventDraft = { ...savedSnapshot, notes: "Colleague's note" };
+
+    const baseline = baselineAfterSave(rebasedBaseline, savedSnapshot, ["venueId"]);
+
+    expect(baseline).toEqual({ ...SAVED, venueId: "venue-1", notes: "Colleague's note" });
+    expect(changedDraftKeys(draft, baseline)).toEqual([]);
   });
 });

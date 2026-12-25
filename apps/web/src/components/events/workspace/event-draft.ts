@@ -256,6 +256,21 @@ export function changedDraftKeys(draft: EventDraft, baseline: EventDraft | null)
   );
 }
 
+/**
+ * The baseline once a save of `savedKeys` has landed. Only those keys move:
+ * a field someone else saved while this save was open keeps its newer
+ * baseline, so it does not turn into this user's unsaved change.
+ */
+export function baselineAfterSave(
+  baseline: EventDraft,
+  saved: EventDraft,
+  savedKeys: readonly EventDraftKey[],
+): EventDraft {
+  const next = { ...baseline };
+  for (const key of savedKeys) Object.assign(next, { [key]: saved[key] });
+  return next;
+}
+
 export function dirtySections(changedKeys: EventDraftKey[]): Set<DraftSection> {
   return new Set(changedKeys.map((key) => DRAFT_FIELD_SECTIONS[key]));
 }
@@ -319,10 +334,10 @@ export function buildEventUpdatePatch(
   if (changed.has("invoiceId") || changed.has("additionalInvoiceIds")) {
     patch.additionalInvoiceIds = draft.additionalInvoiceIds.map((id) => id as Id<"invoices">);
   }
-  if (changed.has("startAt") || changed.has("endAt")) {
-    patch.startAt = localDateTimeInputToMs(draft.startAt) ?? Number.NaN;
-    patch.endAt = localDateTimeInputToMs(draft.endAt) ?? Number.NaN;
-  }
+  // Each time on its own: sending an unchanged start would undo a start that
+  // someone else moved meanwhile, here and on every day the save spreads to.
+  if (changed.has("startAt")) patch.startAt = localDateTimeInputToMs(draft.startAt) ?? Number.NaN;
+  if (changed.has("endAt")) patch.endAt = localDateTimeInputToMs(draft.endAt) ?? Number.NaN;
   if (changed.has("venueId")) {
     patch.venueId = draft.venueId ? (draft.venueId as Id<"venues">) : null;
   }
