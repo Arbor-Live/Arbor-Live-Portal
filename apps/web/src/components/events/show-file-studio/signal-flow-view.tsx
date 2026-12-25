@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { ArrowUUpLeftIcon } from "@phosphor-icons/react";
 import {
   channelSignalPath,
@@ -12,7 +12,7 @@ import {
   type FaderSpot,
   type NightSignalOverview,
   type PatchPlan,
-  type RigEngine,
+  type SignalRig,
   type SignalOutput,
 } from "@arbor/show-file";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,7 @@ export function SignalFlowView({
   allocation,
   plan,
   wing = true,
-  fxEngines,
+  rig,
   selectedKey,
   onSelect,
 }: {
@@ -40,15 +40,15 @@ export function SignalFlowView({
   plan: PatchPlan;
   /** Whether the desk picked in the toolbar is the WING, which this view describes. */
   wing?: boolean;
-  /** The starting file's FX engines, when the show builds on a house file. */
-  fxEngines?: readonly RigEngine[];
+  /** What the starting file changes, when the show builds on a house file. */
+  rig?: SignalRig;
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
 }) {
-  const night = useMemo(() => nightSignalOverview(allocation, plan), [allocation, plan]);
+  const night = useMemo(() => nightSignalOverview(allocation, plan, rig), [allocation, plan, rig]);
   const path = useMemo(
-    () => (selectedKey ? channelSignalPath(allocation, plan, selectedKey, fxEngines) : null),
-    [allocation, plan, selectedKey, fxEngines],
+    () => (selectedKey ? channelSignalPath(allocation, plan, selectedKey, rig) : null),
+    [allocation, plan, selectedKey, rig],
   );
   const options = useMemo(
     () =>
@@ -69,7 +69,8 @@ export function SignalFlowView({
             id="signal-flow-channel"
             value={path ? path.rowKey : ""}
             options={options}
-            placeholder="Pick a channel"
+            placeholder="Search channels"
+            emptyLabel="Pick a channel"
             onChange={(value) => onSelect(value || null)}
           />
         </div>
@@ -115,7 +116,6 @@ const CAPTURE_LABEL: Record<string, string> = {
 function ChannelFlow({ path }: { path: ChannelSignalPath }) {
   const [active, setActive] = useState<string | null>(null);
   const stages = channelStages(path);
-  const all = [...stages.stage, ...stages.desk, stages.scenes];
   return (
     <div className="space-y-3">
       <p className="text-sm">
@@ -128,7 +128,6 @@ function ChannelFlow({ path }: { path: ChannelSignalPath }) {
       <Lane title="On stage, then down the cable" stages={stages.stage} active={active} onActivate={setActive} />
       <Lane title="On the desk, then out" stages={stages.desk} active={active} onActivate={setActive} />
       <Lane title="Scenes" stages={[stages.scenes]} active={active} onActivate={setActive} />
-      <Explanation stage={all.find((stage) => stage.id === active) ?? null} />
     </div>
   );
 }
@@ -136,18 +135,16 @@ function ChannelFlow({ path }: { path: ChannelSignalPath }) {
 function NightFlow({ night }: { night: NightSignalOverview }) {
   const [active, setActive] = useState<string | null>(null);
   const stages = nightStages(night);
-  const all = [...stages.stage, ...stages.desk, stages.scenes, ...stages.furniture];
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Tonight’s rig, from the stage to the PA. Pick a channel above (or click one in another view) to follow its
-        path step by step.
+        Tonight’s rig, from the stage to the PA. Click a step to see what it does, or pick a channel above to follow
+        its path.
       </p>
       <Lane title="On stage, then down the cable" stages={stages.stage} active={active} onActivate={setActive} />
       <Lane title="On the desk, then out" stages={stages.desk} active={active} onActivate={setActive} />
       <Lane title="Scenes" stages={[stages.scenes]} active={active} onActivate={setActive} />
       <Lane title="Always there" stages={stages.furniture} active={active} onActivate={setActive} joined={false} />
-      <Explanation stage={all.find((stage) => stage.id === active) ?? null} />
     </div>
   );
 }
@@ -169,16 +166,25 @@ function Lane({
   return (
     <section className="space-y-1.5">
       <h3 className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h3>
-      <ol className={cn("flex flex-col @2xl:flex-row @2xl:items-stretch", !joined && "gap-2")}>
+      <ol className={cn("flex flex-col @2xl:flex-row @2xl:flex-wrap @2xl:items-stretch", !joined && "gap-2")}>
         {stages.map((stage, index) => (
-          <li key={stage.id} className="flex min-w-0 flex-col @2xl:flex-1 @2xl:flex-row">
-            {joined && index > 0 ? <Connector /> : null}
-            <StageCard
-              stage={stage}
-              active={active === stage.id}
-              onClick={() => onActivate(active === stage.id ? null : stage.id)}
-            />
-          </li>
+          <Fragment key={stage.id}>
+            {/* A real basis (not 0) so the full-width explanation wraps to its own row. */}
+            <li className="flex min-w-0 flex-col @2xl:shrink @2xl:grow @2xl:basis-20 @2xl:flex-row">
+              {joined && index > 0 ? <Connector /> : null}
+              <StageCard
+                stage={stage}
+                active={active === stage.id}
+                onClick={() => onActivate(active === stage.id ? null : stage.id)}
+              />
+            </li>
+            {/* Under its own card in a column, under the whole row when the steps run across. */}
+            {active === stage.id ? (
+              <li className={cn("@2xl:order-last @2xl:basis-full", joined && "pt-2")}>
+                <Explanation stage={stage} />
+              </li>
+            ) : null}
+          </Fragment>
         ))}
       </ol>
     </section>
@@ -253,17 +259,11 @@ function FlagChip({ flag }: { flag: Flag }) {
   );
 }
 
-function Explanation({ stage }: { stage: Stage | null }) {
+function Explanation({ stage }: { stage: Stage }) {
   return (
-    <div className="min-h-14 border border-dashed px-3 py-2.5 text-sm" aria-live="polite" data-testid="signal-flow-explain">
-      {stage ? (
-        <>
-          <p className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">{stage.eyebrow}</p>
-          <p>{stage.explain}</p>
-        </>
-      ) : (
-        <p className="text-muted-foreground">Click any step to see what it does.</p>
-      )}
+    <div className="border border-dashed px-3 py-2.5 text-sm" data-testid="signal-flow-explain">
+      <p className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">{stage.eyebrow}</p>
+      <p>{stage.explain}</p>
     </div>
   );
 }
@@ -524,8 +524,8 @@ function channelStages(path: ChannelSignalPath): { stage: Stage[]; desk: Stage[]
     lines: [
       `Main L/R · ${outputText(outputs.main)}`,
       ...capped(monitorLines, 4, (n) => `+${n} more monitor mixes`),
-      ...(outputs.fxReturns
-        ? [`FX returns · buses ${outputs.fxReturns.buses.join("–")}`]
+      ...(outputs.fxSend
+        ? [`${outputs.fxSend.kind === "vocal" ? "Vocal reverb" : "Plate reverb"} · bus ${outputs.fxSend.bus}`]
         : []),
     ],
     explain: (
@@ -544,13 +544,13 @@ function channelStages(path: ChannelSignalPath): { stage: Stage[]; desk: Stage[]
         ) : (
           " No band asked for a monitor mix tonight."
         )}
-        {outputs.fxReturns ? (
+        {outputs.fxSend ? (
           <>
             {" "}
-            Its send to the vocal reverb (bus {outputs.fxReturns.buses[0]}) is on but starts at −∞, so turn it up to
-            hear the effect. The reverbs come back as <Term id="fxReturn">FX returns</Term> on buses{" "}
-            {outputs.fxReturns.buses.join(" and ")}, ridden by the {outputs.fxReturns.dca.name}
-            {outputs.fxReturns.fader ? ` on ${fader(outputs.fxReturns.fader)}` : ""}.
+            Its send to the {outputs.fxSend.kind === "vocal" ? "vocal reverb" : "plate reverb"} (bus {outputs.fxSend.bus})
+            is on but starts at −∞, so turn it up to hear the effect. The reverb comes back on that bus as an{" "}
+            <Term id="fxReturn">FX return</Term>, ridden by the {outputs.fxSend.dca.name}
+            {outputs.fxSend.fader ? ` on ${fader(outputs.fxSend.fader)}` : ""}.
           </>
         ) : null}
       </>
@@ -605,6 +605,7 @@ function nightStages(night: NightSignalOverview): {
   const capacity = night.snakes.reduce((count, snake) => count + snake.capacity, 0);
   const { main, monitors, fxReturns } = night.outputs;
   const usb = night.furniture.usbMusic;
+  const talkback = night.furniture.talkback;
 
   const stage: Stage[] = [
     {
@@ -700,7 +701,7 @@ function nightStages(night: NightSignalOverview): {
           4,
           (n) => `+${n} more monitor mixes`,
         ),
-        ...(fxReturns ? [`FX returns · buses ${fxReturns.buses.join("–")}`] : []),
+        ...(fxReturns ? [`${fxReturns.buses.length > 1 ? "FX returns · buses" : "FX return · bus"} ${fxReturns.buses.join("–")}`] : []),
       ],
       explain: (
         <>
@@ -718,8 +719,10 @@ function nightStages(night: NightSignalOverview): {
           {fxReturns ? (
             <>
               {" "}
-              Vocal reverbs come back as <Term id="fxReturn">FX returns</Term> on buses {fxReturns.buses.join(" and ")},
-              under the {fxReturns.dca.name}.
+              Reverb comes back as {fxReturns.buses.length > 1 ? "" : "an "}
+              <Term id="fxReturn">FX return{fxReturns.buses.length > 1 ? "s" : ""}</Term> on{" "}
+              {list(fxReturns.buses.map((bus) => `bus ${bus} (${bus === 13 ? "vocals" : "drums"})`))}, under the{" "}
+              {fxReturns.dca.name}.
             </>
           ) : null}
         </>
@@ -753,13 +756,14 @@ function nightStages(night: NightSignalOverview): {
     {
       id: "talkback",
       eyebrow: "Talkback",
-      title: `Ch ${night.furniture.talkback.strip}`,
-      lines: [`Desk local input ${night.furniture.talkback.localInput}`],
+      title: `Ch ${talkback.strip}`,
+      lines: talkback.localInput ? [`Desk local input ${talkback.localInput}`] : ["Set in the starting file"],
       explain: (
         <>
-          The engineer’s <Term id="talkback">talkback</Term> mic plugs into the desk’s own local input{" "}
-          {night.furniture.talkback.localInput} and lives on strip {night.furniture.talkback.strip}. It never uses a
-          stage-box socket.
+          The engineer’s <Term id="talkback">talkback</Term> mic
+          {talkback.localInput
+            ? ` plugs into the desk’s own local input ${talkback.localInput} and lives on strip ${talkback.strip}. It never uses a stage-box socket.`
+            : ` lives on strip ${talkback.strip}. The starting file decides where it plugs in.`}
         </>
       ),
     },

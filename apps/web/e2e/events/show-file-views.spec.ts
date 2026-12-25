@@ -48,6 +48,12 @@ test.describe("show file faders, FX and signal flow", () => {
     const flow = page.getByTestId("signal-flow");
     await flow.locator('[data-stage="stagebox"]').click();
     await expect(page.getByTestId("signal-flow-explain")).toContainText("Snake A");
+    // The explanation opens right under the step (or its row), and leaves the steps their width.
+    const step = (await flow.locator('[data-stage="stagebox"]').boundingBox())!;
+    const explain = (await page.getByTestId("signal-flow-explain").boundingBox())!;
+    expect(step.width).toBeGreaterThan(80);
+    expect(explain.y).toBeGreaterThanOrEqual(step.y + step.height);
+    expect(explain.y - (step.y + step.height)).toBeLessThan(60);
 
     await page.getByTestId("learn-mode-toggle").click();
     await page.getByTestId("signal-flow-explain").locator('[data-term="socket"]').click();

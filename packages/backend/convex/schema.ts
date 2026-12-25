@@ -264,6 +264,8 @@ export const showTemplateValue = v.object({
     ),
     hasCompactSurface: v.boolean(),
     namedBuses: v.array(v.string()),
+    reverbBuses: v.optional(v.array(v.number())),
+    talkback: v.optional(v.object({ strip: v.number(), localInput: v.optional(v.number()) })),
   }),
   notes: v.array(v.string()),
 });

@@ -1,4 +1,5 @@
 import { allocateSlots, type BlueprintEngine } from "./fx-allocate";
+import { VOCAL_FX_BUSES } from "./groups";
 import type { EventPatchAllocation, PortAssignment, VocalFxChoice } from "./types";
 
 /**
@@ -31,6 +32,19 @@ export function isVocalPort(
     port.strip !== null &&
     (port.groupId === "vocals" || port.family === "vox")
   );
+}
+
+/**
+ * The reverb bus a channel's send is switched on for: vocals into the vocal
+ * reverb (13), kick, snare and toms into the plate (14), nothing else. The
+ * build and the signal-flow view both read it, so they cannot disagree.
+ */
+export function reverbSendBus(
+  port: Pick<PortAssignment, "used" | "strip" | "groupId" | "family">,
+): number | null {
+  const [vocalReverb, plate] = VOCAL_FX_BUSES;
+  if (isVocalPort(port)) return vocalReverb;
+  return port.family === "kick" || port.family === "snare" || port.family === "tom" ? plate : null;
 }
 
 /** The vocal chain a row gets when the crew has not touched it: both on. */

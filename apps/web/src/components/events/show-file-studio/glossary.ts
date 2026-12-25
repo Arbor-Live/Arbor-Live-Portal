@@ -32,7 +32,7 @@ export const GLOSSARY = {
   preampGain: {
     term: "Preamp gain",
     definition:
-      "How much the stage box boosts a mic before anything else happens. Set once at soundcheck; band scenes never touch it.",
+      "How much the stage box boosts a mic before anything else happens. Set at soundcheck. Band scenes leave it alone unless Scene recall is on Full recall.",
   },
   phantom: {
     term: "48V phantom",
@@ -82,7 +82,7 @@ export const GLOSSARY = {
   muteGroup: {
     term: "Mute group",
     definition:
-      "One button that mutes a set of channels at once. Here mute group 1 holds every vocal, guitar, bass, keys and drum channel, so the band goes quiet in one press.",
+      "One button that mutes a set of channels at once. Here mute group 1 holds the vocals, guitars, bass, keys and drums. Winds, strings, percussion and tracks are not in it.",
   },
   bus: {
     term: "Bus",
@@ -106,7 +106,7 @@ export const GLOSSARY = {
   fxReturn: {
     term: "FX return",
     definition:
-      "Where an effect like reverb comes back into the mix. The vocal reverbs return on buses 13 and 14, ridden together by the Vox FX DCA.",
+      "Where an effect like reverb comes back into the mix. The vocal reverb returns on bus 13 and the drums’ plate on bus 14, ridden together by the Vox FX DCA.",
   },
   scene: {
     term: "Scene",
@@ -116,7 +116,7 @@ export const GLOSSARY = {
   sceneScoping: {
     term: "Scene scoping",
     definition:
-      "Recalling a band's scene only changes the channels that differ from the set before. Gain is never in scope, so soundcheck settings survive all night.",
+      "With Only what changes, a band's scene touches just the channels that differ from the set before, and never the gain. Full recall resets every channel, gain included.",
   },
   userLayer: {
     term: "USER layer",
@@ -135,7 +135,7 @@ export const GLOSSARY = {
   talkback: {
     term: "Talkback",
     definition:
-      "The engineer's mic for talking to the stage. It plugs into the desk itself (local input 24) and lives on strip 40, not on a stage box.",
+      "The engineer's mic for talking to the stage. It plugs into the desk itself, not a stage box. On Arbor's setup that is local input 24, on strip 40.",
   },
 } as const satisfies Record<string, { term: string; definition: string }>;
 

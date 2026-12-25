@@ -35,6 +35,10 @@ export type StartingFileSummary = {
   hasCompactSurface: boolean;
   /** Named buses (reverb returns, matrix feeds …) it brings along. */
   namedBuses: string[];
+  /** Which of buses 13 and 14 return an effect. */
+  reverbBuses?: number[];
+  /** The channel the show file's talk key uses, and the desk input behind it. */
+  talkback?: { strip: number; localInput?: number };
 };
 
 export type StartingFileCheck =
@@ -103,6 +107,16 @@ function houseTalkStrip(ae: WingSnap["ae_data"]): string | null {
   const strip = typeof assign === "string" ? /^CH(\d+)$/.exec(assign)?.[1] : undefined;
   if (!strip || Number(strip) <= PATCHED || isOnStageBox(ae.ch[strip])) return null;
   return strip;
+}
+
+/** Where talkback ends up in a show built on this file. */
+function talkbackOf(ae: WingSnap["ae_data"]): NonNullable<StartingFileSummary["talkback"]> {
+  const kept = houseTalkStrip(ae);
+  const conn = kept ? ae.ch[kept]?.in?.conn : undefined;
+  const strip = Number(kept ?? TALKBACK_STRIP);
+  if (conn?.grp === "LCL" && typeof conn.in === "number") return { strip, localInput: conn.in };
+  // On its usual channel the build gives it its usual input; elsewhere it stays as wired.
+  return String(strip) === TALKBACK_STRIP ? { strip, localInput: TALKBACK_LOCAL_INPUT } : { strip };
 }
 
 /**
@@ -294,6 +308,8 @@ export function checkStartingFile(text: string): StartingFileCheck {
       fxEngines,
       hasCompactSurface,
       namedBuses,
+      reverbBuses: reverbs,
+      talkback: talkbackOf(ae),
     },
     notes,
   };

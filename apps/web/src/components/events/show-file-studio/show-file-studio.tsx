@@ -315,7 +315,7 @@ export function ShowFileStudio({
               allocation={allocation}
               plan={plan}
               wing={showTargetDesk(target) === "wing"}
-              fxEngines={startingFile?.active?.summary.fxEngines}
+              rig={startingFile?.active?.summary}
               selectedKey={selectedKey}
               onSelect={setSelectedKey}
             />

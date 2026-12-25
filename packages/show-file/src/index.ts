@@ -127,7 +127,10 @@ export type {
   FaderSpot,
   NightSignalOverview,
   RigEngine,
+  RigTalkback,
   SignalDca,
+  SignalFxSend,
   SignalInsert,
   SignalOutput,
+  SignalRig,
 } from "./signal-flow";

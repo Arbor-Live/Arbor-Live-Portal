@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_PATCH_PLAN, allocateEventPatch, fileStem } from "@arbor/show-file";
 import type { RiderInputChannel } from "@arbor/rider-document";
 import { GLOSSARY } from "./glossary";
-import { LearnModeProvider, Term } from "./learn-mode";
+import { LearnModeProvider, Term, TermLabel } from "./learn-mode";
 import { SignalFlowView } from "./signal-flow-view";
 
 const input = (
@@ -65,14 +65,15 @@ describe("SignalFlowView", () => {
     expect(visible).toContain("PCORR + DE-S2");
     expect(visible).toMatch(/Page 1 · fader \d+/);
     expect(visible).toContain("Wedge");
-    expect(visible).toContain("FX returns · buses 13–14");
+    expect(visible).toContain("Vocal reverb · bus 13");
   });
 
   it("shows a drum ridden from the Drums DCA, gated, with no inserts", () => {
     const visible = text(render("drum.snare.top#0"));
     expect(visible).toContain("Via Drums");
     expect(visible).toContain("Clean strip");
-    expect(visible).not.toContain("FX returns");
+    expect(visible).toContain("Plate reverb · bus 14");
+    expect(visible).not.toContain("Vocal reverb");
   });
 
   it("shows both sockets of a stereo pair", () => {
@@ -95,6 +96,18 @@ describe("learn mode", () => {
     );
     expect(html).toContain('data-term="dca"');
     expect(html).toContain(GLOSSARY.dca.term);
+  });
+
+  it("never puts the explaining button inside a field's label", () => {
+    const html = renderToStaticMarkup(
+      <LearnModeProvider defaultOn>
+        <TermLabel htmlFor="socket" term="socket">
+          Socket
+        </TermLabel>
+      </LearnModeProvider>,
+    );
+    expect(html).toMatch(/<label[^>]*for="socket"[^>]*>Socket<\/label>/);
+    expect(html).toContain('data-term="socket"');
   });
 
   it("keeps every definition short", () => {

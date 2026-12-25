@@ -1,6 +1,6 @@
 import type { RiderInputType } from "@arbor/rider-document";
 import { stageBoxOutputs } from "./diagram";
-import { DEFAULT_TEMPLATE_FX_ENGINES, DEESSER_MODEL, PCORR_MODEL, inUse, planVocalFx, vocalFxCandidates } from "./fx-plan";
+import { DEFAULT_TEMPLATE_FX_ENGINES, DEESSER_MODEL, PCORR_MODEL, inUse, planVocalFx, reverbSendBus, isVocalPort, vocalFxCandidates } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import type { LayerPage } from "./layers";
 import { portWingColor } from "./palette";
@@ -34,6 +34,31 @@ import type {
 
 /** An FX engine the starting file loads; `reserved` ones already sit on a bus or the mains. */
 export type RigEngine = BlueprintEngine & { reserved?: boolean };
+
+/** What a house file changes about the rig (`StartingFileSummary`); empty for Arbor's own. */
+export type SignalRig = {
+  /** FX engines it loads. */
+  fxEngines?: readonly RigEngine[];
+  /** Which of buses 13 and 14 return an effect in it. */
+  reverbBuses?: readonly number[];
+  /** The channel its talk key uses. */
+  talkback?: RigTalkback;
+};
+
+export type RigTalkback = {
+  strip: number;
+  /** The desk's own input it is patched from, when it is on one. */
+  localInput?: number;
+};
+
+/** A reverb a channel can be sent to, and how it comes back. */
+export type SignalFxSend = {
+  bus: number;
+  /** Vocals go to the vocal reverb; kick, snare and toms to the plate. */
+  kind: "vocal" | "drum";
+  dca: SignalDca;
+  fader: FaderSpot | null;
+};
 
 /** A fader on the WING Compact's USER1 layer. */
 export type FaderSpot = { page: number; fader: number };
@@ -118,8 +143,8 @@ export type ChannelSignalPath = {
       /** Each band's name for this mix, in show order. */
       mixes: Array<{ bandName: string; label: string }>;
     }>;
-    /** The vocal reverb returns, shown for vocals only. */
-    fxReturns: { buses: number[]; dca: SignalDca; fader: FaderSpot | null } | null;
+    /** The reverb its send is switched on for: vocals and drums only. */
+    fxSend: SignalFxSend | null;
   };
   /** 8. Which band scenes it is live in, and whether each scene recalls it. */
   scenes: {
@@ -212,12 +237,28 @@ export function vocalInsertsByStrip(
   return byStrip;
 }
 
+/** The reverb returns on this rig, and the DCA that rides them. */
+function fxReturnsOf(
+  allocation: EventPatchAllocation,
+  rig: SignalRig,
+): { buses: number[]; dca: SignalDca; fader: FaderSpot | null } | null {
+  const { fxDca } = allocation;
+  if (!fxDca) return null;
+  const buses = fxDca.buses.filter((bus) => rig.reverbBuses?.includes(bus) ?? true);
+  if (buses.length === 0) return null;
+  return {
+    buses,
+    dca: { dca: fxDca.dca, name: fxDca.name },
+    fader: findFader(allocation.layers, (slot) => slot.kind === "dca" && slot.dca === fxDca.dca),
+  };
+}
+
 /** One channel's path through the rig, or null when the row is not live. */
 export function channelSignalPath(
   allocation: EventPatchAllocation,
   plan: Pick<PatchPlan, "scopeScenes">,
   rowKey: string,
-  engines?: readonly RigEngine[],
+  rig: SignalRig = {},
 ): ChannelSignalPath | null {
   const port = liveChannels(allocation).find((entry) => entry.rowKey === rowKey);
   if (!port || port.strip === null) return null;
@@ -231,7 +272,7 @@ export function channelSignalPath(
   });
 
   const preset = processingForFamily(port.family);
-  const vocalInserts = vocalInsertsByStrip(allocation, engines);
+  const vocalInserts = vocalInsertsByStrip(allocation, rig.fxEngines);
   const vocal = vocalInserts.has(strip);
 
   const { dcas: dcaNumbers, mutes } = parseTags(port.tags);
@@ -264,17 +305,11 @@ export function channelSignalPath(
       return label ? [{ bandName: band.bandName, label }] : [];
     }),
   }));
-  const isVocal = port.groupId === "vocals" || port.family === "vox";
-  const fxReturns =
-    isVocal && allocation.fxDca
-      ? {
-          buses: [...allocation.fxDca.buses],
-          dca: { dca: allocation.fxDca.dca, name: allocation.fxDca.name },
-          fader: findFader(
-            allocation.layers,
-            (slot) => slot.kind === "dca" && slot.dca === allocation.fxDca!.dca,
-          ),
-        }
+  const sendBus = reverbSendBus(port);
+  const returns = fxReturnsOf(allocation, rig);
+  const fxSend: SignalFxSend | null =
+    sendBus !== null && returns?.buses.includes(sendBus)
+      ? { bus: sendBus, kind: isVocalPort(port) ? "vocal" : "drum", dca: returns.dca, fader: returns.fader }
       : null;
 
   const scoped = plan.scopeScenes ?? true;
@@ -325,7 +360,7 @@ export function channelSignalPath(
           Number(port.vocalFx?.pitchCorrection ?? true) + Number(port.vocalFx?.deEsser ?? true),
     },
     control: { dcas, muteGroups: mutes, fader, riddenFrom },
-    outputs: { main, monitors, fxReturns },
+    outputs: { main, monitors, fxSend },
     scenes: { scoped, perBand: scenes },
   };
 }
@@ -356,7 +391,8 @@ export type NightSignalOverview = {
   };
   /** Fixed rig furniture that never touches the stage boxes. */
   furniture: {
-    talkback: { strip: number; localInput: number };
+    /** `localInput` is null when a house file feeds it from somewhere other than the desk's own jacks. */
+    talkback: { strip: number; localInput: number | null };
     usbMusic: { channel: number; aux: number; fader: FaderSpot | null };
   };
   scenes: { count: number; scoped: boolean; bands: string[] };
@@ -368,6 +404,7 @@ export type NightSignalOverview = {
 export function nightSignalOverview(
   allocation: EventPatchAllocation,
   plan: Pick<PatchPlan, "scopeScenes">,
+  rig: SignalRig = {},
 ): NightSignalOverview {
   const channels = liveChannels(allocation);
   const boxOutputs = stageBoxOutputs(allocation);
@@ -375,7 +412,10 @@ export function nightSignalOverview(
   const dcas = [...usedDcas]
     .sort((a, b) => a - b)
     .map((dca) => ({ dca, name: dcaName(allocation, dca) }));
-  const hasVocals = channels.some((port) => port.groupId === "vocals" || port.family === "vox");
+  const returns = fxReturnsOf(allocation, rig);
+  const fed = new Set(channels.map(reverbSendBus));
+  const fxBuses = returns?.buses.filter((bus) => fed.has(bus)) ?? [];
+  const talkback = rig.talkback ?? { strip: Number(TALKBACK_STRIP), localInput: TALKBACK_LOCAL_INPUT };
 
   return {
     sources: {
@@ -409,20 +449,10 @@ export function nightSignalOverview(
           return output ? [toSignalOutput(output)] : [];
         }),
       })),
-      fxReturns:
-        hasVocals && allocation.fxDca
-          ? {
-              buses: [...allocation.fxDca.buses],
-              dca: { dca: allocation.fxDca.dca, name: allocation.fxDca.name },
-              fader: findFader(
-                allocation.layers,
-                (slot) => slot.kind === "dca" && slot.dca === allocation.fxDca!.dca,
-              ),
-            }
-          : null,
+      fxReturns: returns && fxBuses.length > 0 ? { ...returns, buses: fxBuses } : null,
     },
     furniture: {
-      talkback: { strip: Number(TALKBACK_STRIP), localInput: TALKBACK_LOCAL_INPUT },
+      talkback: { strip: talkback.strip, localInput: talkback.localInput ?? null },
       usbMusic: {
         channel: USB_MUSIC_CHANNEL,
         aux: Number(USB_MUSIC_AUX),

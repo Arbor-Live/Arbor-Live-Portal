@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowCounterClockwiseIcon,
   CheckIcon,
@@ -31,7 +31,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
-import { Term } from "@/components/events/show-file-studio/learn-mode";
+import type { GlossaryKey } from "@/components/events/show-file-studio/glossary";
+import { Term, TermLabel } from "@/components/events/show-file-studio/learn-mode";
 import { cn } from "@/lib/utils";
 
 const NEVER_PHANTOM = new Set(["kick", "snare"]);
@@ -134,9 +135,9 @@ export function ChannelInspector({
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-socket`}>
-            <Term id="socket">Socket</Term>
-          </Label>
+          <TermLabel htmlFor={`${idPrefix}-socket`} term="socket">
+            Socket
+          </TermLabel>
           <SearchableSelect
             id={`${idPrefix}-socket`}
             value={`${port.snake}:${port.port}`}
@@ -173,7 +174,8 @@ export function ChannelInspector({
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Signal</h3>
         <ToggleRow
           id={`${idPrefix}-stereo`}
-          label={<Term id="stereoPair">Stereo pair</Term>}
+          label="Stereo pair"
+          term="stereoPair"
           hint="Two adjacent sockets on one strip, starting on an odd socket."
           checked={port.stereo}
           disabled={!canEdit}
@@ -181,7 +183,8 @@ export function ChannelInspector({
         />
         <ToggleRow
           id={`${idPrefix}-phantom`}
-          label={<Term id="phantom">48V phantom</Term>}
+          label="48V phantom"
+          term="phantom"
           hint={phantomLocked ? `A ${port.family} never gets 48V.` : "For condensers and active DIs."}
           checked={port.phantom}
           disabled={!canEdit || phantomLocked}
@@ -192,9 +195,9 @@ export function ChannelInspector({
       <section className="space-y-3 border-t px-4 py-4">
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Desk</h3>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-group`}>
-            <Term id="dca">DCA group</Term>
-          </Label>
+          <TermLabel htmlFor={`${idPrefix}-group`} term="dca">
+            DCA group
+          </TermLabel>
           <SearchableSelect
             id={`${idPrefix}-group`}
             value={port.groupId}
@@ -339,13 +342,15 @@ export function ChannelInspector({
 function ToggleRow({
   id,
   label,
+  term,
   hint,
   checked,
   disabled,
   onChange,
 }: {
   id: string;
-  label: ReactNode;
+  label: string;
+  term: GlossaryKey;
   hint: string;
   checked: boolean;
   disabled: boolean;
@@ -354,7 +359,9 @@ function ToggleRow({
   return (
     <div className="flex items-start justify-between gap-3">
       <div className="space-y-0.5">
-        <Label htmlFor={id}>{label}</Label>
+        <TermLabel htmlFor={id} term={term}>
+          {label}
+        </TermLabel>
         <p className="text-xs text-muted-foreground">{hint}</p>
       </div>
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />

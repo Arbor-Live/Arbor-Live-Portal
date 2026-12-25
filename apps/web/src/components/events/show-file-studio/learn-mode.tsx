@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { GraduationCapIcon } from "@phosphor-icons/react";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Toggle } from "@/components/ui/toggle";
 import { GLOSSARY, type GlossaryKey } from "@/components/events/show-file-studio/glossary";
@@ -103,5 +104,31 @@ export function Term({ id, children }: { id: GlossaryKey; children?: ReactNode }
         <p className="text-sm text-muted-foreground">{entry.definition}</p>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * A field label whose words are in the glossary. In learn mode the visible words
+ * become a button, which may not sit inside a `<label>`, so the real label
+ * stays in place for the field and is only hidden from view.
+ */
+export function TermLabel({
+  htmlFor,
+  term,
+  children,
+}: {
+  htmlFor: string;
+  term: GlossaryKey;
+  children: string;
+}) {
+  const { on } = useLearnMode();
+  if (!on) return <Label htmlFor={htmlFor}>{children}</Label>;
+  return (
+    <div className="relative flex text-sm leading-none">
+      <Label htmlFor={htmlFor} className="sr-only">
+        {children}
+      </Label>
+      <Term id={term}>{children}</Term>
+    </div>
   );
 }

@@ -13,7 +13,7 @@ import {
 import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_BUSES, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { inUse, isVocalPort, planVocalFx, vocalFxCandidates } from "./fx-plan";
+import { inUse, planVocalFx, reverbSendBus, vocalFxCandidates } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
@@ -454,14 +454,10 @@ function applyMonitorSends(
 function applyReverbSends(strip: Record<string, unknown>, port: PortAssignment): void {
   const sends = strip.send as Record<string, Record<string, unknown>> | undefined;
   if (!sends) return;
-  const [vocalReverb, plate] = VOCAL_FX_BUSES;
-  const isDrum = port.family === "kick" || port.family === "snare" || port.family === "tom";
-  for (const [bus, on] of [
-    [vocalReverb, isVocalPort(port)],
-    [plate, isDrum],
-  ] as const) {
+  const on = reverbSendBus(port);
+  for (const bus of VOCAL_FX_BUSES) {
     const send = sends[String(bus)];
-    if (send) sends[String(bus)] = { ...send, on, lvl: -144 };
+    if (send) sends[String(bus)] = { ...send, on: bus === on, lvl: -144 };
   }
 }
 

@@ -94,8 +94,10 @@ describe("channel signal path", () => {
     const channel = snap.ae_data.ch[String(path.strip.strip)] as Record<string, { ins?: string }>;
     expect(channel.preins?.ins).toBe(`FX${path.processing.inserts[0]!.slot}`);
     expect(channel.postins?.ins).toBe(`FX${path.processing.inserts[1]!.slot}`);
-    // Vocals also see the reverb returns ridden by the Vox FX DCA.
-    expect(path.outputs.fxReturns).toMatchObject({ buses: [13, 14], dca: { name: "Vox FX DCA" } });
+    // A vocal is sent to the vocal reverb, which the Vox FX DCA rides.
+    expect(path.outputs.fxSend).toMatchObject({ bus: 13, kind: "vocal", dca: { name: "Vox FX DCA" } });
+    const sends = channel.send as unknown as Record<string, { on?: boolean }>;
+    expect([sends["13"]!.on, sends["14"]!.on]).toEqual([true, false]);
   });
 
   it("puts each vocal on its own USER1 fader", () => {
@@ -118,7 +120,9 @@ describe("channel signal path", () => {
     expect(path.control.fader).toBeNull();
     expect(path.control.riddenFrom).toMatchObject({ name: "Drums", page: 1 });
     expect(path.stageBox.phantomLocked).toBe(true);
-    expect(path.outputs.fxReturns).toBeNull();
+    // Drums go to the plate, not the vocal reverb.
+    expect(path.outputs.fxSend).toMatchObject({ bus: 14, kind: "drum" });
+    expect(channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "bass#0")!.outputs.fxSend).toBeNull();
   });
 
   it("sends to every monitor bus and lists mains on box A outputs 7/8", () => {
@@ -175,7 +179,7 @@ describe("channel signal path", () => {
     (house.ae_data.main as Record<string, Record<string, unknown>>)["1"]!.postins = { on: true, ins: "FX11" };
     const check = checkStartingFile(JSON.stringify(house));
     if (!check.ok) throw new Error(check.error);
-    const path = channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "vox.lead#0", check.summary.fxEngines)!;
+    const path = channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "vox.lead#0", check.summary)!;
     expect(path.processing.inserts).toEqual([{ point: "pre", model: "PCORR", slot: 15 }]);
     expect(path.processing.complete).toBe(false);
     const channel = buildNightSnap(loadStartingBlueprint(house), allocation).ae_data.ch[
@@ -237,6 +241,21 @@ describe("night signal overview", () => {
     expect(night.channels.map((channel) => channel.strip)).toEqual(
       live.map((p) => p.strip).sort((a, b) => a! - b!),
     );
+  });
+
+  it("describes a house file's own talkback, and only the reverbs it returns", () => {
+    const house = loadDefaultTemplate();
+    (house.ae_data.cfg as { talk: { assign: string } }).talk.assign = "CH38";
+    house.ae_data.ch["38"]!.in!.conn = { grp: "LCL", in: 7, altgrp: "OFF", altin: 1 };
+    const plate = (house.ae_data.bus as Record<string, Record<string, unknown>>)["14"]!;
+    plate.preins = { on: false, ins: "NONE" };
+    plate.postins = { on: false, ins: "NONE" };
+    const check = checkStartingFile(JSON.stringify(house));
+    if (!check.ok) throw new Error(check.error);
+    const night = nightSignalOverview(allocation, DEFAULT_PATCH_PLAN, check.summary);
+    expect(night.furniture.talkback).toEqual({ strip: 38, localInput: 7 });
+    expect(night.outputs.fxReturns?.buses).toEqual([13]);
+    expect(channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "drum.kick#0", check.summary)!.outputs.fxSend).toBeNull();
   });
 
   it("names box B as daisy-chained on A.17–32", () => {
