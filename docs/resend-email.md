@@ -433,9 +433,10 @@ went out for review (`clientReviewReadyAt`; an earlier email is stale), while th
 invoice is not void and is still pending. The invoice is the thread's own
 (`thread.invoiceId`), else the request's `linkedInvoiceId`, for the button and the
 action alike. `getForRecord` returns `canMakeChangeRequest` per message with the
-same rules, and `changeRequestQuoteId`, the quote it would change. The button
-sends that quote back, and the action refuses if the email has since moved to a
-booking with another quote.
+same rules, and `changeRequestQuoteId`, the quote it would change. The action
+requires that quote (`invoiceId`, sent back by the button) and refuses if the
+email has since moved to a booking with another quote, so a change never lands
+on a quote staff didn't see.
 
 **Trust.** "From the client" means the inbound `From` header matches the
 request's or invoice's email. Resend Receiving does not give us an SPF or DKIM

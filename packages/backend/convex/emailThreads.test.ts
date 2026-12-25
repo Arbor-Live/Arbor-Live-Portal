@@ -590,7 +590,7 @@ describe("emailThreads.makeChangeRequest", () => {
     const ids = await seedReviewedBooking(t);
     const { staff, user } = await namedStaff(t, "Jamie Park");
 
-    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId });
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
 
     const invoice = await t.run(async (ctx) => ctx.db.get(ids.invoiceId));
     expect(invoice).toMatchObject({
@@ -606,7 +606,7 @@ describe("emailThreads.makeChangeRequest", () => {
     ]);
 
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/already a change request/);
   });
 
@@ -615,7 +615,7 @@ describe("emailThreads.makeChangeRequest", () => {
     const ids = await seedReviewedBooking(t, { fromEmail: "someone.else@client.test" });
     const { staff } = await namedStaff(t, "Jamie Park");
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/not from the booking's client/);
   });
 
@@ -633,7 +633,7 @@ describe("emailThreads.makeChangeRequest", () => {
       } as never);
     });
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: outboundId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: outboundId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/Only a client's reply/);
   });
 
@@ -644,7 +644,7 @@ describe("emailThreads.makeChangeRequest", () => {
 
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { clientReviewReadyAt: undefined }));
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/not been sent to the client/);
 
     await t.run(async (ctx) =>
@@ -654,12 +654,12 @@ describe("emailThreads.makeChangeRequest", () => {
       }),
     );
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/already decided/);
 
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { status: "void" }));
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/no quote to change/);
     expect((await t.run(async (ctx) => ctx.db.get(ids.messageId)))?.changeRequestedAt).toBeUndefined();
   });
@@ -668,14 +668,14 @@ describe("emailThreads.makeChangeRequest", () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);
     await expect(
-      t.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      t.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow();
     const band = await createUser(t, { email: "band@example.com" });
     const bandOrg = await createOrg(t, { type: "band" });
     await addMembership(t, band._id, bandOrg.organizationId, "member", true);
     await setActiveOrg(t, band._id, bandOrg.organizationId);
     await expect(
-      asUser(t, band).mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      asUser(t, band).mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow();
     expect((await t.run(async (ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe("pending");
   });
@@ -705,7 +705,7 @@ describe("emailThreads.getForRecord reply affordances", () => {
     expect((await flags()).messages).toEqual([[false, null]]);
 
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { clientReviewReadyAt: 1 }));
-    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId });
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
     const after = await flags();
     expect(after.messages).toEqual([[false, expect.any(Number)]]);
 
@@ -768,7 +768,7 @@ describe("who may email clients", () => {
     for (const viewer of [viewers.plain, viewers.crew, viewers.bandAdmin]) {
       await expect(viewer.mutation(api.emailThreads.sendReply, reply)).rejects.toThrow();
       await expect(
-        viewer.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+        viewer.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
       ).rejects.toThrow();
     }
     expect(
@@ -789,7 +789,7 @@ describe("who may email clients", () => {
       attachQuote: false,
       clientRequestId: "a",
     });
-    await viewers.admin.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId });
+    await viewers.admin.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
     expect((await t.run(async (ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe(
       "changes_requested",
     );
@@ -846,7 +846,7 @@ describe("change requests from an email", () => {
     );
     expect(await buttons()).toEqual([false]);
     await expect(
-      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId }),
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
     ).rejects.toThrow(/EMAIL_CHANGE_STALE/);
     const invoice = await t.run(async (ctx) => ctx.db.get(ids.invoiceId));
     expect(invoice?.clientApprovalStatus).toBe("pending");
@@ -898,7 +898,7 @@ describe("change requests from an email", () => {
       const result = await staff.query(api.emailThreads.getForRecord, record);
       expect(result.messages.map((m) => m.canMakeChangeRequest)).toEqual([true]);
     }
-    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: message!._id });
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: message!._id, invoiceId: oldInvoiceId });
     expect((await t.run(async (ctx) => ctx.db.get(oldInvoiceId)))?.clientApprovalNote).toBe(
       "Please add a second mic.",
     );
@@ -910,7 +910,7 @@ describe("change requests from an email", () => {
     const text = "alpha ".repeat(600);
     const ids = await seedReviewedBooking(t, { text });
     const { staff } = await namedStaff(t, "Jamie Park");
-    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId });
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
 
     const note = (await t.run(async (ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalNote;
     expect(note).toBe(`${Array(333).fill("alpha").join(" ")}…`);

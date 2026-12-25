@@ -201,7 +201,7 @@ function MakeChangeRequestButton({
 }: {
   messageId: Id<"emailMessages">;
   /** The quote it changes; the server refuses if the email moved to another booking meanwhile. */
-  invoiceId?: Id<"invoices">;
+  invoiceId: Id<"invoices">;
 }) {
   const makeChangeRequest = useMutation(api.emailThreads.makeChangeRequest);
   const { confirm } = useAppDialog();
@@ -405,7 +405,9 @@ export function MessageCard(props: {
         <Attachments message={message} addFilesToEventId={props.addFilesToEventId} />
         {!readOnly && (message.canMakeChangeRequest || canMove) ? (
           <div className="flex flex-wrap items-center gap-2">
-            {message.canMakeChangeRequest ? <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} /> : null}
+            {message.canMakeChangeRequest && message.changeRequestQuoteId ? (
+              <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} />
+            ) : null}
             {canMove ? <MoveEmailButton messageId={message._id} /> : null}
           </div>
         ) : null}

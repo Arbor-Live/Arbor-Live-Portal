@@ -465,8 +465,11 @@ export const sendReply = mutation({
 export const makeChangeRequest = mutation({
   args: {
     messageId: v.id("emailMessages"),
-    /** The quote staff saw the button on; the email may have moved to another booking since. */
-    invoiceId: v.optional(v.id("invoices")),
+    /**
+     * The quote staff saw the button on (`changeRequestQuoteId`): required, so the change
+     * always lands on that quote though the email moved to another booking since.
+     */
+    invoiceId: v.id("invoices"),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -486,7 +489,7 @@ export const makeChangeRequest = mutation({
     const blocker = changeRequestBlocker({ message, invoice, clientEmails });
     if (blocker) appError(blocker.code, blocker.message);
     if (!invoice) appError("EMAIL_CHANGE_NO_QUOTE", "This booking has no quote to change.");
-    if (args.invoiceId && invoice._id !== args.invoiceId) {
+    if (invoice._id !== args.invoiceId) {
       appError("EMAIL_CHANGE_MOVED", "This email is on another booking now. Open it there to make the change request.");
     }
 
