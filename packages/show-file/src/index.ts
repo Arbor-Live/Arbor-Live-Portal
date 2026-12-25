@@ -121,3 +121,12 @@ export {
   faderToCustomIndex,
 } from "./layers";
 export type { LayerPage, LayerSlot } from "./layers";
+export { channelSignalPath, nightSignalOverview, vocalInsertsByStrip } from "./signal-flow";
+export type {
+  ChannelSignalPath,
+  FaderSpot,
+  NightSignalOverview,
+  SignalDca,
+  SignalInsert,
+  SignalOutput,
+} from "./signal-flow";

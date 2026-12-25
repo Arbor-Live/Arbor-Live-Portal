@@ -13,7 +13,7 @@ import {
 import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_BUSES, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { inUse, isVocalPort, planVocalFx } from "./fx-plan";
+import { inUse, planVocalFx, vocalFxCandidates } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
@@ -522,16 +522,7 @@ function applyVocalFx(
     .map((engine) => (reserved.has(engine.slot) ? inUse(engine) : engine))
     .sort((a, b) => a.slot - b.slot);
 
-  // The crew can switch either effect off per vocal in the FX view; that vocal
-  // then takes no engine of that model, and an engine nobody takes is blanked.
-  const vocals = allocation.ports.filter(isVocalPort).map((port) => ({
-    strip: port.strip!,
-    isLead: port.label.toLowerCase().includes("lead"),
-    pitchCorrection: port.vocalFx?.pitchCorrection ?? true,
-    deEsser: port.vocalFx?.deEsser ?? true,
-  }));
-
-  const { assignments, additions } = planVocalFx(vocals, engines);
+  const { assignments, additions } = planVocalFx(vocalFxCandidates(allocation), engines);
 
   // Load any extra engines the allocation called for, cloning an existing one of
   // the same model so its settings come along.
@@ -669,15 +660,41 @@ function changedChannelScope(
   current: Map<number, StripState>,
   previous: Map<number, StripState>,
 ): WingScopes {
-  const changed = new Set<number>();
-  for (const [strip, state] of current) {
-    if (!sameStrip(state, previous.get(strip))) changed.add(strip);
-  }
+  const changed = changedStrips(current, previous);
 
   const scopes = scopeShape(SCOPE_OFF);
   scopes.ch = flags(SCOPE_SHAPE.ch, (index) => changed.has(index + 1));
   scopes.contents = SCOPE_ON.repeat(SCOPE_SHAPE.contents);
   return scopes;
+}
+
+function changedStrips(
+  current: Map<number, StripState>,
+  previous: Map<number, StripState>,
+): Set<number> {
+  const changed = new Set<number>();
+  for (const [strip, state] of current) {
+    if (!sameStrip(state, previous.get(strip))) changed.add(strip);
+  }
+  return changed;
+}
+
+/**
+ * The console strips a band scene recalls when scenes are scoped: the ones that
+ * differ from the previous set (or from the muted load-in baseline for the
+ * first set). The same comparison `buildBandSnap` writes into `scopes.ch`.
+ */
+export function sceneRecallStrips(
+  allocation: EventPatchAllocation,
+  fileStem: string,
+  previousFileStem: string | null,
+): Set<number> {
+  return changedStrips(
+    stripStates(allocation, fileStem),
+    previousFileStem === null
+      ? nightStripStates(allocation)
+      : stripStates(allocation, previousFileStem),
+  );
 }
 
 /** In scope / out of scope, as the desk encodes them. */
