@@ -45,6 +45,30 @@ describe("merging two people's patch edits", () => {
     expect(mergePatchPlans(base, mine, theirs)).toEqual(plan({ rows: [{ key: "a", name: "Mine" }] }));
   });
 
+  it("gives way to a teammate's newer value when bringing an undo step up to date", () => {
+    // Saved: my rename. They renamed it again. My undo step has the rider's name.
+    const saved = plan({ rows: [{ key: "kick#0", name: "Mine" }] });
+    const theirs = plan({ rows: [{ key: "kick#0", name: "Theirs" }] });
+    expect(mergePatchPlans(saved, DEFAULT_PATCH_PLAN, theirs, "theirs")).toEqual(theirs);
+    // A setting they left alone still goes back.
+    const both = plan({ rows: [{ key: "kick#0", name: "Mine", color: 3 }] });
+    expect(mergePatchPlans(saved, DEFAULT_PATCH_PLAN, both, "theirs")).toEqual(
+      plan({ rows: [{ key: "kick#0", color: 3 }] }),
+    );
+  });
+
+  it("moves a channel to a socket one of them picked, never a mix of the two", () => {
+    const at = (snake: "A" | "B", port: number, name?: string) =>
+      plan({ rows: [{ key: "kick#0", snake, port, ...(name ? { name } : {}) }] }, { secondSnake: true });
+    expect(mergePatchPlans(at("A", 1), at("A", 5), at("B", 1, "Boom"))).toEqual(at("A", 5, "Boom"));
+    expect(mergePatchPlans(at("A", 1), at("A", 5), at("B", 1), "theirs")).toEqual(at("B", 1));
+    // Unpinned on one side, untouched on the other.
+    const unpinned = plan(undefined, { secondSnake: true });
+    expect(mergePatchPlans(at("A", 1), unpinned, at("A", 1, "Boom"))).toEqual(
+      plan({ rows: [{ key: "kick#0", name: "Boom" }] }, { secondSnake: true }),
+    );
+  });
+
   it("compares plans whatever order their fields are in", () => {
     expect(patchPlanKey({ scopeScenes: true, secondSnake: false })).toBe(
       patchPlanKey({ secondSnake: false, scopeScenes: true }),

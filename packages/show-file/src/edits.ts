@@ -37,7 +37,8 @@ export type PatchEditOp =
   | { type: "reset"; key: string }
   /**
    * Add a write-in. With `at`, it goes on that socket and the rest of the
-   * layout freezes where it is first, so nothing else shifts to make room.
+   * layout freezes where it is first, so nothing else shifts to make room. A
+   * stereo one with a channel on the socket beside it runs mono there.
    */
   | { type: "addCustom"; input: CustomInput; at?: { snake: SnakeId; port: number } }
   | { type: "updateCustom"; id: string; patch: Partial<Omit<CustomInput, "id">> }
@@ -139,15 +140,18 @@ export function applyPatchEdit(
       if (!op.at) return finish(plan, { ...edits, custom });
       // Freeze what is on screen, then seat the write-in; a channel already on
       // that socket is unpinned and finds the next free one.
-      const port = input.stereo && op.at.port % 2 === 0 ? op.at.port - 1 : op.at.port;
-      const width = input.stereo ? 2 : 1;
+      const { snake, port: asked } = op.at;
+      const rowOn = (port: number) =>
+        allocation.ports.find((live) => live.used && live.snake === snake && live.port === port)?.rowKey;
+      const occupant = rowOn(asked);
       let rows = freezeLayout({ ...edits, custom }, allocation);
-      for (const live of allocation.ports) {
-        if (!live.used || live.snake !== op.at.snake) continue;
-        if (live.port < port || live.port >= port + width) continue;
-        rows = patchRow(rows, live.rowKey, unpin);
-      }
-      rows = patchRow(rows, customRowKey(input.id), (edit) => ({ ...edit, snake: op.at!.snake, port }));
+      if (occupant) rows = patchRow(rows, occupant, unpin);
+      // A pair starts on the odd socket, so an even one slides down when its
+      // neighbour is free. A neighbour in use keeps its socket.
+      const below = input.stereo && asked % 2 === 0 ? rowOn(asked - 1) : undefined;
+      const slides = input.stereo && asked % 2 === 0 && (!below || below === occupant);
+      const port = slides ? asked - 1 : asked;
+      rows = patchRow(rows, customRowKey(input.id), (edit) => ({ ...edit, snake, port }));
       return finish(plan, rows);
     }
     case "updateCustom":

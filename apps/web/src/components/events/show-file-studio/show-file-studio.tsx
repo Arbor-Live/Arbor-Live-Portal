@@ -625,9 +625,12 @@ function useStudioShortcuts({
       }
       if (!selected || !channelKeys || mod) return;
       // A focused button, link or toggle keeps its own keys (Enter presses it,
-      // arrows walk a toggle group). Sockets are the exception: they are the
-      // thing being steered.
-      if (target?.closest("button, a, [role='radio'], [role='switch']") && !target.closest("[data-testid='faceplate-socket']")) {
+      // arrows walk a toggle group). A socket or a channel number is the
+      // exception: it picks the thing being steered.
+      if (
+        target?.closest("button, a, [role='radio'], [role='switch']") &&
+        !target.closest("[data-testid='faceplate-socket'], [data-channel-select]")
+      ) {
         return;
       }
 

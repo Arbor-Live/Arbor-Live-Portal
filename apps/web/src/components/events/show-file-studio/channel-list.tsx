@@ -73,6 +73,7 @@ export function ChannelList({
                 <button
                   type="button"
                   className="flex items-center gap-2 text-left text-sm text-muted-foreground tabular-nums hover:text-foreground"
+                  data-channel-select=""
                   onClick={() => onSelect(port.rowKey)}
                   aria-label={`Open ${port.label}`}
                 >
