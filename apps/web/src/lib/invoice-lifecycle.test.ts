@@ -23,9 +23,15 @@ describe("invoiceLifecycle", () => {
     expect(invoiceLifecycle({ status: "draft", sentAt: SENT_AT, clientApprovalStatus: "changes_requested" })).toBe(
       "changes_requested",
     );
+    // Withdrawn with their request still open: the editor's pill says Not sent, and so does the list.
     expect(invoiceLifecycle({ status: "draft", sentAt: null, clientApprovalStatus: "changes_requested" })).toBe(
-      "changes_requested",
+      "draft",
     );
+  });
+
+  it("falls back to the status field when the server doesn't say whether it was sent", () => {
+    expect(invoiceLifecycle({ status: "draft", clientApprovalStatus: "pending" })).toBe("draft");
+    expect(invoiceLifecycle({ status: "finalized", clientApprovalStatus: "pending" })).toBe("awaiting_approval");
   });
 
   it("follows the payment stage once approved, and void wins over everything", () => {

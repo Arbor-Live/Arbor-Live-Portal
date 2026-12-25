@@ -826,26 +826,33 @@ Update `YEARS` there when the Registrar publishes new dates.
     this quote" and can't approve (`QUOTE_UPDATE_PENDING`), and the editor says
     which version they still see. With nothing waiting, the saved quote is
     served as it stands. Booking an act renames its artist line from the
-    lineup (`syncInvoiceLineForSlot`); the sent version takes the new name too
-    (`renameArtistLineInSentCopy`, matched by the line's position, `needId`),
-    so that shows right away and never blocks approval, while a staff edit to
-    the same line still waits for a send. A
-    package line is compared by what its note is made of (`detailKey`), not
-    its wording, so renaming an inventory type changes nothing. Once approved
+    lineup (`syncInvoiceLineForSlot`); the client's copy takes the new name
+    too (`recordLineupNameOnSentCopy`: kept beside the version in
+    `lineupLabels`, matched by the line's position `needId`, so the recorded
+    lines never change). That shows right away and never blocks approval,
+    while a staff edit to the same line still waits for a send. The
+    comparison ignores line order and the quantity wording, and a package
+    line is compared by what its note is made of (`detailKey`), so moving a
+    line, adding a series day that only rewords a quantity, or renaming an
+    inventory type changes nothing. A decision carries the version (or, with
+    none, the total) the client's page showed, and is refused when that is no
+    longer what they would be deciding on (`QUOTE_VERSION_CHANGED`). Once approved
     the quote is served live, since every change then needs an approval
     decision. Versions recorded before this hold amounts only, so
     those quotes are served live until their next send.
   - **Withdraw** (`withdrawFromClientReview`, either kind, or picking "Not
     sent" in the status pill) asks first: the client loses access until the
     next send. Editing and sending a revised quote is the normal way to change
-    a sent quote. An approved standalone quote resets its approval first.
+    a sent quote. An approved quote resets its approval first. A first send
+    happens once: a second one is refused (`QUOTE_ALREADY_SENT`).
   - **Default terms.** Terms templates have an `isDefault` flag (Ops Center →
     Settings, "Default on new quotes"). New quotes start with the active
     defaults: booking-request drafts and series drafts on the server
     (`defaultTermsIds`), blank quotes in the editor. A booking-request quote
     needs terms to be sent. The terms ticked in the editor go out with it (a
-    quote with no line to bill can't be saved first), else the stored ones,
-    else the defaults; it is refused only when there are none. The editor lists
+    quote with no line to bill can't be saved first), else the stored ones.
+    A first send with none picked goes out with the defaults and says so; a
+    revised send with none is refused, so unticked terms are never put back. The editor lists
     the missing terms next to Send, with a one-click "Use default terms".
   Default due date is first linked event start (Day 1) + 30 days; staff can
   override, then resync.

@@ -621,6 +621,9 @@ export const approveQuoteByRequestToken = mutation({
     clientIsPaymentSubmitter: v.boolean(),
     paymentSubmitterName: v.optional(v.string()),
     paymentSubmitterEmail: v.optional(v.string()),
+    /** The version and total the client's page showed (see `QuoteSeen`). */
+    seenVersion: v.optional(v.number()),
+    seenTotalUsd: v.optional(v.number()),
   },
   returns: v.object({ ok: v.literal(true) }),
   handler: async (ctx, args) => {
@@ -648,7 +651,12 @@ export const approveQuoteByRequestToken = mutation({
 });
 
 export const requestQuoteChangesByRequestToken = mutation({
-  args: { token: v.string(), note: v.string() },
+  args: {
+    token: v.string(),
+    note: v.string(),
+    seenVersion: v.optional(v.number()),
+    seenTotalUsd: v.optional(v.number()),
+  },
   returns: v.object({ ok: v.literal(true) }),
   handler: async (ctx, args) => {
     await enforceRateLimit(ctx, `requestToken:${args.token}`, { limit: 30, windowMs: HOUR_MS });
@@ -668,7 +676,10 @@ export const requestQuoteChangesByRequestToken = mutation({
       appError("QUOTE_NOT_READY_FOR_REVIEW", "Quote is not ready for review yet.");
     }
     return await withReportableErrors("eventRequests.requestQuoteChangesByRequestToken", async () => {
-      await requestInvoiceQuoteChanges(ctx, invoice, args.note);
+      await requestInvoiceQuoteChanges(ctx, invoice, args.note, {
+        seenVersion: args.seenVersion,
+        seenTotalUsd: args.seenTotalUsd,
+      });
       return { ok: true as const };
     });
   },

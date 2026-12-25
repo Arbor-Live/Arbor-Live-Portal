@@ -124,12 +124,6 @@ Human-readable docs live in `docs/` (`getting-started.md`, `architecture.md`, `d
   pages show the last version sent (`loadClientQuoteCopy`), so saved edits
   stay private until **Send revised quote**. Staff labels: Not sent / Sent /
   Void; "Finalize" is the billing step only.
-- Send state: `quoteSentAt` (`convex/lib/quoteSendState.ts`), not the status
-  field. One first send for every quote (`markReadyForClientReview`, or
-  `markSharedByLink` when staff copy the link). Before approval the client
-  pages show the last version sent (`loadClientQuoteCopy`), so saved edits
-  stay private until **Send revised quote**. Staff labels: Not sent / Sent /
-  Void; "Finalize" is the billing step only.
 - Quote back-and-forth lives in `invoiceRevisions` (`sent`, `changes_requested`,
   `approved`, …). Never clear a client change request without recording it:
   answer it via `sendRevisedQuote`, which also sends a staff-initiated

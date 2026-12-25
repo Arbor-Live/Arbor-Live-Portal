@@ -923,6 +923,14 @@ export default defineSchema({
     /** The quote's own notes as this version went out (`invoices.notes`), part of the same copy. */
     quoteNotes: v.optional(v.string()),
     /**
+     * Names the lineup has given this version's artist lines since it was
+     * recorded (an act booked on a line's position). The client's copy shows
+     * them, and `lines` keeps what was recorded. See `lib/quoteClientCopy.ts`.
+     */
+    lineupLabels: v.optional(
+      v.array(v.object({ needId: v.id("eventArtistNeeds"), label: v.string() })),
+    ),
+    /**
      * Why it changed (required when staff keep an approval), the client's
      * change request, or staff's message when sending it.
      */

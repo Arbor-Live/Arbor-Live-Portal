@@ -298,13 +298,13 @@ export function InvoicesListClient() {
                             <DropdownMenuItem asChild>
                               <Link href={`/dashboard/ops-center/invoices/${invoice._id}`}>Open invoice</Link>
                             </DropdownMenuItem>
-                            {invoice.publicApprovalToken ? (
+                            {invoice.publicApprovalToken && invoice.status !== "void" ? (
                               <DropdownMenuItem
                                 onSelect={() =>
                                   void shareQuoteLink({
                                     invoiceId: invoice._id,
                                     token: invoice.publicApprovalToken!,
-                                    alreadySent: invoice.sentAt !== null || invoice.status === "void",
+                                    alreadySent: invoice.sentAt != null,
                                   })
                                 }
                               >

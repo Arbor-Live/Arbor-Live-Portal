@@ -181,6 +181,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     finalized: isQuoteVoided,
     quoteReady: Boolean(quoteData),
     approvalStatus,
+    updatePending: Boolean(quoteData?.updatePending),
     payment: {
       canSubmit: Boolean(payment?.canSubmit),
       submitted: Boolean(payment?.submission),
@@ -210,9 +211,13 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
   }
   const resolvedTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : "next";
 
+  // What this page shows, sent with a decision so it is never about a version they haven't seen.
+  const seen = { seenVersion: quoteData?.shownVersion ?? undefined, seenTotalUsd: quoteData?.invoice.totalUsd };
+
   const handleApprove = async (values: PublicQuoteApprovalFormValues) => {
     await approve({
       token,
+      ...seen,
       signedName: values.signedName.trim(),
       clientIsPaymentSubmitter: values.clientIsPaymentSubmitter,
       paymentSubmitterName: values.clientIsPaymentSubmitter
@@ -520,7 +525,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
                 <PublicQuoteChangeRequestSection
                   disabled={quoteLocked}
                   onRequestChanges={async (note) => {
-                    await requestChanges({ token, note });
+                    await requestChanges({ token, note, ...seen });
                   }}
                 />
 

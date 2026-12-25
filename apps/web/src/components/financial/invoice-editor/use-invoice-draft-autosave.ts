@@ -8,8 +8,10 @@ type AutosaveInvoiceData = {
   invoice: {
     status: string;
     clientApprovalStatus?: string | null;
+    clientReviewReadyAt?: number | null;
   };
-  send: { sentAt: number | null };
+  /** Missing for a moment when this tab is newer than the server. */
+  send?: { sentAt: number | null };
 };
 
 export function useInvoiceDraftAutosave({
@@ -40,7 +42,7 @@ export function useInvoiceDraftAutosave({
     invoiceDoc &&
       invoiceDoc.status === "draft" &&
       (invoiceDoc.clientApprovalStatus ?? "pending") !== "approved" &&
-      invoiceData.send.sentAt === null,
+      (invoiceData.send ? invoiceData.send.sentAt === null : !invoiceDoc.clientReviewReadyAt),
   );
 
   useEffect(() => {

@@ -6136,7 +6136,11 @@ export const markQuoteSentUnversioned = mutation({
  * spec starts from a known set.
  */
 export const setDefaultInvoiceTerms = mutation({
-  args: { labels: v.array(v.string()) },
+  args: {
+    labels: v.array(v.string()),
+    /** Templates that must exist but stay non-default, for a spec that ticks one by hand. */
+    alsoEnsure: v.optional(v.array(v.string())),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     assertE2eHelpersEnabled();
@@ -6148,14 +6152,14 @@ export const setDefaultInvoiceTerms = mutation({
         await ctx.db.patch(template._id, { isDefault, ...(isDefault ? { active: true } : {}) });
       }
     }
-    for (const label of args.labels) {
+    for (const label of [...args.labels, ...(args.alsoEnsure ?? [])]) {
       if (templates.some((template) => template.label === label)) continue;
       await ctx.db.insert("invoiceTerms", {
         label,
         version: "v1",
         markdown: `${label}: payment and cancellation terms.`,
         active: true,
-        isDefault: true,
+        ...(args.labels.includes(label) ? { isDefault: true } : {}),
         createdAt: now,
         updatedAt: now,
       });

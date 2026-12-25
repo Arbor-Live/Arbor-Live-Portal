@@ -87,7 +87,7 @@ export async function loadInvoiceTerms(
 }
 
 export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices">) {
-  const { copy, updatePending } = await loadClientQuoteCopy(ctx, invoice);
+  const { copy, updatePending, sentNumber } = await loadClientQuoteCopy(ctx, invoice);
   const {
     markdown: globalTermsMarkdown,
     version: globalTermsVersion,
@@ -284,6 +284,12 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
     })),
     /** Staff have saved changes the client hasn't been sent: approving waits for the new version. */
     updatePending,
+    /**
+     * The version this page shows, sent back with a decision so the client
+     * can't approve one they haven't seen. Null for a quote sent before
+     * versions kept a full copy; the total stands in for it then.
+     */
+    shownVersion: sentNumber,
     lineItems: displayLineItems,
     termsAndConditionsMarkdown: combinedTermsMarkdown,
     termsVersion: globalTermsVersion,
@@ -309,7 +315,27 @@ function normalizeSignedName(raw: string) {
   return trimmed;
 }
 
-export type QuoteApprovalDetails = {
+/** What the client's page showed when they decided. An older tab sends neither, and is taken at its word. */
+export type QuoteSeen = { seenVersion?: number; seenTotalUsd?: number };
+
+/**
+ * Refuse a decision made on a page that showed something else: staff sent a
+ * new version, or the total changed, while the client had the quote open.
+ */
+function assertClientSawThisVersion(
+  seen: QuoteSeen,
+  shown: { sentNumber: number | null; totalUsd: number },
+  thenWhat: string,
+) {
+  const versionChanged =
+    seen.seenVersion !== undefined && shown.sentNumber !== null && seen.seenVersion !== shown.sentNumber;
+  const totalChanged = seen.seenTotalUsd !== undefined && Math.abs(seen.seenTotalUsd - shown.totalUsd) >= 0.005;
+  if (versionChanged || totalChanged) {
+    appError("QUOTE_VERSION_CHANGED", `We updated this quote while you had it open. Check the new version, then ${thenWhat}.`);
+  }
+}
+
+export type QuoteApprovalDetails = QuoteSeen & {
   signedName: string;
   clientIsPaymentSubmitter: boolean;
   paymentSubmitterName?: string;
@@ -325,8 +351,10 @@ export async function approveInvoiceQuote(
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {
     appError("QUOTE_DECISION_ALREADY_SUBMITTED", "Quote decision already submitted.");
   }
-  // They can only agree to what they were sent, never to edits still in progress.
-  if ((await loadClientQuoteCopy(ctx, invoice)).updatePending) {
+  // They can only agree to what they were sent and saw, never to edits still in progress.
+  const shown = await loadClientQuoteCopy(ctx, invoice);
+  assertClientSawThisVersion(details, { sentNumber: shown.sentNumber, totalUsd: shown.copy.totalUsd }, "approve it");
+  if (shown.updatePending) {
     appError(
       "QUOTE_UPDATE_PENDING",
       "We're updating this quote. We'll email you the new version to approve.",
@@ -503,6 +531,7 @@ export async function requestInvoiceQuoteChanges(
   ctx: MutationCtx,
   invoice: Doc<"invoices">,
   note: string,
+  seen: QuoteSeen = {},
 ) {
   const trimmed = note.trim();
   if (!trimmed) appError("QUOTE_CHANGE_NOTE_REQUIRED", "Please include a note.");
@@ -510,6 +539,9 @@ export async function requestInvoiceQuoteChanges(
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {
     appError("QUOTE_DECISION_ALREADY_SUBMITTED", "Quote decision already submitted.");
   }
+  // A request is recorded against the version sent, so it must be about that one.
+  const shown = await loadClientQuoteCopy(ctx, invoice);
+  assertClientSawThisVersion(seen, { sentNumber: shown.sentNumber, totalUsd: shown.copy.totalUsd }, "send your request");
 
   const now = Date.now();
   const fromStatus = invoice.clientApprovalStatus ?? "pending";

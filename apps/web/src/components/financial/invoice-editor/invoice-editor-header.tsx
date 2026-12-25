@@ -119,21 +119,27 @@ export function InvoiceEditorHeader({
   const clientEmail = (isRequestLinked ? sourceRequest?.email : fields.clientEmail)?.trim() ?? "";
   const defaultTermsIds = (draft.termsCatalog ?? []).filter((terms) => terms.isDefault).map((terms) => terms._id);
 
-  // What still stands between this quote and its first send, shown next to Send.
+  // What still stands between this quote and its first send, shown next to
+  // Send. A booking-request quote needs terms: with a default template the
+  // send falls back to it, so that item only informs.
   const sendChecklist: SendChecklistItem[] = [];
   if (stage === "not_sent") {
     if (isRequestLinked && fields.termsIds.length === 0) {
-      sendChecklist.push({
-        key: "terms",
-        label: "Pick a terms template",
-        ...(defaultTermsIds.length > 0
-          ? { action: { label: "Use default terms", run: () => draft.setField("termsIds", defaultTermsIds) } }
-          : {}),
-      });
+      sendChecklist.push(
+        defaultTermsIds.length > 0
+          ? {
+              key: "terms",
+              blocking: false,
+              label: "No terms picked: the default terms go out with it",
+              action: { label: "Use default terms", run: () => draft.setField("termsIds", defaultTermsIds) },
+            }
+          : { key: "terms", blocking: true, label: "Pick a terms template" },
+      );
     }
     if (!clientEmail && (!isRequestLinked || sourceRequest !== undefined)) {
       sendChecklist.push({
         key: "email",
+        blocking: true,
         label: isRequestLinked
           ? "The booking request has no client email"
           : "Add the client's email (Client, Billing details) to send it, or copy the quote link to share it yourself",
@@ -174,7 +180,9 @@ export function InvoiceEditorHeader({
     const confirmed = await confirm({
       title: `Withdraw ${invoice?.invoiceNumber ?? "this quote"}?`,
       description:
-        "The client loses access to the quote until you send it again. To change it, edit it and use Send revised quote instead.",
+        approval === "changes_requested"
+          ? "The client loses access to the quote until you send it again. To answer their change request, use Reply with revised quote instead."
+          : "The client loses access to the quote until you send it again. To change it, edit it and use Send revised quote instead.",
       confirmLabel: "Withdraw",
       destructive: true,
     });
@@ -197,8 +205,8 @@ export function InvoiceEditorHeader({
   // Only offer moves the backend supports. Unvoid restores a quote the client
   // already had to sent, any other to not sent.
   const restoredStage: QuoteSendStage = draft.send?.sentAt != null ? "sent" : "not_sent";
-  // An approved standalone quote resets its approval before it can be withdrawn.
-  const canWithdraw = stage === "sent" && (isRequestLinked || approval !== "approved");
+  // An approved quote resets its approval before it can be withdrawn.
+  const canWithdraw = stage === "sent" && approval !== "approved";
   const reachable: QuoteSendStage[] =
     stage === "void"
       ? ["void", restoredStage]
@@ -219,16 +227,20 @@ export function InvoiceEditorHeader({
         const saved = await draft.persistDraft();
         if (!saved) throw new Error("Save the quote before sending.");
       }
-      await markReadyForClientReview({
+      // A quote with no line to bill can't be saved, so what the sheet showed
+      // (the ticked terms, the recipient) goes with the send.
+      const result = await markReadyForClientReview({
         id: activeInvoiceId,
         clientMessage,
         ...sendAs,
-        // A quote with no line to bill can't be saved, so its ticked terms go with the send.
         ...(isRequestLinked && fields.termsIds.length > 0 ? { termsIds: fields.termsIds } : {}),
+        ...(!isRequestLinked && clientEmail ? { clientEmail } : {}),
       });
       notify.success(
         isRequestLinked
-          ? "Quote emailed to the client and marked ready on the request portal."
+          ? `Quote emailed to the client and marked ready on the request portal.${
+              result?.usedDefaultTerms ? " The default terms were included." : ""
+            }`
           : "Quote emailed to the client.",
       );
     } catch (error) {
@@ -238,9 +250,11 @@ export function InvoiceEditorHeader({
     }
   }
 
+  const sendBlocker = sendChecklist.find((item) => item.blocking);
+
   function openSendSheet() {
-    if (sendChecklist.length > 0) {
-      notify.error(`${sendChecklist[0]!.label} before sending.`);
+    if (sendBlocker) {
+      notify.error(`${sendBlocker.label} before sending.`);
       return;
     }
     setSendSheet((current) => ({ open: true, key: current.key + 1 }));
@@ -295,7 +309,7 @@ export function InvoiceEditorHeader({
           data-testid="invoice-send-quote-to-client"
           type="button"
           size="sm"
-          disabled={sendChecklist.length > 0}
+          disabled={Boolean(sendBlocker)}
           onClick={openSendSheet}
         >
           <EnvelopeSimpleIcon />
@@ -500,7 +514,13 @@ export function InvoiceEditorHeader({
   );
 }
 
-type SendChecklistItem = { key: string; label: string; action?: { label: string; run: () => void } };
+type SendChecklistItem = {
+  key: string;
+  label: string;
+  /** Send stays off until it is dealt with. Otherwise it only says what will happen. */
+  blocking: boolean;
+  action?: { label: string; run: () => void };
+};
 
 /**
  * Where the quote is with the client: the link they use, whether they have
@@ -575,8 +595,11 @@ function InvoiceWorkflowStrip({
   async function resetApproval() {
     const confirmed = await confirm({
       title: `Reset ${invoice.invoiceNumber} to pending approval?`,
-      description:
-        "Clears the client's signature and payment submitter. The client will need to approve the quote again. What they approved stays in the version history.",
+      description: `Clears the client's signature and payment submitter. The client will need to approve the quote again. What they approved stays in the version history.${
+        draft.send?.unsentIfReset
+          ? " Changes saved since the last version sent are still unsent, so the client can't approve until you send a revised quote."
+          : ""
+      }`,
       confirmLabel: "Reset approval",
       destructive: true,
     });
@@ -611,7 +634,9 @@ function InvoiceWorkflowStrip({
           />
         ) : (
           <span className="min-w-0 flex-1 basis-64 text-muted-foreground" data-testid="invoice-link-not-open">
-            Opens for the client once you send the quote or copy its link.
+            {stage === "void"
+              ? "This quote is void, so its link doesn't open."
+              : "Opens for the client once you send the quote or copy its link."}
           </span>
         )}
         {isRequestLinked ? (
@@ -671,7 +696,14 @@ function InvoiceWorkflowStrip({
           {sendChecklist.length > 0 ? (
             <ul className="space-y-1" data-testid="invoice-send-checklist" aria-label="Before you send">
               {sendChecklist.map((item) => (
-                <li key={item.key} className="flex flex-wrap items-center gap-2 text-status-amber-700 dark:text-status-amber-300">
+                <li
+                  key={item.key}
+                  className={
+                    item.blocking
+                      ? "flex flex-wrap items-center gap-2 text-status-amber-700 dark:text-status-amber-300"
+                      : "flex flex-wrap items-center gap-2"
+                  }
+                >
                   <CircleIcon className="size-3.5 shrink-0" aria-hidden />
                   <span>{item.label}</span>
                   {item.action ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
@@ -14,12 +14,13 @@ import { notify } from "@/lib/notify";
  */
 export function useShareQuoteLink() {
   const { confirm } = useAppDialog();
+  const convex = useConvex();
   const markSharedByLink = useMutation(api.invoices.markSharedByLink);
 
   return async function shareQuoteLink(args: {
     invoiceId: Id<"invoices">;
     token: string;
-    /** The client has the quote already (or it's void), so there is nothing to mark. */
+    /** The client has the quote already, so there is nothing to mark. */
     alreadySent: boolean;
     /** Runs before the quote is marked sent, e.g. saving the editor. Return false to stop. */
     beforeShare?: () => Promise<boolean>;
@@ -32,6 +33,17 @@ export function useShareQuoteLink() {
       } catch {
         notify.error("Could not copy the link.");
       }
+      return;
+    }
+    // Ask first whether the link can be shared at all, before saving or copying anything.
+    let blocked: string | null = null;
+    try {
+      blocked = await convex.query(api.invoices.shareByLinkBlocker, { id: args.invoiceId });
+    } catch (error) {
+      blocked = getConvexErrorMessage(error, "Could not check whether this quote can be shared.");
+    }
+    if (blocked) {
+      notify.error(blocked);
       return;
     }
     const confirmed = await confirm({

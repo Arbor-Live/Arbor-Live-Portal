@@ -187,30 +187,41 @@ test.describe("quote send lifecycle", () => {
     });
   });
 
-  test("a booking-request quote with no terms shows what's missing next to Send", async ({ page }) => {
+  test("a booking-request quote with no terms: Send says what's missing, and the terms ticked are the ones sent", async ({
+    page,
+  }) => {
     const stamp = Date.now();
+    const pickedLabel = `E2E Picked Terms ${stamp}`;
     const seeded = runConvex("e2eHelpers:seedRequestLinkedDraftQuote", {
       eventName: `E2E Send Checklist ${stamp}`,
       withoutTerms: true,
     }) as { invoiceId: string; editorPath: string };
-    runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: ["E2E Default Terms"] });
+    // No default template yet, and one more template to tick by hand.
+    runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: [], alsoEnsure: [pickedLabel] });
 
     try {
       await page.goto(seeded.editorPath);
       await expect(invoiceEditorHeading(page)).toBeVisible({ timeout: 25_000 });
 
-      // The requirement is visible before anyone clicks Send.
+      // Terms are a requirement here, and it shows before anyone clicks Send.
       const checklist = page.getByTestId("invoice-send-checklist");
+      const sendButton = page.getByTestId("invoice-send-quote-to-client");
       await expect(checklist).toContainText("Pick a terms template", { timeout: 25_000 });
-      await expect(page.getByTestId("invoice-send-quote-to-client")).toBeDisabled();
+      await expect(sendButton).toBeDisabled();
 
-      await page.getByTestId("invoice-send-checklist-terms-action").click();
+      // With a default template the send can go out, and the editor says what it will carry.
+      runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: ["E2E Default Terms"], alsoEnsure: [pickedLabel] });
+      await expect(checklist).toContainText("the default terms go out with it", { timeout: 25_000 });
+      await expect(sendButton).toBeEnabled();
+
+      // Staff tick another template instead. That one, not the default, is what the client gets.
+      await page
+        .getByTestId("invoice-terms-card")
+        .getByRole("checkbox", { name: new RegExp(pickedLabel) })
+        .check();
       await expect(checklist).toHaveCount(0);
-      await expect(
-        page.getByTestId("invoice-terms-card").getByRole("checkbox", { name: /E2E Default Terms/ }),
-      ).toBeChecked();
 
-      await page.getByTestId("invoice-send-quote-to-client").click();
+      await sendButton.click();
       await page.locator("#quote-ready-message").fill(`E2E checklist send ${stamp}`);
       await page.getByTestId("send-quote-submit").click();
       const sent = await pollConvex<ReviewState>(
@@ -220,13 +231,18 @@ test.describe("quote send lifecycle", () => {
       );
       expect(sent.status).toBe("finalized");
       await expect(statusPill(page, "Sent")).toBeVisible({ timeout: 25_000 });
-      // The terms ticked in the editor are the ones the quote went out with.
+
+      const picked = await pollConvex<{ id: string }>(
+        "e2eHelpers:getInvoiceTermsTemplateByLabel",
+        { label: pickedLabel },
+        (row) => Boolean(row?.id),
+      );
       const terms = await pollConvex<{ termsIds: string[] }>(
         "e2eHelpers:getInvoiceTermsState",
         { invoiceId: seeded.invoiceId },
         (row) => (row?.termsIds.length ?? 0) > 0,
       );
-      expect(terms.termsIds).toHaveLength(1);
+      expect(terms.termsIds).toEqual([picked.id]);
     } finally {
       runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: [] });
     }

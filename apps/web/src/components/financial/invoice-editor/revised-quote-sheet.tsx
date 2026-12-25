@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "convex/react";
 import { SendAsSelect, type SendAsArgs, useSendAs } from "@/components/email-threads/send-as-select";
 import { QuoteChangeList } from "@/components/financial/quote-change-list";
@@ -70,9 +70,21 @@ export function RevisedQuoteSheet({
   const current = preview?.current;
   const changes = basis?.lines && current ? diffQuoteLines(basis.lines, current.lines) : null;
   const delta = basis?.totalUsd != null && current ? current.totalUsd - basis.totalUsd : null;
-  const unchanged = changes !== null && changes.length === 0 && (delta === null || Math.abs(delta) < 0.005);
+  // The server's comparison with the version the client has, the same one the
+  // editor's unsent-changes notice reads, so the two always agree. A quote
+  // sent before versions kept a full copy only has its lines to compare.
+  const unsent = preview?.unsent ?? null;
+  const otherChanges = [unsent?.terms ? "Terms" : null, unsent?.notes ? "Notes" : null].filter(
+    (part): part is string => part !== null,
+  );
+  const unchanged = unsent
+    ? !unsent.lines && !unsent.terms && !unsent.notes
+    : changes !== null && changes.length === 0 && (delta === null || Math.abs(delta) < 0.005);
+  // A second click lands before `sending` re-renders the button as disabled.
+  const inFlight = useRef(false);
 
   async function handleSend() {
+    if (inFlight.current) return;
     if (!trimmed) {
       setError(
         unchanged
@@ -85,12 +97,15 @@ export function RevisedQuoteSheet({
     }
     setError(null);
     setSentPreview(livePreview);
+    inFlight.current = true;
     try {
       await onSend(trimmed, sendAs);
       onOpenChange(false);
     } catch (err) {
       setSentPreview(undefined);
       setError(getConvexErrorMessage(err, "Could not send the revised quote."));
+    } finally {
+      inFlight.current = false;
     }
   }
 
@@ -148,7 +163,12 @@ export function RevisedQuoteSheet({
                     <span className="text-muted-foreground"> ({formatUsdDelta(delta, formatUsd)})</span>
                   ) : null}
                 </p>
-                <QuoteChangeList changes={changes} />
+                <QuoteChangeList changes={changes ?? []} />
+                {otherChanges.length > 0 ? (
+                  <p className="text-sm" data-testid="revised-quote-other-changes">
+                    {otherChanges.join(" and ")} changed.
+                  </p>
+                ) : null}
               </>
             )}
             {hasUnsavedEdits ? (

@@ -96,7 +96,8 @@ function InvoiceSheetBody({
   const paymentStatus = payment ? PAYMENT_STATUS[payment.status] : undefined;
   const lifecycle = invoiceLifecycle({
     status: invoice.status,
-    sentAt: data.send.sentAt,
+    // `send` is missing for a moment when this tab is newer than the server.
+    sentAt: data.send?.sentAt,
     clientApprovalStatus: invoice.clientApprovalStatus,
     paymentStatus: paymentStatus?.lifecycle ?? null,
   });
@@ -289,7 +290,7 @@ function InvoiceSheetBody({
         }
       >
         <InvoicePdfDownloadButton invoiceId={invoiceId} invoiceNumber={invoice.invoiceNumber} size="sm" label="PDF" />
-        {invoice.publicApprovalToken ? (
+        {invoice.publicApprovalToken && invoice.status !== "void" ? (
           <Button
             type="button"
             size="sm"
@@ -298,7 +299,7 @@ function InvoiceSheetBody({
               void shareQuoteLink({
                 invoiceId,
                 token: invoice.publicApprovalToken!,
-                alreadySent: data.send.sentAt !== null || invoice.status === "void",
+                alreadySent: data.send?.sentAt != null,
               })
             }
           >

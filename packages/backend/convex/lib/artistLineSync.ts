@@ -2,7 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { resolveBandName } from "./bandIdentity";
 import { scheduleSeedPayoutFromBooking } from "./bookingPriceSync";
-import { renameArtistLineInSentCopy } from "./quoteClientCopy";
+import { recordLineupNameOnSentCopy } from "./quoteClientCopy";
 
 /**
  * Mirror a position's fill state onto the invoice line that opened it, so
@@ -42,7 +42,7 @@ export async function syncInvoiceLineForSlot(
   if (organizationId) next.organizationId = organizationId;
   else delete next.organizationId;
   await ctx.db.replace(line._id, next);
-  await renameArtistLineInSentCopy(ctx, line.invoiceId, needId, label);
+  await recordLineupNameOnSentCopy(ctx, line.invoiceId, needId, label);
 }
 
 /**

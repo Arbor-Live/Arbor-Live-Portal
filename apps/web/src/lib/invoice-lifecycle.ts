@@ -46,17 +46,24 @@ const LIFECYCLE_TONES: Record<InvoiceLifecycle, Tone> = {
 
 export function invoiceLifecycle(invoice: {
   status: string;
-  /** The server's `quoteSentAt`: null while the client has never been sent the quote. */
-  sentAt: number | null;
+  /**
+   * The server's `quoteSentAt`: null while the client has never been sent the
+   * quote. Undefined when the server doesn't say (a tab newer than it), and
+   * the status field decides as it used to.
+   */
+  sentAt?: number | null;
   clientApprovalStatus?: string;
   paymentStatus?: InvoiceLifecycle | null;
 }): InvoiceLifecycle {
   if (invoice.status === "void") return "void";
+  if (invoice.paymentStatus) return invoice.paymentStatus;
+  // Like the editor's pill: a quote the client doesn't have is "Not sent",
+  // even with a change request still open on it (it was withdrawn).
+  const unsent = invoice.sentAt === undefined ? invoice.status === "draft" : invoice.sentAt === null;
+  if (unsent) return "draft";
   // The client's answer counts whatever the status field says: a sent quote
   // may still be `draft` if it was shared before sends were recorded.
-  if (invoice.paymentStatus) return invoice.paymentStatus;
   if (invoice.clientApprovalStatus === "changes_requested") return "changes_requested";
-  if (invoice.sentAt === null) return "draft";
   return "awaiting_approval";
 }
 

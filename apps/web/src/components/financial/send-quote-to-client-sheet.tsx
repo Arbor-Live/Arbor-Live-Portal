@@ -1,7 +1,7 @@
 "use client";
 
 import { getConvexErrorMessage } from "@/lib/convex-error";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "convex/react";
 import { SendAsSelect, type SendAsArgs, useSendAs } from "@/components/email-threads/send-as-select";
 import { Button } from "@/components/ui/button";
@@ -54,18 +54,24 @@ export function SendQuoteToClientSheet({
 
   const trimmed = message.trim();
   const canSend = trimmed.length > 0 && !sending;
+  // A second click lands before `sending` re-renders the button as disabled.
+  const inFlight = useRef(false);
 
   async function handleSend() {
+    if (inFlight.current) return;
     if (!trimmed) {
       setError("Add a short message for the client before sending.");
       return;
     }
     setError(null);
+    inFlight.current = true;
     try {
       await onSend(trimmed, sendAs);
       onOpenChange(false);
     } catch (err) {
       setError(getConvexErrorMessage(err, "Failed to send quote email."));
+    } finally {
+      inFlight.current = false;
     }
   }
 

@@ -39,6 +39,8 @@ export type PortalNextStepInput = {
   finalized: boolean;
   quoteReady: boolean;
   approvalStatus: "pending" | "approved" | "changes_requested";
+  /** Staff are changing the quote: approving waits for the version they send next. */
+  updatePending?: boolean;
   payment: {
     canSubmit: boolean;
     submitted: boolean;
@@ -101,6 +103,14 @@ export function derivePortalNextSteps(input: PortalNextStepInput): PortalStep[] 
       icon: ClockIcon,
       title: "We're preparing your quote",
       body: "We'll email you as soon as it's ready to review.",
+    });
+  } else if (input.approvalStatus === "pending" && input.updatePending) {
+    steps.push({
+      key: "quote-updating",
+      tone: "waiting",
+      icon: ClockIcon,
+      title: "An updated quote is on its way",
+      body: "We're making changes to your quote. We'll email you the new version to approve.",
     });
   } else if (input.approvalStatus === "pending") {
     steps.push({
