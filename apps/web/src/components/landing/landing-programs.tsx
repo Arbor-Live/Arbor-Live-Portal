@@ -59,7 +59,7 @@ function ProgramCard({ program }: { program: (typeof landingPrograms)[number] })
             href={program.cta.href}
             target={program.cta.external ? "_blank" : undefined}
             rel={program.cta.external ? "noopener noreferrer" : undefined}
-            className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
           >
             {program.cta.label}
             {program.cta.external ? <span aria-hidden> ↗</span> : null}

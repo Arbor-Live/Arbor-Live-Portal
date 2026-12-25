@@ -22,7 +22,7 @@ export function LandingWorkCarousel({ posts }: { posts: PublicWorkPostCard[] }) 
               Whether it&apos;s a small house event or a full production, we are ready to help you every step of the way.
             </p>
           </div>
-          <Link href="/work" className="text-sm font-medium text-status-emerald-800 underline-offset-4 hover:underline dark:text-primary">
+          <Link href="/work" className="text-sm font-medium text-status-emerald-800 underline-offset-4 hover:underline dark:text-link">
             View all work →
           </Link>
         </Reveal>

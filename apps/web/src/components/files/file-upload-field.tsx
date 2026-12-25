@@ -137,7 +137,7 @@ function R2UploadField({
               href={previewHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-primary hover:underline"
+              className="text-link hover:underline"
             >
               {storedValue.split("/").pop()}
             </a>

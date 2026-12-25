@@ -33,7 +33,7 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex max-w-full items-center gap-1 text-primary underline-offset-4 hover:underline"
+      className="inline-flex max-w-full items-center gap-1 text-link underline-offset-4 hover:underline"
     >
       <span className="truncate">{children}</span>
       <ArrowSquareOutIcon className="size-3 shrink-0" aria-hidden />

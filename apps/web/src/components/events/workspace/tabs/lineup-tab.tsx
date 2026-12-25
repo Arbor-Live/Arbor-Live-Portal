@@ -58,7 +58,7 @@ function OpenMicCard() {
             <Link
               href={`/dashboard/events/open-mic/${eventId}`}
               target="_blank"
-              className="inline-flex items-center gap-1 text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-link hover:underline"
             >
               Open Mic runner
               <ArrowSquareOutIcon className="size-3.5" />
@@ -67,7 +67,7 @@ function OpenMicCard() {
               <Link
                 href={`/open-mic?event=${eventId}`}
                 target="_blank"
-                className="inline-flex items-center gap-1 text-primary hover:underline"
+                className="inline-flex items-center gap-1 text-link hover:underline"
               >
                 Sign-up form (open now)
                 <ArrowSquareOutIcon className="size-3.5" />

@@ -70,7 +70,7 @@ export function HashingCard() {
           {addon.status === "lapsed" ? (
             <Link
               href={hashingTabPath("history")}
-              className="inline-flex items-center gap-1 text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-link hover:underline"
               data-testid="event-hashing-history"
             >
               Open History
@@ -83,7 +83,7 @@ export function HashingCard() {
               </span>
               <Link
                 href={hashPath(addon.hashDateId)}
-                className="inline-flex items-center gap-1 text-primary hover:underline"
+                className="inline-flex items-center gap-1 text-link hover:underline"
                 data-testid="event-hashing-runner"
               >
                 Open hash

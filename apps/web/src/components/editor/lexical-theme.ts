@@ -31,7 +31,7 @@ export const lexicalTheme = {
     ol: "my-2 list-decimal pl-5",
     listitem: "my-0.5",
   },
-  link: "text-primary underline underline-offset-2",
+  link: "text-link underline underline-offset-2",
   text: {
     bold: "font-semibold",
     italic: "italic",
@@ -43,4 +43,4 @@ export const lexicalEditorClassName =
   "min-h-55 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
 export const lexicalViewerClassName =
-  "min-w-0 break-words text-base leading-relaxed [&_a]:text-primary [&_a]:underline";
+  "min-w-0 break-words text-base leading-relaxed [&_a]:text-link [&_a]:underline";

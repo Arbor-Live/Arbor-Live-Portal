@@ -106,7 +106,7 @@ function SeriesEditScopeDialog() {
             <Link
               href={getEventGroupTabPath(seriesMeta._id, "crew")}
               target="_blank"
-              className="inline-flex items-center gap-0.5 text-primary hover:underline"
+              className="inline-flex items-center gap-0.5 text-link hover:underline"
             >
               Crew template
               <ArrowSquareOutIcon className="size-3" aria-hidden />

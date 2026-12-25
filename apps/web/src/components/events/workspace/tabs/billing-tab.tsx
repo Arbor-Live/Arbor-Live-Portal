@@ -320,7 +320,7 @@ export function BillingTab() {
                   <span className="truncate">{invoicePrimaryHostName || "Set a host on the linked invoice."}</span>
                   <Link
                     href={`/dashboard/ops-center/invoices/${draft.invoiceId}`}
-                    className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+                    className="inline-flex shrink-0 items-center gap-1 text-xs text-link hover:underline"
                   >
                     Edit on invoice
                     <ArrowSquareOutIcon className="size-3" />

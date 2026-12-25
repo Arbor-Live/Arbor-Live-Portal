@@ -140,7 +140,7 @@ export function PublicPackagesExplorer({
                             <p className="text-muted-foreground">No description provided.</p>
                           )}
                           <Link
-                            className="inline-flex text-sm font-medium text-primary hover:underline"
+                            className="inline-flex text-sm font-medium text-link hover:underline"
                             href={`/packages/view/${row.package._id}`}
                           >
                             View package →

@@ -146,7 +146,7 @@ export function ShowFileStudio({
         <CardContent>
           <p className="border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">
             No rider inputs yet. Book artists on the{" "}
-            <Link className="text-primary hover:underline" href={`/dashboard/events/${eventId}/artists`}>
+            <Link className="text-link hover:underline" href={`/dashboard/events/${eventId}/artists`}>
               Lineup
             </Link>{" "}
             and the patch builds itself from their technical riders.
@@ -350,7 +350,7 @@ export function ShowFileStudio({
           {view === "faceplate" && allocation.removed.length > 0 ? (
             <p className="text-xs text-muted-foreground">
               Left off tonight: {allocation.removed.map((row) => row.name).join(", ")} ·{" "}
-              <button type="button" className="text-primary hover:underline" onClick={() => setView("list")}>
+              <button type="button" className="text-link hover:underline" onClick={() => setView("list")}>
                 put back
               </button>
             </p>
