@@ -1,0 +1,486 @@
+// @vitest-environment edge-runtime
+import { expect, test } from "vitest";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { createDraftInvoiceFromBookingRequest } from "./lib/bookingRequestQuote";
+import { quoteSentAt } from "./lib/quoteSendState";
+import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  setActiveOrg,
+  type Test,
+} from "./test/setup.helpers";
+
+const TOKEN = "quote-token-send-lifecycle";
+const REQUEST_TOKEN = "request-token-send-lifecycle";
+
+/** A blank standalone quote nobody has sent: one $500 fee line, a client email and a live link. */
+async function seedUnsentQuote(t: Test, extra: Record<string, unknown> = {}) {
+  const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-SENDLC1", clientEmail: "jordan@client.test" });
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.patch(invoiceId, {
+      clientContactName: "Jordan Client",
+      publicApprovalToken: TOKEN,
+      feesSubtotalUsd: 500,
+      subtotalUsd: 500,
+      totalUsd: 500,
+      ...extra,
+    });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  return invoiceId;
+}
+
+async function seedTerms(t: Test, label: string, extra: { isDefault?: boolean; active?: boolean } = {}) {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("invoiceTerms", {
+      label,
+      version: "v1",
+      markdown: `${label} text`,
+      active: extra.active ?? true,
+      ...(extra.isDefault ? { isDefault: true } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+/** A booking-request quote that hasn't been sent, with a live request portal link. */
+async function seedUnsentRequestQuote(t: Test, termsIds?: Id<"invoiceTerms">[]) {
+  const requestId = await seedRequest(t, { requestNumber: "ALREQ-SENDLC1" });
+  const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-SENDLC2", sourceEventRequestId: requestId });
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.patch(requestId, { publicToken: REQUEST_TOKEN, submittedAt: now, linkedInvoiceId: invoiceId });
+    await ctx.db.patch(invoiceId, { termsIds, feesSubtotalUsd: 500, subtotalUsd: 500, totalUsd: 500 });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  return { requestId, invoiceId };
+}
+
+async function arborStaff(t: Test) {
+  const staff = await createUser(t, { role: "admin", name: "Sam Staff" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  await addMembership(t, staff._id, arbor.organizationId, "org_admin", true);
+  await setActiveOrg(t, staff._id, arbor.organizationId);
+  return asUser(t, staff);
+}
+
+async function invoiceOf(t: Test, invoiceId: Id<"invoices">) {
+  return (await t.run(async (ctx) => ctx.db.get(invoiceId)))!;
+}
+
+async function revisionsOf(t: Test, invoiceId: Id<"invoices">) {
+  return await t.run(async (ctx) =>
+    ctx.db
+      .query("invoiceRevisions")
+      .withIndex("by_invoiceId_and_number", (q) => q.eq("invoiceId", invoiceId))
+      .take(50),
+  );
+}
+
+async function emailsOf(t: Test, template: "quote_updated" | "booking_quote_ready") {
+  return await t.run(async (ctx) =>
+    (await ctx.db.query("emailNotifications").collect()).filter((row) => row.template === template),
+  );
+}
+
+/** Staff change the photographer's rate and save, the way the editor's Save does. */
+async function saveRate(
+  staff: Awaited<ReturnType<typeof arborStaff>>,
+  invoiceId: Id<"invoices">,
+  rateUsd: number,
+  termsIds?: Id<"invoiceTerms">[],
+) {
+  await staff.mutation(api.invoices.updateDraft, {
+    id: invoiceId,
+    issueDate: "2026-11-03",
+    managerUserId: "manager",
+    managerName: "Alex Manager",
+    clientContactName: "Jordan Client",
+    clientEmail: "jordan@client.test",
+    equipmentPricingMode: "subsidized",
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    termsIds,
+    lineItems: [{ section: "fee", order: 0, label: "Photographer", quantity: 1, rateUsd }],
+  });
+}
+
+test("a blank quote stays closed to the client until its first send, which marks it sent", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN })).toBeNull();
+  await expect(
+    t.mutation(api.invoices.approveByToken, { token: TOKEN, signedName: "Jordan Client", clientIsPaymentSubmitter: true }),
+  ).rejects.toThrow(/Quote not found/);
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toEqual({
+    sentAt: null,
+    sentNumber: null,
+    hasUnsentChanges: false,
+  });
+  // Nothing has been sent, so there is nothing to revise yet.
+  await expect(staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Hi" })).rejects.toThrow(
+    /Send the quote to the client first/,
+  );
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "   " }),
+  ).rejects.toThrow(/message to the client is required/);
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  const sent = await invoiceOf(t, invoiceId);
+  expect(sent.status).toBe("finalized");
+  expect(sent.clientReviewReadyAt).toBeTypeOf("number");
+  expect(sent.clientReadyMessage).toBe("Here's your quote.");
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind, r.note, r.totalUsd])).toEqual([
+    [1, "sent", "Here's your quote.", 500],
+  ]);
+  expect((await emailsOf(t, "quote_updated")).map((email) => email.to)).toEqual(["jordan@client.test"]);
+
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(view?.invoice.totalUsd).toBe(500);
+  expect(view?.updatePending).toBe(false);
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toMatchObject({
+    sentAt: sent.clientReviewReadyAt,
+    sentNumber: 1,
+    hasUnsentChanges: false,
+  });
+
+  // The first send happens once; after it, changes go out as revised quotes.
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Again" }),
+  ).rejects.toThrow(/already has this quote/);
+});
+
+test("a blank quote with no client email can't be emailed, and nothing is recorded", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { clientEmail: undefined });
+  const staff = await arborStaff(t);
+
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." }),
+  ).rejects.toThrow(/client's email/);
+  expect((await invoiceOf(t, invoiceId)).status).toBe("draft");
+  expect(await revisionsOf(t, invoiceId)).toEqual([]);
+});
+
+test("a booking-request quote's first send reaches the same sent state", async () => {
+  const t = makeTest();
+  const termsId = await seedTerms(t, "Standard");
+  const { invoiceId } = await seedUnsentRequestQuote(t, [termsId]);
+  const staff = await arborStaff(t);
+
+  expect(await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN })).toBeNull();
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  const sent = await invoiceOf(t, invoiceId);
+  expect(sent.status).toBe("finalized");
+  expect(sent.clientReviewReadyAt).toBeTypeOf("number");
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind])).toEqual([[1, "sent"]]);
+  expect(await emailsOf(t, "booking_quote_ready")).toHaveLength(1);
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toMatchObject({
+    sentAt: sent.clientReviewReadyAt,
+    sentNumber: 1,
+  });
+
+  // The request portal keeps showing what was sent while staff edit.
+  await saveRate(staff, invoiceId, 800, [termsId]);
+  const view = await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN });
+  expect(view?.invoice.totalUsd).toBe(500);
+  expect(view?.updatePending).toBe(true);
+});
+
+test("a booking-request quote with no terms is refused before anything is sent", async () => {
+  const t = makeTest();
+  const { invoiceId } = await seedUnsentRequestQuote(t);
+  const staff = await arborStaff(t);
+
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." }),
+  ).rejects.toThrow(/terms template/);
+  expect((await invoiceOf(t, invoiceId)).clientReviewReadyAt).toBeUndefined();
+});
+
+test("copying an unsent quote's link shares it without an email", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { clientEmail: undefined });
+  const staff = await arborStaff(t);
+
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  const shared = await invoiceOf(t, invoiceId);
+  expect(shared.status).toBe("finalized");
+  expect(shared.clientReviewReadyAt).toBeTypeOf("number");
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind, r.note, r.actorName])).toEqual([
+    [1, "sent", undefined, "Sam Staff"],
+  ]);
+  expect(await emailsOf(t, "quote_updated")).toEqual([]);
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(500);
+
+  // Copying the link again later is just a copy.
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+  expect((await invoiceOf(t, invoiceId)).clientReviewReadyAt).toBe(shared.clientReviewReadyAt);
+});
+
+test("a booking-request quote can't be shared by link", async () => {
+  const t = makeTest();
+  const { invoiceId } = await seedUnsentRequestQuote(t);
+  const staff = await arborStaff(t);
+
+  await expect(staff.mutation(api.invoices.markSharedByLink, { id: invoiceId })).rejects.toThrow(/request portal/);
+  expect((await invoiceOf(t, invoiceId)).clientReviewReadyAt).toBeUndefined();
+});
+
+test("the client keeps the version they were sent until staff send a revised quote", async () => {
+  const t = makeTest();
+  const sentTerms = await seedTerms(t, "Standard");
+  const laterTerms = await seedTerms(t, "Late addition");
+  const invoiceId = await seedUnsentQuote(t, { termsIds: [sentTerms] });
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  // Staff raise the price and add terms, and save. None of it reaches the client.
+  await saveRate(staff, invoiceId, 800, [sentTerms, laterTerms]);
+
+  const stale = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(stale?.invoice.totalUsd).toBe(500);
+  expect(stale?.invoice.feesSubtotalUsd).toBe(500);
+  expect(stale?.lineItems.map((line) => [line.label, line.rateUsd, line.amountUsd])).toEqual([
+    ["Photographer", 500, 500],
+  ]);
+  expect(stale?.invoice.termsIds).toEqual([sentTerms]);
+  expect(stale?.termsAndConditionsMarkdown).toBe("Standard text");
+  expect(stale?.updatePending).toBe(true);
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toMatchObject({
+    sentNumber: 1,
+    hasUnsentChanges: true,
+  });
+
+  // Their PDF is the same version.
+  const pdf = await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true });
+  expect(pdf?.invoice.totalUsd).toBe(500);
+  expect(pdf?.lineItems.map((line) => line.amountUsd)).toEqual([500]);
+  const staffPdf = await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId });
+  expect(staffPdf?.invoice.totalUsd).toBe(800);
+
+  // They can't approve a quote that is being changed under them.
+  await expect(
+    t.mutation(api.invoices.approveByToken, { token: TOKEN, signedName: "Jordan Client", clientIsPaymentSubmitter: true }),
+  ).rejects.toThrow(/updating this quote/);
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("pending");
+
+  await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Added a second shooter." });
+
+  const fresh = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(fresh?.invoice.totalUsd).toBe(800);
+  expect(fresh?.invoice.termsIds).toEqual([sentTerms, laterTerms]);
+  expect(fresh?.updatePending).toBe(false);
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toMatchObject({
+    sentNumber: 2,
+    hasUnsentChanges: false,
+  });
+
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+  expect((await invoiceOf(t, invoiceId)).approvedTotalUsd).toBe(800);
+});
+
+test("the client's quote page never carries a package line's internal pricing", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "equipment_package",
+      order: 1,
+      label: "PA package",
+      quantity: 1,
+      rateUsd: 200,
+      amountUsd: 200,
+      packageOriginalRateUsd: 260,
+      packageExclusionDiscountUsd: 60,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(JSON.stringify(view)).not.toContain("Package price");
+  expect(view?.lineItems.find((line) => line.label === "PA package")?.detailNote).toBeUndefined();
+});
+
+test("withdrawing a sent quote closes the client's link until the next send", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  await t.mutation(api.invoices.recordPublicQuoteView, { token: TOKEN });
+
+  await staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId });
+
+  const withdrawn = await invoiceOf(t, invoiceId);
+  expect(withdrawn.status).toBe("draft");
+  expect(withdrawn.clientReviewReadyAt).toBeUndefined();
+  expect(quoteSentAt(withdrawn)).toBeNull();
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN })).toBeNull();
+  await expect(
+    t.mutation(api.invoices.approveByToken, { token: TOKEN, signedName: "Jordan Client", clientIsPaymentSubmitter: true }),
+  ).rejects.toThrow(/Quote not found/);
+  // The history keeps what they were sent.
+  expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Back to you." });
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(500);
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind])).toEqual([
+    [1, "sent"],
+    [2, "sent"],
+  ]);
+});
+
+test("a void quote and an approved standalone quote can't be withdrawn", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+
+  await expect(staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId })).rejects.toThrow(
+    /Reset the approval/,
+  );
+  await staff.mutation(api.invoices.voidInvoice, { id: invoiceId });
+  await expect(staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId })).rejects.toThrow(/void/);
+  expect((await invoiceOf(t, invoiceId)).status).toBe("void");
+});
+
+test("quotes shared before sends were recorded still count as sent", () => {
+  const base = { status: "draft" as const, createdAt: 1000 };
+  expect(quoteSentAt(base)).toBeNull();
+  expect(quoteSentAt({ ...base, clientReviewReadyAt: 5000 })).toBe(5000);
+  // Standalone: published, approved, or a link someone opened.
+  expect(quoteSentAt({ ...base, status: "finalized" })).toBe(1000);
+  expect(quoteSentAt({ ...base, approvedAt: 3000 })).toBe(3000);
+  expect(quoteSentAt({ ...base, publicQuoteOpenCount: 2, publicQuoteLastOpenedAt: 4000 })).toBe(4000);
+  // A booking-request quote is on the portal or it isn't.
+  const requestId = "request" as Id<"eventRequests">;
+  expect(quoteSentAt({ ...base, status: "finalized", sourceEventRequestId: requestId })).toBeNull();
+  expect(quoteSentAt({ ...base, sourceEventRequestId: requestId, clientReviewReadyAt: 5000 })).toBe(5000);
+});
+
+test("a quote shared before sends were recorded is served as it stands", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { status: "finalized" });
+  const staff = await arborStaff(t);
+
+  // No sent version exists to hold a copy, so an edit shows right away, as it did before.
+  await saveRate(staff, invoiceId, 800);
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(view?.invoice.totalUsd).toBe(800);
+  expect(view?.updatePending).toBe(false);
+
+  // Its next send starts the copy.
+  await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Updated." });
+  await saveRate(staff, invoiceId, 900);
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(800);
+});
+
+test("a booking-request draft starts with the default terms, so its first send goes through", async () => {
+  const t = makeTest();
+  const standard = await seedTerms(t, "Standard", { isDefault: true });
+  const cancellation = await seedTerms(t, "Cancellation", { isDefault: true });
+  await seedTerms(t, "Discount Terms");
+  await seedTerms(t, "Retired default", { isDefault: true, active: false });
+  const requestId = await seedRequest(t, { requestNumber: "ALREQ-SENDLC3" });
+  const staff = await arborStaff(t);
+
+  const invoiceId = await t.run(async (ctx) => {
+    await ctx.db.patch(requestId, { publicToken: REQUEST_TOKEN, submittedAt: Date.now() });
+    const request = (await ctx.db.get(requestId))!;
+    const created = await createDraftInvoiceFromBookingRequest(ctx, {
+      request,
+      managerUserId: "manager",
+      managerName: "Alex Manager",
+    });
+    await ctx.db.patch(requestId, { linkedInvoiceId: created.invoiceId });
+    return created.invoiceId;
+  });
+
+  // Label order, active defaults only.
+  expect((await invoiceOf(t, invoiceId)).termsIds).toEqual([cancellation, standard]);
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  expect((await invoiceOf(t, invoiceId)).status).toBe("finalized");
+});
+
+test("with no default terms a booking-request draft starts with none", async () => {
+  const t = makeTest();
+  await seedTerms(t, "Standard");
+  const requestId = await seedRequest(t, { requestNumber: "ALREQ-SENDLC4" });
+
+  const invoiceId = await t.run(async (ctx) => {
+    const request = (await ctx.db.get(requestId))!;
+    return (
+      await createDraftInvoiceFromBookingRequest(ctx, {
+        request,
+        managerUserId: "manager",
+        managerName: "Alex Manager",
+      })
+    ).invoiceId;
+  });
+
+  expect((await invoiceOf(t, invoiceId)).termsIds).toBeUndefined();
+});
+
+test("the default flag is saved on a terms template", async () => {
+  const t = makeTest();
+  const termsId = await seedTerms(t, "Standard");
+  const staff = await arborStaff(t);
+
+  await staff.mutation(api.invoiceTerms.update, { id: termsId, isDefault: true });
+  expect((await staff.query(api.invoiceTerms.list, { activeOnly: true })).map((row) => [row.label, row.isDefault])).toEqual([
+    ["Standard", true],
+  ]);
+  await staff.mutation(api.invoiceTerms.update, { id: termsId, isDefault: false });
+  expect((await staff.query(api.invoiceTerms.list, { activeOnly: true }))[0]?.isDefault).toBe(false);
+});

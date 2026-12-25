@@ -1,9 +1,10 @@
 import type { Tone } from "@/components/page-header";
 
 /**
- * Where an invoice sits, from draft to paid, as one value. Derived from the
- * invoice status, the client's approval and the payment status the list query
- * resolves, so every surface (list, side panel, filter chips) agrees.
+ * Where an invoice sits, from not sent to paid, as one value. Derived from
+ * whether the client has the quote, their approval and the payment status the
+ * list query resolves, so every surface (list, side panel, filter chips)
+ * agrees. `draft` is a quote the client hasn't been sent.
  */
 export type InvoiceLifecycle =
   | "draft"
@@ -18,7 +19,7 @@ export type InvoiceLifecycle =
   | "void";
 
 export const LIFECYCLE_OPTIONS: { value: InvoiceLifecycle; label: string }[] = [
-  { value: "draft", label: "Draft" },
+  { value: "draft", label: "Not sent" },
   { value: "awaiting_approval", label: "Awaiting approval" },
   { value: "changes_requested", label: "Changes requested" },
   { value: "estimate", label: "Approved estimate" },
@@ -45,13 +46,17 @@ const LIFECYCLE_TONES: Record<InvoiceLifecycle, Tone> = {
 
 export function invoiceLifecycle(invoice: {
   status: string;
+  /** The server's `quoteSentAt`: null while the client has never been sent the quote. */
+  sentAt: number | null;
   clientApprovalStatus?: string;
   paymentStatus?: InvoiceLifecycle | null;
 }): InvoiceLifecycle {
   if (invoice.status === "void") return "void";
-  if (invoice.status === "draft") return "draft";
+  // The client's answer counts whatever the status field says: a sent quote
+  // may still be `draft` if it was shared before sends were recorded.
   if (invoice.paymentStatus) return invoice.paymentStatus;
   if (invoice.clientApprovalStatus === "changes_requested") return "changes_requested";
+  if (invoice.sentAt === null) return "draft";
   return "awaiting_approval";
 }
 
@@ -76,7 +81,7 @@ export const INVOICE_GROUPS: {
     id: "needs_you",
     label: "Needs you",
     description:
-      "Drafts to finish, changes to make, final invoices to send after events, proof to verify, and overdue payments to chase.",
+      "Quotes to send, changes to make, final invoices to send after events, proof to verify, and overdue payments to chase.",
     stages: ["draft", "changes_requested", "ready_to_finalize", "proof_received", "overdue"],
   },
   {

@@ -10,6 +10,7 @@ import { TextFormField } from "@/components/forms/text-form-field";
 import { TextareaFormField } from "@/components/forms/textarea-form-field";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAppDialog } from "@/components/ui/app-dialog";
@@ -311,6 +312,7 @@ function TermsRow({
     version: string;
     markdown: string;
     active: boolean;
+    isDefault?: boolean;
   };
 }) {
   const updateTerms = useMutation(api.invoiceTerms.update);
@@ -359,6 +361,20 @@ function TermsRow({
           ) : null}
         </form>
       </Form>
+      <div className="mt-2 flex items-center gap-2">
+        <Checkbox
+          id={`terms-default-${term._id}`}
+          data-testid="terms-default-toggle"
+          checked={Boolean(term.isDefault)}
+          disabled={!term.active}
+          onCheckedChange={(checked) =>
+            void form.runMutation(() => updateTerms({ id: term._id, isDefault: checked === true }))
+          }
+        />
+        <Label htmlFor={`terms-default-${term._id}`} className="cursor-pointer font-normal">
+          Default on new quotes
+        </Label>
+      </div>
       <div className="mt-2 flex gap-2">
         <Button
           type="button"

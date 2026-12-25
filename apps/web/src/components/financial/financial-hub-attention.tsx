@@ -197,13 +197,13 @@ export function FinancialHubAttention() {
     const awaiting = rows
       .filter(
         (invoice) =>
-          invoice.status === "finalized" &&
+          invoice.status !== "void" &&
           (invoice.clientApprovalStatus ?? "pending") === "pending" &&
-          invoice.clientReviewReadyAt != null,
+          invoice.sentAt != null,
       )
-      .sort((a, b) => (a.clientReviewReadyAt ?? 0) - (b.clientReviewReadyAt ?? 0));
+      .sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0));
     const changes = rows
-      .filter((invoice) => invoice.clientApprovalStatus === "changes_requested")
+      .filter((invoice) => invoice.status !== "void" && invoice.clientApprovalStatus === "changes_requested")
       .sort((a, b) => (a.changesRequestedAt ?? 0) - (b.changesRequestedAt ?? 0));
 
     const toItem = (invoice: InvoiceRow, at: number): AttentionItem => ({
@@ -225,7 +225,7 @@ export function FinancialHubAttention() {
         emptyLabel: "No quotes are waiting on the client.",
         items: awaiting
           .slice(0, 3)
-          .map((invoice) => toItem(invoice, invoice.clientReviewReadyAt ?? nowMs)),
+          .map((invoice) => toItem(invoice, invoice.sentAt ?? nowMs)),
       },
       {
         key: "changes-requested",

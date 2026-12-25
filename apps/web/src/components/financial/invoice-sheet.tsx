@@ -104,6 +104,7 @@ function InvoiceSheetBody({
   const paymentStatus = payment ? PAYMENT_STATUS[payment.status] : undefined;
   const lifecycle = invoiceLifecycle({
     status: invoice.status,
+    sentAt: data.send.sentAt,
     clientApprovalStatus: invoice.clientApprovalStatus,
     paymentStatus: paymentStatus?.lifecycle ?? null,
   });

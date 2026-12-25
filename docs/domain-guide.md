@@ -779,10 +779,11 @@ Update `YEARS` there when the Registrar publishes new dates.
    work in progress (or creating a draft quote + tentative event via
    `convertToEvent`) moves the request to `action_required`.
 3. Staff use **Send quote to client** (`markReadyForClientReview`) with a
-   required personal message. That finalizes the quote, emails
+   required personal message. That marks the quote sent, emails
    `booking_quote_ready` (PDF attached; Reply-To = the booking address, CC =
    `arborlive@stanford.edu` + the quote's manager), sets `clientReviewReadyAt`, and moves the
-   request to `pending_client`.
+   request to `pending_client`. The draft starts with the default terms (see
+   "Sending a quote"), so this first send doesn't wait on terms.
 4. The requester tracks status and approves/requests changes on the quote via
    their token URL — no account needed. Client approval sets the request to
    `converted` (event going ahead). Change requests or withdrawing the quote
@@ -795,8 +796,44 @@ Update `YEARS` there when the Registrar publishes new dates.
   `ALINV-` + 7-char nanoid (requests use `ALREQ-`).
 - Lifecycle: `draft` → `finalized` (→ `void`, reversible via unvoid), with a parallel
   `clientApprovalStatus`: `pending` → `approved` / `changes_requested`.
+  Staff see these as **Not sent / Sent / Void**; "Finalize" is only the billing
+  step after the event (see "Estimate → final invoice").
   Voided invoices are hidden from the default Active list filter. Staff can void
   from the invoice list or editor (e.g. cancelled events).
+- **Sending a quote.** Every quote has one first send, and one sent state.
+  - **Send quote to client** (`markReadyForClientReview`) works for both kinds.
+    A booking-request quote goes on the request portal; any other quote is
+    emailed with its link (`quote_updated`, "Your quote" subject). Both end
+    `finalized` with `clientReviewReadyAt` set and a `sent` version.
+  - **Copy quote link** on a never-sent standalone quote is a send too
+    (`markSharedByLink`): staff share links over text. It asks once, then marks
+    the quote sent with a `sent` version and no email.
+  - Read the state with `quoteSentAt` (`lib/quoteSendState.ts`), never the
+    status field alone. Standalone quotes shared before sends were recorded
+    have no `clientReviewReadyAt`; they count as sent when `finalized`,
+    approved, or once their link was opened. The invoice list and the Ops
+    Center panel use it for "Not sent", "Awaiting approval" and "Changes
+    requested".
+  - **The client sees what was sent.** An unsent quote's link doesn't open.
+    Before approval, the client pages and their PDF show the newest version
+    the client was sent (`loadClientQuoteCopy`, `lib/quoteClientCopy.ts`):
+    lines, totals and terms. Edits staff save after that stay private until
+    **Send revised quote**. While such edits wait, the client sees "we're
+    updating this quote" and can't approve (`QUOTE_UPDATE_PENDING`); the editor
+    says which version they still see. Once approved the quote is served live,
+    since every change then needs an approval decision. Versions recorded
+    before this hold amounts only, so those quotes are served live until their
+    next send.
+  - **Withdraw** (`withdrawFromClientReview`, either kind, or picking "Not
+    sent" in the status pill) asks first: the client loses access until the
+    next send. Editing and sending a revised quote is the normal way to change
+    a sent quote. An approved standalone quote resets its approval first.
+  - **Default terms.** Terms templates have an `isDefault` flag (Ops Center →
+    Settings, "Default on new quotes"). New quotes start with the active
+    defaults: booking-request drafts and series drafts on the server
+    (`defaultTermsIds`), blank quotes in the editor. Terms are required to
+    send a booking-request quote; when none is picked the editor lists it next
+    to Send, with a one-click "Use default terms".
   Default due date is first linked event start (Day 1) + 30 days; staff can
   override, then resync.
 - An event can link more than one invoice. `events.invoiceId` is the primary:
@@ -876,9 +913,10 @@ Update `YEARS` there when the Registrar publishes new dates.
     `resyncEquipmentFromPullList` refuse to change an approved quote, and point
     to the editor.
   - The editor autosaves only unsent drafts. Once a quote is sent or approved,
-    saves are explicit, and a save that needs a decision opens the
-    approved-change dialog (`previewApprovedChange` shows the diff). Cancel
-    saves nothing.
+    saves are explicit. On a sent quote a save is private until the next send
+    (see "Sending a quote"); on an approved one, a save that needs a decision
+    opens the approved-change dialog (`previewApprovedChange` shows the diff).
+    Cancel saves nothing.
   - Quotes approved before versions existed get an approved version snapshotted
     at their first later change (`recordedLate`).
   - Versions show in the editor (Versions card) and in the client portal (Quote
@@ -898,12 +936,12 @@ Update `YEARS` there when the Registrar publishes new dates.
     on the portal (`booking_quote_ready`); others get `quote_updated` with
     `reason: "changes_requested"`. Resending unchanged is allowed, with a reply.
   - Staff can also **Send revised quote** with no request open: the same
-    mutation on a pending quote the client already has (request-portal quotes
-    must be on the portal). It saves a `sent` version; standalone quotes get
-    `quote_updated` with `reason: "revised"`, compared against the latest
-    version of any kind (none on the first send, which gets a "Your quote"
-    subject). Sends need a live link to the client (and, standalone, a client
-    email); `revisedQuotePreview` returns why as `blocked`.
+    mutation on a pending quote the client already has (`quoteSentAt`; a
+    never-sent quote goes through its first send instead). It saves a `sent`
+    version; standalone quotes get `quote_updated` with `reason: "revised"`,
+    compared against the latest version of any kind. Sends need a live link to
+    the client (and, standalone, a client email); `revisedQuotePreview`
+    returns why as `blocked`.
     Approved quotes are refused and go through the editor's re-approval.
   - `resetApprovalToPending` refuses an open change request, so a request is
     never cleared silently. Requests made before this were backfilled
@@ -928,7 +966,7 @@ Update `YEARS` there when the Registrar publishes new dates.
     (event over; under "Needs you").
   - The portal and the PDF say "Estimate" and ask clients not to pay until
     then.
-  - This is not `status: "finalized"`, which means sent/published.
+  - This is not `status: "finalized"`, which means sent to the client.
   - Quotes approved before this change keep payment open (migration
     `keepPaymentOpenForApprovedQuotes`).
 - **Payment proof**: once payment opens (above), payers submit payment evidence

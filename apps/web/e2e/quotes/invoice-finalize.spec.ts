@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { pollConvex } from "../helpers/convex";
-import { addInvoiceLine, invoiceEditorHeading } from "../helpers/invoice";
+import { addInvoiceLine, invoiceEditorHeading, shareQuoteByLink } from "../helpers/invoice";
 
 test.describe("staff invoice create", () => {
   test("admin creates draft invoice and public quote link works", async ({ page }) => {
@@ -45,6 +45,8 @@ test.describe("staff invoice create", () => {
     expect(state.invoiceNumber).toMatch(/^ALINV-/);
     expect(state.publicPath).toBeTruthy();
 
+    // The link opens for the client once the quote is shared.
+    await shareQuoteByLink(page);
     await page.goto(`${state.publicPath!}?tab=quote`);
     await expect(page.getByText(/Terms & conditions/i).first()).toBeVisible({ timeout: 25_000 });
   });

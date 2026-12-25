@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { acceptAppDialog, dismissAppDialog } from "../helpers/auth";
 import { pollConvex } from "../helpers/convex";
 import { e2eEnv } from "../helpers/env";
-import { createDraftInvoiceWithArtistLine } from "../helpers/invoice";
+import { createDraftInvoiceWithArtistLine, shareQuoteByLink } from "../helpers/invoice";
 
 type EditorState = {
   publicApprovalToken: string | null;
@@ -34,6 +34,8 @@ test.describe("invoice approval token regeneration", () => {
     // Standalone quotes get the approval-link card, not the request portal.
     await expect(page.getByTestId("invoice-quote-approval")).toBeVisible({ timeout: 25_000 });
     await expect(page.getByTestId("invoice-request-portal")).toHaveCount(0);
+    // The link field only shows once the client can open the link.
+    await shareQuoteByLink(page);
 
     const before = await pollConvex<EditorState>(
       "e2eHelpers:getInvoiceEditorState",

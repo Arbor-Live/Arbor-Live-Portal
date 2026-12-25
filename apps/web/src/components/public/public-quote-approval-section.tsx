@@ -68,11 +68,14 @@ export function PublicQuoteApprovalSection({
   invoice,
   termsAndConditionsMarkdown,
   termsVersion,
+  updatePending = false,
   onApprove,
 }: {
   invoice: InvoiceApprovalState;
   termsAndConditionsMarkdown: string;
   termsVersion: string;
+  /** Staff are changing the quote: approving waits for the version they send next. */
+  updatePending?: boolean;
   onApprove: (values: PublicQuoteApprovalFormValues) => Promise<void>;
 }) {
   const pending = invoice.clientApprovalStatus === "pending";
@@ -122,7 +125,13 @@ export function PublicQuoteApprovalSection({
           </Alert>
         ) : null}
 
-        {pending ? (
+        {pending && updatePending ? (
+          <Alert data-testid="public-quote-update-pending">
+            <AlertDescription>
+              We&apos;re updating this quote. We&apos;ll email you the new version to approve.
+            </AlertDescription>
+          </Alert>
+        ) : pending ? (
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 border-t pt-4">
               <p className="text-muted-foreground">

@@ -513,6 +513,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
                   invoice={quoteData.invoice}
                   termsAndConditionsMarkdown={quoteData.termsAndConditionsMarkdown}
                   termsVersion={quoteData.termsVersion}
+                  updatePending={quoteData.updatePending}
                   onApprove={handleApprove}
                 />
 

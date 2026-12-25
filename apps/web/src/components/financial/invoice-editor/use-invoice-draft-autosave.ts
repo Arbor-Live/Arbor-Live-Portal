@@ -8,8 +8,8 @@ type AutosaveInvoiceData = {
   invoice: {
     status: string;
     clientApprovalStatus?: string | null;
-    clientReviewReadyAt?: number | null;
   };
+  send: { sentAt: number | null };
 };
 
 export function useInvoiceDraftAutosave({
@@ -33,14 +33,14 @@ export function useInvoiceDraftAutosave({
   saving: boolean;
   saveStatus: "idle" | "saving" | "saved" | "error";
 }) {
-  // Autosave only while the quote is an unsent draft. Once the client can see
-  // it (sent, or approved), every change is an explicit save.
+  // Autosave only while the quote is an unsent draft. Once the client has it
+  // (sent, or approved), every change is an explicit save.
   const invoiceDoc = invoiceData?.invoice;
   const autosaveEnabled = Boolean(
     invoiceDoc &&
       invoiceDoc.status === "draft" &&
       (invoiceDoc.clientApprovalStatus ?? "pending") !== "approved" &&
-      !invoiceDoc.clientReviewReadyAt,
+      invoiceData.send.sentAt === null,
   );
 
   useEffect(() => {

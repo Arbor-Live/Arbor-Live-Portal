@@ -12,6 +12,7 @@ import {
   CalendarCheckIcon,
   CalendarDotsIcon,
   ChatTextIcon,
+  CircleIcon,
   CopyIcon,
   EnvelopeSimpleIcon,
   FilePdfIcon,
@@ -38,10 +39,12 @@ import { formatDate, formatDateTime, pacificDateAndTimeToMs } from "@/lib/format
 import { notify } from "@/lib/notify";
 import {
   CLIENT_APPROVAL_LABELS,
-  INVOICE_STATUS_LABELS,
+  SEND_STAGE_LABELS,
   clientApprovalTone,
-  invoiceStatusTone,
+  quoteSendStage,
+  sendStageTone,
   type InvoiceStatus,
+  type QuoteSendStage,
 } from "./invoice-status";
 import { InvoiceBillingState } from "./invoice-billing-state";
 import { RevisedQuoteSheet } from "./revised-quote-sheet";
@@ -72,8 +75,8 @@ function useOrigin() {
 }
 
 /**
- * The quote's header: invoice number, status, who it's for and when it's due,
- * the one next step (send to the client, or copy the quote link), and the
+ * The quote's header: invoice number, whether the client has it, who it's for
+ * and when it's due, the one next step (send it to the client), and the
  * secondary actions in `⋯`. The workflow strip under it holds the client link
  * and the approval state.
  */
@@ -97,10 +100,10 @@ export function InvoiceEditorHeader({
   const duplicateInvoice = useMutation(api.invoices.duplicate);
   const voidInvoice = useMutation(api.invoices.voidInvoice);
   const unvoidInvoice = useMutation(api.invoices.unvoidInvoice);
-  const finalizeInvoice = useMutation(api.invoices.finalize);
   const withdrawFromClientReview = useMutation(api.invoices.withdrawFromClientReview);
   const recalculateSeriesEquipmentLines = useMutation(api.invoices.recalculateSeriesEquipmentLines);
   const markReadyForClientReview = useMutation(api.invoices.markReadyForClientReview);
+  const markSharedByLink = useMutation(api.invoices.markSharedByLink);
   const deleteInvoiceAdmin = useMutation(api.adminDeletes.deleteInvoiceAdmin);
   const deletePreview = useQuery(
     api.adminDeletes.previewInvoiceDeletion,
@@ -108,10 +111,34 @@ export function InvoiceEditorHeader({
   );
 
   const status: InvoiceStatus = invoice?.status ?? "draft";
+  const stage = quoteSendStage({ status }, draft.send?.sentAt);
   const approval = invoice?.clientApprovalStatus ?? "pending";
   const isRequestLinked = Boolean(invoice?.sourceEventRequestId);
-  const onRequestPortal = Boolean(invoice?.clientReviewReadyAt);
   const quoteUrl = draft.approvalToken && origin ? `${origin}/event/${draft.approvalToken}` : "";
+  const clientEmail = (isRequestLinked ? sourceRequest?.email : fields.clientEmail)?.trim() ?? "";
+  const defaultTermsIds = (draft.termsCatalog ?? []).filter((terms) => terms.isDefault).map((terms) => terms._id);
+
+  // What still stands between this quote and its first send, shown next to Send.
+  const sendChecklist: SendChecklistItem[] = [];
+  if (stage === "not_sent") {
+    if (isRequestLinked && fields.termsIds.length === 0) {
+      sendChecklist.push({
+        key: "terms",
+        label: "Pick a terms template",
+        ...(defaultTermsIds.length > 0
+          ? { action: { label: "Use default terms", run: () => draft.setField("termsIds", defaultTermsIds) } }
+          : {}),
+      });
+    }
+    if (!clientEmail && (!isRequestLinked || sourceRequest !== undefined)) {
+      sendChecklist.push({
+        key: "email",
+        label: isRequestLinked
+          ? "The booking request has no client email"
+          : "Add the client's email (Client, Billing details) to send it, or copy the quote link to share it yourself",
+      });
+    }
+  }
 
   async function run(action: () => Promise<unknown>, success: string, failure: string) {
     try {
@@ -143,59 +170,51 @@ export function InvoiceEditorHeader({
 
   async function handleWithdraw() {
     if (!activeInvoiceId) return;
+    const confirmed = await confirm({
+      title: `Withdraw ${invoice?.invoiceNumber ?? "this quote"}?`,
+      description:
+        "The client loses access to the quote until you send it again. To change it, edit it and use Send revised quote instead.",
+      confirmLabel: "Withdraw",
+      destructive: true,
+    });
+    if (!confirmed) return;
     await run(
       () => withdrawFromClientReview({ id: activeInvoiceId }),
-      "Quote withdrawn from the request portal for editing.",
+      "Quote withdrawn. The client can't open it until you send it again.",
       "Could not withdraw the quote.",
     );
   }
 
-  async function changeStatus(next: InvoiceStatus) {
-    if (!activeInvoiceId || next === status) return;
+  async function changeStage(next: QuoteSendStage) {
+    if (!activeInvoiceId || next === stage) return;
     if (next === "void") return handleVoid();
-    if (status === "void") return handleUnvoid();
-    if (next === "finalized") {
-      // A standalone quote can't go back to draft from here, so ask first.
-      const confirmed = await confirm({
-        title: `Finalize ${invoice?.invoiceNumber ?? "this invoice"}?`,
-        description: "It moves out of draft. Only voiding moves it again.",
-        confirmLabel: "Finalize",
-      });
-      if (!confirmed) return;
-      await run(() => finalizeInvoice({ id: activeInvoiceId }), "Invoice finalized.", "Could not finalize the invoice.");
-      return;
-    }
-    if (next === "draft" && onRequestPortal) return handleWithdraw();
+    if (stage === "void") return handleUnvoid();
+    if (next === "sent") return openSendSheet();
+    return handleWithdraw();
   }
 
-  // Only offer moves the backend supports. Unvoid restores to finalized when
-  // the quote was already out or approved, otherwise to draft.
-  const restoredStatus: InvoiceStatus =
+  // Only offer moves the backend supports. Unvoid restores a quote the client
+  // already had to sent, any other to not sent.
+  const restoredStage: QuoteSendStage =
     invoice?.clientReviewReadyAt || invoice?.approvedAt || invoice?.paymentReceivedAt || approval === "approved"
-      ? "finalized"
-      : "draft";
-  const reachable: InvoiceStatus[] =
-    status === "void"
-      ? ["void", restoredStatus]
-      : status === "finalized"
-        ? [...(onRequestPortal ? (["draft"] as const) : []), "finalized", "void"]
-        : [
-            "draft",
-            // Booking-request quotes are finalized by sending them to the client.
-            ...(isRequestLinked ? [] : (["finalized"] as const)),
-            "void",
-          ];
-  const statusOptions = reachable.map((value) => ({
+      ? "sent"
+      : "not_sent";
+  // An approved standalone quote resets its approval before it can be withdrawn.
+  const canWithdraw = stage === "sent" && (isRequestLinked || approval !== "approved");
+  const reachable: QuoteSendStage[] =
+    stage === "void"
+      ? ["void", restoredStage]
+      : stage === "sent"
+        ? [...(canWithdraw ? (["not_sent"] as const) : []), "sent", "void"]
+        : ["not_sent", "sent", "void"];
+  const stageOptions = reachable.map((value) => ({
     value,
-    label: INVOICE_STATUS_LABELS[value],
-    tone: invoiceStatusTone(value),
+    label: SEND_STAGE_LABELS[value],
+    tone: sendStageTone(value),
   }));
 
   async function sendQuoteToClient(clientMessage: string, sendAs: SendAsArgs) {
     if (!activeInvoiceId) return;
-    if (fields.termsIds.length === 0) {
-      throw new Error("Select at least one terms template before sending.");
-    }
     setSendingQuote(true);
     try {
       if (draft.isDraftDirty) {
@@ -203,7 +222,11 @@ export function InvoiceEditorHeader({
         if (!saved) throw new Error("Save the quote before sending.");
       }
       await markReadyForClientReview({ id: activeInvoiceId, clientMessage, ...sendAs });
-      notify.success("Quote emailed to the client and marked ready on the request portal.");
+      notify.success(
+        isRequestLinked
+          ? "Quote emailed to the client and marked ready on the request portal."
+          : "Quote emailed to the client.",
+      );
     } catch (error) {
       throw new Error(getConvexErrorMessage(error, "Failed to send quote email."));
     } finally {
@@ -212,11 +235,50 @@ export function InvoiceEditorHeader({
   }
 
   function openSendSheet() {
-    if (fields.termsIds.length === 0) {
-      notify.error("Select at least one terms template before sending.");
+    if (sendChecklist.length > 0) {
+      notify.error(`${sendChecklist[0]!.label} before sending.`);
       return;
     }
     setSendSheet((current) => ({ open: true, key: current.key + 1 }));
+  }
+
+  /**
+   * Copying a never-sent quote's link is how staff share it over text, so it
+   * counts as sending it: confirm, copy, then mark it sent.
+   */
+  async function copyQuoteLink() {
+    if (!activeInvoiceId || !quoteUrl) return;
+    if (stage !== "not_sent") {
+      await copyToClipboard(quoteUrl, "Quote link copied to clipboard.");
+      return;
+    }
+    const confirmed = await confirm({
+      title: "Share this quote?",
+      description: "Copying the link marks the quote as sent. The client sees it as it is now.",
+      confirmLabel: "Copy link",
+    });
+    if (!confirmed) return;
+    // Copy first: browsers only allow it right after the click.
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(quoteUrl);
+    } catch {
+      copied = false;
+    }
+    try {
+      if (draft.isDraftDirty) {
+        const saved = await draft.persistDraft();
+        if (!saved) throw new Error("Save the quote before sharing it.");
+      }
+      await markSharedByLink({ id: activeInvoiceId });
+    } catch (error) {
+      notify.error(
+        getConvexErrorMessage(error, "Could not mark the quote as sent, so the link won't open for the client yet."),
+      );
+      return;
+    }
+    if (copied) notify.success("Link copied. The quote is marked as sent.");
+    else notify.warning("Marked as sent, but the link couldn't be copied. Copy it from the Quote link field.");
   }
 
   const hostName =
@@ -236,31 +298,36 @@ export function InvoiceEditorHeader({
         ? "Add line items and pick the client. Saving gives the quote its number and a client link."
         : undefined;
 
-  const primaryAction = !activeInvoiceId ? null : isRequestLinked ? (
-    onRequestPortal ? null : (
+  const copyLinkButton =
+    isRequestLinked || status === "void" ? null : (
       <Button
-        data-testid="invoice-send-quote-to-client"
+        data-testid="invoice-copy-quote-link"
         type="button"
         size="sm"
-        disabled={!sourceRequest?.email || status === "void"}
-        title={fields.termsIds.length === 0 ? "Select at least one terms template first" : undefined}
-        onClick={openSendSheet}
+        variant="outline"
+        disabled={!quoteUrl}
+        onClick={() => void copyQuoteLink()}
       >
-        <EnvelopeSimpleIcon />
-        Send quote to client
+        <CopyIcon />
+        Copy quote link
       </Button>
-    )
-  ) : (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      disabled={!quoteUrl}
-      onClick={() => void copyToClipboard(quoteUrl, "Quote link copied to clipboard.")}
-    >
-      <CopyIcon />
-      Copy quote link
-    </Button>
+    );
+  const primaryAction = !activeInvoiceId || !invoice ? null : (
+    <>
+      {copyLinkButton}
+      {stage === "not_sent" ? (
+        <Button
+          data-testid="invoice-send-quote-to-client"
+          type="button"
+          size="sm"
+          disabled={sendChecklist.length > 0}
+          onClick={openSendSheet}
+        >
+          <EnvelopeSimpleIcon />
+          Send quote to client
+        </Button>
+      ) : null}
+    </>
   );
 
   const menu = activeInvoiceId ? (
@@ -356,12 +423,12 @@ export function InvoiceEditorHeader({
           invoice ? (
             <>
               <StatusPillSelect
-                value={status}
-                options={statusOptions}
-                onChange={(next) => void changeStatus(next)}
+                value={stage}
+                options={stageOptions}
+                onChange={(next) => void changeStage(next)}
                 label="Invoice status"
               />
-              {status !== "void" ? (
+              {stage === "sent" || (stage === "not_sent" && approval !== "pending") ? (
                 <StatusPill tone={clientApprovalTone(approval)}>
                   <span data-testid="invoice-approval-status">{CLIENT_APPROVAL_LABELS[approval]}</span>
                 </StatusPill>
@@ -419,13 +486,14 @@ export function InvoiceEditorHeader({
           <InvoiceWorkflowStrip
             draft={draft}
             isRequestLinked={isRequestLinked}
-            onRequestPortal={onRequestPortal}
+            stage={stage}
             requestPortalUrl={
               sourceRequest?.publicToken ? `${origin}/request/track/${sourceRequest.publicToken}` : ""
             }
             quoteUrl={quoteUrl}
-            clientEmail={(isRequestLinked ? sourceRequest?.email : invoice.clientEmail) ?? ""}
-            onWithdraw={() => void handleWithdraw()}
+            clientEmail={clientEmail}
+            sendChecklist={sendChecklist}
+            onWithdraw={canWithdraw ? () => void handleWithdraw() : null}
           />
         ) : null}
       </PageHeader>
@@ -435,7 +503,8 @@ export function InvoiceEditorHeader({
         open={sendSheet.open}
         onOpenChange={(open) => setSendSheet((current) => ({ ...current, open }))}
         invoiceId={activeInvoiceId}
-        toEmail={sourceRequest?.email ?? ""}
+        toEmail={clientEmail}
+        onRequestPortal={isRequestLinked}
         manager={formManager(fields)}
         sending={sendingQuote}
         onSend={sendQuoteToClient}
@@ -456,27 +525,31 @@ export function InvoiceEditorHeader({
   );
 }
 
+type SendChecklistItem = { key: string; label: string; action?: { label: string; run: () => void } };
+
 /**
- * Where the quote is with the client: the link they use, whether it's out for
- * review, and what they said. Replaces the old Request portal / Quote approval
- * sidebar cards.
+ * Where the quote is with the client: the link they use, whether they have
+ * it, what still blocks a first send, and what they said.
  */
 function InvoiceWorkflowStrip({
   draft,
   isRequestLinked,
-  onRequestPortal,
+  stage,
   requestPortalUrl,
   quoteUrl,
   clientEmail,
+  sendChecklist,
   onWithdraw,
 }: {
   draft: InvoiceDraft;
   isRequestLinked: boolean;
-  onRequestPortal: boolean;
+  stage: QuoteSendStage;
   requestPortalUrl: string;
   quoteUrl: string;
   clientEmail: string;
-  onWithdraw: () => void;
+  sendChecklist: SendChecklistItem[];
+  /** Null when this quote can't be withdrawn. */
+  onWithdraw: (() => void) | null;
 }) {
   const { confirm } = useAppDialog();
   const regeneratePublicApprovalToken = useMutation(api.invoices.regeneratePublicApprovalToken);
@@ -487,9 +560,10 @@ function InvoiceWorkflowStrip({
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;
   const approval = invoice.clientApprovalStatus ?? "pending";
-  const canSendRevised =
-    invoice.status !== "void" && approval !== "approved" && (!isRequestLinked || onRequestPortal);
+  const isSent = stage === "sent";
+  const canSendRevised = isSent && approval !== "approved";
   const offerRevision = approval === "pending" && canSendRevised;
+  const hasUnsentChanges = canSendRevised && Boolean(draft.send?.hasUnsentChanges);
   const openRevisedSheet = () => setReplySheet((current) => ({ open: true, key: current.key + 1 }));
 
   async function sendReply(message: string, sendAs: SendAsArgs) {
@@ -542,6 +616,8 @@ function InvoiceWorkflowStrip({
 
   const linkLabel = isRequestLinked ? "Request portal" : "Quote link";
   const linkUrl = isRequestLinked ? requestPortalUrl : quoteUrl;
+  // A standalone quote's link only opens once the quote is sent, so it isn't offered before.
+  const linkOpens = isRequestLinked || isSent;
 
   return (
     <div className="space-y-2 border bg-muted/20 px-3 py-2.5 text-sm" data-testid="invoice-workflow">
@@ -550,13 +626,19 @@ function InvoiceWorkflowStrip({
         data-testid={isRequestLinked ? "invoice-request-portal" : "invoice-quote-approval"}
       >
         <span className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">{linkLabel}</span>
-        <Input
-          readOnly
-          aria-label={linkLabel}
-          data-testid={isRequestLinked ? "invoice-request-portal-link" : "invoice-approval-link"}
-          className="h-8 min-w-0 flex-1 basis-64 bg-background font-mono text-xs"
-          value={linkUrl || (isRequestLinked ? "Save to load portal link." : "Save draft to generate link.")}
-        />
+        {linkOpens ? (
+          <Input
+            readOnly
+            aria-label={linkLabel}
+            data-testid={isRequestLinked ? "invoice-request-portal-link" : "invoice-approval-link"}
+            className="h-8 min-w-0 flex-1 basis-64 bg-background font-mono text-xs"
+            value={linkUrl || (isRequestLinked ? "Save to load portal link." : "Save draft to generate link.")}
+          />
+        ) : (
+          <span className="min-w-0 flex-1 basis-64 text-muted-foreground" data-testid="invoice-link-not-open">
+            Opens for the client once you send the quote or copy its link.
+          </span>
+        )}
         {isRequestLinked ? (
           <Button
             type="button"
@@ -568,39 +650,71 @@ function InvoiceWorkflowStrip({
             <CopyIcon />
             Copy
           </Button>
-        ) : (
-          <>
-            <Button
-              data-testid="invoice-regenerate-token"
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void regenerateToken()}
-            >
-              <ArrowClockwiseIcon />
-              Regenerate
-            </Button>
-            {offerRevision ? <SendRevisedButton onClick={openRevisedSheet} /> : null}
-          </>
-        )}
+        ) : stage !== "void" ? (
+          <Button
+            data-testid="invoice-regenerate-token"
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void regenerateToken()}
+          >
+            <ArrowClockwiseIcon />
+            Regenerate
+          </Button>
+        ) : null}
       </div>
 
-      {isRequestLinked ? (
-        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-          {onRequestPortal && invoice.clientReviewReadyAt ? (
-            <>
-              <span>
-                On the request portal since{" "}
+      {isSent ? (
+        <div className="flex flex-wrap items-center gap-2 text-muted-foreground" data-testid="invoice-sent-state">
+          <span>
+            {invoice.clientReviewReadyAt ? (
+              <>
+                {isRequestLinked ? "On the request portal since " : "Sent "}
                 <span className="text-foreground">{formatDateTime(invoice.clientReviewReadyAt)}</span>.
+              </>
+            ) : (
+              "Shared with the client."
+            )}
+            {hasUnsentChanges ? (
+              <span className="text-status-amber-700 dark:text-status-amber-300" data-testid="invoice-unsent-changes">
+                {" "}
+                The client still sees {draft.send?.sentNumber ? `v${draft.send.sentNumber}` : "the last version sent"}
+                . Your saved changes stay private until you send a revised quote.
               </span>
-              <Button data-testid="invoice-withdraw-review" type="button" variant="outline" size="sm" onClick={onWithdraw}>
-                Withdraw
-              </Button>
-              {offerRevision ? <SendRevisedButton onClick={openRevisedSheet} /> : null}
-            </>
-          ) : (
-            <span>Not sent to the client yet. Send it from the header when the quote is ready.</span>
-          )}
+            ) : null}
+          </span>
+          {offerRevision ? <SendRevisedButton primary={hasUnsentChanges} onClick={openRevisedSheet} /> : null}
+          {onWithdraw ? (
+            <Button data-testid="invoice-withdraw-review" type="button" variant="outline" size="sm" onClick={onWithdraw}>
+              Withdraw
+            </Button>
+          ) : null}
+        </div>
+      ) : stage === "not_sent" ? (
+        <div className="space-y-1.5 text-muted-foreground" data-testid="invoice-not-sent-state">
+          <p>Not sent to the client yet.</p>
+          {sendChecklist.length > 0 ? (
+            <ul className="space-y-1" data-testid="invoice-send-checklist" aria-label="Before you send">
+              {sendChecklist.map((item) => (
+                <li key={item.key} className="flex flex-wrap items-center gap-2 text-status-amber-700 dark:text-status-amber-300">
+                  <CircleIcon className="size-3.5 shrink-0" aria-hidden />
+                  <span>{item.label}</span>
+                  {item.action ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="bg-background"
+                      data-testid={`invoice-send-checklist-${item.key}-action`}
+                      onClick={item.action.run}
+                    >
+                      {item.action.label}
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 
@@ -672,9 +786,15 @@ function formManager(fields: { managerUserId: string; managerName: string }) {
     : null;
 }
 
-function SendRevisedButton({ onClick }: { onClick: () => void }) {
+function SendRevisedButton({ primary, onClick }: { primary: boolean; onClick: () => void }) {
   return (
-    <Button data-testid="invoice-send-revised" type="button" variant="outline" size="sm" onClick={onClick}>
+    <Button
+      data-testid="invoice-send-revised"
+      type="button"
+      variant={primary ? "default" : "outline"}
+      size="sm"
+      onClick={onClick}
+    >
       <ChatTextIcon />
       Send revised quote
     </Button>

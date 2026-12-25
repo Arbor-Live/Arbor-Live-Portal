@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { ARTIST_TBD_VALUE } from "@/components/bands/artist-select";
 import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
+import type { Id } from "@/lib/convex-api";
 import {
   adoptServerArtistChanges,
   crewLineRateUsd,
+  emptyDraftFields,
   layoutArtistBill,
+  withDefaultTerms,
   type ArtistRow,
   type ServerArtistLines,
 } from "./invoice-draft-model";
@@ -116,5 +119,31 @@ describe("crewLineRateUsd with day rates", () => {
     const dt = applyCrewDayRates(row("past_regular", "22"), true);
     expect(dt.label).toContain("· DT after 8 hrs");
     expect(crewLineRateUsd(dt, "normal", "", settings)).toBe(44);
+  });
+});
+
+describe("withDefaultTerms", () => {
+  const id = (value: string) => value as Id<"invoiceTerms">;
+  const catalog = [
+    { _id: id("standard"), isDefault: true },
+    { _id: id("discount") },
+    { _id: id("cancellation"), isDefault: true },
+  ];
+
+  it("starts a blank quote with every default template", () => {
+    expect(withDefaultTerms(emptyDraftFields("2026-11-03"), catalog).termsIds).toEqual([
+      id("standard"),
+      id("cancellation"),
+    ]);
+  });
+
+  it("leaves terms someone already picked alone", () => {
+    const picked = { ...emptyDraftFields("2026-11-03"), termsIds: [id("discount")] };
+    expect(withDefaultTerms(picked, catalog)).toBe(picked);
+  });
+
+  it("changes nothing when no template is marked default", () => {
+    const blank = emptyDraftFields("2026-11-03");
+    expect(withDefaultTerms(blank, [{ _id: id("discount") }])).toBe(blank);
   });
 });

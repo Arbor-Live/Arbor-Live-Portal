@@ -39,6 +39,7 @@ import {
   buildInvoiceLineItems,
   buildInvoicePayload,
   emptyDraftFields,
+  withDefaultTerms,
   emptyDraftLines,
   formatInvoiceDiscountInputValue,
   isTbdArtist,
@@ -112,6 +113,7 @@ export function useInvoiceDraft({
     managerList,
     groups,
     settings,
+    termsCatalog,
     invoiceData,
     contacts,
     linkedEvent,
@@ -134,6 +136,14 @@ export function useInvoiceDraft({
     groupId: fields.groupId,
     lines,
   });
+
+  // A quote that isn't saved yet picks up the default terms once, when they load.
+  const defaultTermsAppliedRef = useRef(false);
+  useEffect(() => {
+    if (invoiceId || activeInvoiceId || !termsCatalog || defaultTermsAppliedRef.current) return;
+    defaultTermsAppliedRef.current = true;
+    setFields((current) => withDefaultTerms(current, termsCatalog));
+  }, [invoiceId, activeInvoiceId, termsCatalog]);
 
   const primaryLinkedEventIds = new Set<string>(linkedDayEvents.map((day) => day._id));
   if (linkedEvent?._id) primaryLinkedEventIds.add(linkedEvent._id);
@@ -989,8 +999,12 @@ export function useInvoiceDraft({
     pullListSyncStatus,
     scaffoldPullListsForLinkedDays,
 
+    // Where the quote is with the client (null until it is saved and loaded)
+    send: invoiceData?.send ?? null,
+
     // Catalogs
     settings,
+    termsCatalog,
     groups,
     contacts,
     managerList,

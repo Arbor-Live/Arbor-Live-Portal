@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
+import { isQuoteSent } from "./lib/quoteSendState";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 
 export const resolvePublicInvoiceId = internalQuery({
@@ -18,6 +19,7 @@ export const resolvePublicInvoiceId = internalQuery({
       if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) {
         return null;
       }
+      if (!isQuoteSent(invoice)) return null;
       return invoice._id;
     }
 

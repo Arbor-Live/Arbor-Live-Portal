@@ -137,7 +137,10 @@ function InvoiceEditorAlerts({ draft }: { draft: InvoiceDraft }) {
     );
   } else if (invoice && isDraftDirty && !draft.autosaveEnabled) {
     warnings.push(
-      <span key="sent">The client can see this quote, so changes don&apos;t save until you click Save.</span>,
+      <span key="sent">
+        The client has this quote, so changes don&apos;t save until you click Save. They stay private until you send
+        a revised quote.
+      </span>,
     );
   }
   if (draft.seriesOccurrenceStale) {

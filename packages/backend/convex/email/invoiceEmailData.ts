@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
-import { buildInvoiceDocumentData } from "../lib/invoiceDocumentBuild";
+import { buildInvoiceDocumentData, sectionSubtotalsUsd } from "../lib/invoiceDocumentBuild";
+import { loadClientQuoteCopy } from "../lib/quoteClientCopy";
 
 const invoiceDocumentValidator = v.object({
   invoice: v.object({
@@ -46,7 +47,11 @@ const invoiceDocumentValidator = v.object({
 });
 
 export const getInvoiceDocument = internalQuery({
-  args: { invoiceId: v.id("invoices") },
+  args: {
+    invoiceId: v.id("invoices"),
+    /** For the client's own download: the version they were sent, not edits staff haven't sent yet. */
+    asClientSees: v.optional(v.boolean()),
+  },
   returns: v.union(invoiceDocumentValidator, v.null()),
   handler: async (ctx, args) => {
     const invoice = await ctx.db.get(args.invoiceId);
@@ -55,6 +60,31 @@ export const getInvoiceDocument = internalQuery({
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.invoiceId))
       .take(500);
-    return await buildInvoiceDocumentData(ctx, invoice, lineItems);
+    const document = await buildInvoiceDocumentData(ctx, invoice, lineItems);
+    if (!args.asClientSees) return document;
+    const { copy } = await loadClientQuoteCopy(ctx, invoice);
+    return {
+      invoice: {
+        ...document.invoice,
+        ...sectionSubtotalsUsd(copy.lines),
+        subtotalUsd: copy.subtotalUsd,
+        discountAmountUsd: copy.discountAmountUsd,
+        totalUsd: copy.totalUsd,
+      },
+      lineItems: copy.lines.map((line, index) => ({
+        id: `line-${index}`,
+        section: line.section,
+        provider: line.provider,
+        label: line.label,
+        detailNote: line.detailNote,
+        quantity: line.quantity,
+        quantityDetail: line.quantityDetail,
+        rateUsd: line.rateUsd,
+        amountUsd: line.amountUsd,
+        memberCount: line.memberCount,
+        performanceHours: line.performanceHours,
+        crewSource: line.crewSource,
+      })),
+    };
   },
 });

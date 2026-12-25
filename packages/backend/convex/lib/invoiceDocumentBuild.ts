@@ -99,26 +99,38 @@ function roundUsd(value: number) {
   return Number(value.toFixed(2));
 }
 
+type SectionAmount = { section: Doc<"invoiceLineItems">["section"]; amountUsd: number };
+
 function sumLineAmountUsd(
-  lineItems: ReturnType<typeof toDocumentLineItem>[],
+  lineItems: SectionAmount[],
   matches: (section: Doc<"invoiceLineItems">["section"]) => boolean,
 ) {
   return roundUsd(lineItems.filter((line) => matches(line.section)).reduce((sum, line) => sum + line.amountUsd, 0));
 }
 
+/** Each section's subtotal, from display line items. */
+export function sectionSubtotalsUsd(lineItems: SectionAmount[]) {
+  return {
+    equipmentSubtotalUsd: sumLineAmountUsd(lineItems, (section) => isEquipmentSection(section)),
+    externalRentalsSubtotalUsd: sumLineAmountUsd(lineItems, (section) => section === "external_rental"),
+    artistsSubtotalUsd: sumLineAmountUsd(lineItems, (section) => section === "artist"),
+    crewSubtotalUsd: sumLineAmountUsd(lineItems, (section) => section === "crew"),
+    feesSubtotalUsd: sumLineAmountUsd(lineItems, (section) => section === "fee"),
+  };
+}
+
 /** Recompute section + invoice totals from display line items (billing qty × rate). */
 export function recomputeInvoiceTotalsFromDocumentLines(
-  lineItems: ReturnType<typeof toDocumentLineItem>[],
+  lineItems: SectionAmount[],
   discount: { discountType: "amount" | "percent"; discountValue: number },
 ) {
-  const equipmentSubtotalUsd = sumLineAmountUsd(lineItems, (section) => isEquipmentSection(section));
-  const externalRentalsSubtotalUsd = sumLineAmountUsd(
-    lineItems,
-    (section) => section === "external_rental",
-  );
-  const artistsSubtotalUsd = sumLineAmountUsd(lineItems, (section) => section === "artist");
-  const crewSubtotalUsd = sumLineAmountUsd(lineItems, (section) => section === "crew");
-  const feesSubtotalUsd = sumLineAmountUsd(lineItems, (section) => section === "fee");
+  const {
+    equipmentSubtotalUsd,
+    externalRentalsSubtotalUsd,
+    artistsSubtotalUsd,
+    crewSubtotalUsd,
+    feesSubtotalUsd,
+  } = sectionSubtotalsUsd(lineItems);
   const subtotalUsd = roundUsd(
     equipmentSubtotalUsd +
       externalRentalsSubtotalUsd +
@@ -164,12 +176,15 @@ export async function listPendingArtistLineIds(
   return out;
 }
 
-export async function buildInvoiceDocumentData(
+/**
+ * The quote's lines and totals as the PDF prints them: series quantities,
+ * crew labels, package notes, and the estimate note on unbooked artist lines.
+ */
+export async function buildDocumentLines(
   ctx: QueryCtx | MutationCtx,
   invoice: Doc<"invoices">,
   lineItems: Doc<"invoiceLineItems">[],
-  digitalQuoteUrl?: string,
-): Promise<InvoiceDocumentData> {
+) {
   const billableOccurrenceCount = await resolveBillableOccurrenceCount(ctx, invoice._id);
   const excludedTypeIds = Array.from(
     new Set(lineItems.flatMap((row) => row.excludedTypeIds ?? [])),
@@ -198,6 +213,16 @@ export async function buildInvoiceDocumentData(
     discountType: invoice.discountType,
     discountValue: invoice.discountValue,
   });
+  return { lineItems: documentLineItems, totals };
+}
+
+export async function buildInvoiceDocumentData(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices">,
+  lineItems: Doc<"invoiceLineItems">[],
+  digitalQuoteUrl?: string,
+): Promise<InvoiceDocumentData> {
+  const { lineItems: documentLineItems, totals } = await buildDocumentLines(ctx, invoice, lineItems);
 
   return {
     invoice: {

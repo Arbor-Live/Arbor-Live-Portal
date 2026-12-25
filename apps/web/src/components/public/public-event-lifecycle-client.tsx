@@ -94,9 +94,11 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
   if (!data) {
     return (
       <PublicSiteChrome>
-        <PublicPageHero title="Quote unavailable" subtitle="This link is invalid or has expired." />
+        <PublicPageHero title="Quote unavailable" subtitle="This link is invalid, has expired, or isn't ready yet." />
         <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
-          <p className="text-sm text-muted-foreground">This quote link is invalid or expired.</p>
+          <p className="text-sm text-muted-foreground">
+            This quote link is invalid or expired, or the quote hasn&apos;t been sent yet.
+          </p>
         </div>
       </PublicSiteChrome>
     );
@@ -356,6 +358,7 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
                 invoice={data.invoice}
                 termsAndConditionsMarkdown={data.termsAndConditionsMarkdown}
                 termsVersion={data.termsVersion}
+                updatePending={data.updatePending}
                 onApprove={handleApprove}
               />
 

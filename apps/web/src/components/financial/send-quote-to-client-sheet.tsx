@@ -26,6 +26,8 @@ type SendQuoteToClientSheetProps = {
   onOpenChange: (open: boolean) => void;
   invoiceId: Id<"invoices"> | undefined;
   toEmail: string;
+  /** A booking-request quote: the client reads it on their request portal, not a quote link. */
+  onRequestPortal: boolean;
   /** The quote's manager, as the form has it: who the email can go out as besides you. */
   manager: { userId: string; name: string } | null;
   sending?: boolean;
@@ -37,6 +39,7 @@ export function SendQuoteToClientSheet({
   onOpenChange,
   invoiceId,
   toEmail,
+  onRequestPortal,
   manager,
   sending = false,
   onSend,
@@ -72,8 +75,10 @@ export function SendQuoteToClientSheet({
         <SheetHeader>
           <SheetTitle>Send quote to client</SheetTitle>
           <SheetDescription>
-            Emails the client on their request portal, attaches the quote PDF, and finalizes this
-            quote for review.
+            {onRequestPortal
+              ? "Emails the client, attaches the quote PDF, and puts the quote on their request portal."
+              : "Emails the client their quote link and marks the quote as sent."}{" "}
+            They see this version until you send a revised one.
           </SheetDescription>
         </SheetHeader>
 
@@ -112,7 +117,10 @@ export function SendQuoteToClientSheet({
               placeholder={DEFAULT_QUOTE_READY_CLIENT_MESSAGE}
             />
             <p className="text-xs text-muted-foreground">
-              Included in the email body. A PDF and request-tracker link are added automatically.
+              Included in the email body.{" "}
+              {onRequestPortal
+                ? "A PDF and request-tracker link are added automatically."
+                : "Their quote link is added automatically."}
             </p>
           </div>
 
@@ -123,7 +131,7 @@ export function SendQuoteToClientSheet({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={sending}>
             Cancel
           </Button>
-          <Button type="button" onClick={() => void handleSend()} disabled={!canSend}>
+          <Button type="button" data-testid="send-quote-submit" onClick={() => void handleSend()} disabled={!canSend}>
             {sending ? "Sending…" : "Send email"}
           </Button>
         </SheetFooter>

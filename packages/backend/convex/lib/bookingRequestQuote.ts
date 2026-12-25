@@ -3,6 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { findGroupByNameOrAlias, normalizeHostOrgName } from "./hostOrgIdentity";
 import { upsertInvoicePerson } from "./invoicePeople";
+import { defaultTermsIds } from "./invoiceTermsDefaults";
 import { allocateInvoiceNumber } from "./publicReferenceIds";
 
 /** Quote due date is first event day + this many Pacific calendar days. */
@@ -338,7 +339,7 @@ export async function createDraftInvoiceFromBookingRequest(
     subtotalUsd: 0,
     totalUsd: 0,
     notes: undefined,
-    termsIds: undefined,
+    termsIds: await defaultTermsIds(ctx),
     termsId: undefined,
     additionalTermsMarkdown: undefined,
     clientApprovalStatus: "pending",

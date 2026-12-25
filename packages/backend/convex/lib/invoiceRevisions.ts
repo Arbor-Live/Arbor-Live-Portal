@@ -1,15 +1,37 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { recomputeInvoiceTotalsFromDocumentLines, toDocumentLineItem } from "./invoiceDocumentBuild";
-import { resolveBillableOccurrenceCount } from "./invoiceSeries";
+import {
+  buildDocumentLines,
+  recomputeInvoiceTotalsFromDocumentLines,
+  toDocumentLineItem,
+} from "./invoiceDocumentBuild";
 
 export type InvoiceRevisionKind = Doc<"invoiceRevisions">["kind"];
 
-/** A quote as the client sees it: display quantities and amounts, and its totals. */
+/**
+ * A quote as the client sees it: display quantities and amounts, and its
+ * totals. With `terms`, it is a full copy (line notes, terms) that the client
+ * pages can be served from.
+ */
 export type InvoiceSnapshot = Pick<
   Doc<"invoiceRevisions">,
-  "totalUsd" | "subtotalUsd" | "discountAmountUsd" | "lines"
+  "totalUsd" | "subtotalUsd" | "discountAmountUsd" | "lines" | "terms"
 >;
+
+/** A snapshot that carries everything the client pages show. */
+export type ClientCopySnapshot = InvoiceSnapshot & { terms: NonNullable<InvoiceSnapshot["terms"]> };
+
+export function resolveInvoiceTermsIds(
+  invoice: Pick<Doc<"invoices">, "termsIds" | "termsId">,
+): Id<"invoiceTerms">[] {
+  if (invoice.termsIds && invoice.termsIds.length > 0) return invoice.termsIds;
+  if (invoice.termsId) return [invoice.termsId];
+  return [];
+}
+
+function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
+}
 
 /** The line fields `toDocumentLineItem` reads, so unsaved rows can be priced the same way. */
 export type SnapshotSourceRow = Pick<
@@ -55,20 +77,41 @@ export function snapshotFromRows(
   };
 }
 
-/** The invoice as currently saved. */
+/** The invoice as currently saved: a full copy of what the client would see. */
 export async function snapshotInvoice(
   ctx: QueryCtx | MutationCtx,
   invoice: Doc<"invoices">,
-): Promise<InvoiceSnapshot> {
+): Promise<ClientCopySnapshot> {
   const rows = await ctx.db
     .query("invoiceLineItems")
     .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
     .take(500);
-  const billableOccurrenceCount = await resolveBillableOccurrenceCount(ctx, invoice._id);
-  return snapshotFromRows(rows, billableOccurrenceCount, {
-    discountType: invoice.discountType,
-    discountValue: invoice.discountValue,
-  });
+  const { lineItems, totals } = await buildDocumentLines(ctx, invoice, rows);
+  return {
+    totalUsd: totals.totalUsd,
+    subtotalUsd: totals.subtotalUsd,
+    discountAmountUsd: totals.discountAmountUsd,
+    lines: lineItems.map((line, index) =>
+      withoutUndefined({
+        section: line.section,
+        label: line.label,
+        quantity: line.quantity,
+        quantityDetail: line.quantityDetail,
+        rateUsd: line.rateUsd,
+        amountUsd: line.amountUsd,
+        provider: line.provider,
+        detailNote: line.detailNote,
+        notes: rows[index]!.notes,
+        memberCount: line.memberCount,
+        performanceHours: line.performanceHours,
+        crewSource: line.crewSource,
+      }),
+    ),
+    terms: withoutUndefined({
+      ids: resolveInvoiceTermsIds(invoice),
+      additionalMarkdown: invoice.additionalTermsMarkdown,
+    }),
+  };
 }
 
 export async function recordInvoiceRevision(
@@ -136,6 +179,7 @@ export async function latestInvoiceRevision(ctx: QueryCtx | MutationCtx, invoice
     .first();
 }
 
+/** The kinds that record what the client was sent or agreed to. A change staff kept an approval for is neither. */
 const CLIENT_FACING_REVISION_KINDS: ReadonlySet<InvoiceRevisionKind> = new Set([
   "sent",
   "reapproval_requested",
@@ -143,24 +187,31 @@ const CLIENT_FACING_REVISION_KINDS: ReadonlySet<InvoiceRevisionKind> = new Set([
   "final",
 ]);
 
-export async function latestClientFacingSnapshot(
-  ctx: QueryCtx | MutationCtx,
-  invoiceId: Id<"invoices">,
-): Promise<InvoiceSnapshot | null> {
+/** The newest version the client was sent or agreed to, or null when there is none. */
+export async function latestClientFacingRevision(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices">) {
   const newestFirst = ctx.db
     .query("invoiceRevisions")
     .withIndex("by_invoiceId_and_number", (q) => q.eq("invoiceId", invoiceId))
     .order("desc");
   for await (const revision of newestFirst) {
-    if (!CLIENT_FACING_REVISION_KINDS.has(revision.kind)) continue;
-    return {
-      totalUsd: revision.totalUsd,
-      subtotalUsd: revision.subtotalUsd,
-      discountAmountUsd: revision.discountAmountUsd,
-      lines: revision.lines,
-    };
+    if (CLIENT_FACING_REVISION_KINDS.has(revision.kind)) return revision;
   }
   return null;
+}
+
+export async function latestClientFacingSnapshot(
+  ctx: QueryCtx | MutationCtx,
+  invoiceId: Id<"invoices">,
+): Promise<InvoiceSnapshot | null> {
+  const revision = await latestClientFacingRevision(ctx, invoiceId);
+  if (!revision) return null;
+  return {
+    totalUsd: revision.totalUsd,
+    subtotalUsd: revision.subtotalUsd,
+    discountAmountUsd: revision.discountAmountUsd,
+    lines: revision.lines,
+    ...(revision.terms ? { terms: revision.terms } : {}),
+  };
 }
 
 /**

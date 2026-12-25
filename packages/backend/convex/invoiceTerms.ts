@@ -19,6 +19,7 @@ export const create = mutation({
     version: v.string(),
     markdown: v.string(),
     active: v.optional(v.boolean()),
+    isDefault: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -28,6 +29,7 @@ export const create = mutation({
       version: args.version.trim(),
       markdown: args.markdown.trim(),
       active: args.active ?? true,
+      ...(args.isDefault ? { isDefault: true } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -41,6 +43,8 @@ export const update = mutation({
     version: v.optional(v.string()),
     markdown: v.optional(v.string()),
     active: v.optional(v.boolean()),
+    /** Tick these terms on every new quote. */
+    isDefault: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -51,6 +55,7 @@ export const update = mutation({
       version: args.version?.trim() ?? existing.version,
       markdown: args.markdown?.trim() ?? existing.markdown,
       active: args.active ?? existing.active,
+      isDefault: args.isDefault ?? existing.isDefault,
       updatedAt: Date.now(),
     });
   },

@@ -38,7 +38,7 @@ test.describe("admin cascade delete of a booking request", () => {
 
     // The preview lists the linked records before it offers the cascade delete.
     // Anchored so it only matches the dialog's `<li>` — the detail header's quote
-    // link renders "Quote ALINV-… · Finalized · On request portal" behind it.
+    // link renders "Quote ALINV-… · Sent · On request portal" behind it.
     await expect(page.getByText(/^Quote ALINV-[A-Za-z0-9]+$/)).toBeVisible({ timeout: 25_000 });
     await expect(page.getByText(`Event: ${eventName}`)).toBeVisible();
 

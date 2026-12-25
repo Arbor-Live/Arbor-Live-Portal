@@ -167,6 +167,19 @@ export function emptyDraftFields(issueDate = ""): InvoiceDraftFields {
   };
 }
 
+/**
+ * A new quote starts with the terms templates marked default, so its first
+ * send never waits on terms. Terms someone already picked are left alone.
+ */
+export function withDefaultTerms(
+  fields: InvoiceDraftFields,
+  catalog: { _id: Id<"invoiceTerms">; isDefault?: boolean }[],
+): InvoiceDraftFields {
+  if (fields.termsIds.length > 0) return fields;
+  const defaults = catalog.filter((terms) => terms.isDefault).map((terms) => terms._id);
+  return defaults.length > 0 ? { ...fields, termsIds: defaults } : fields;
+}
+
 export function emptyDraftLines(): InvoiceDraftLines {
   return {
     equipmentPackages: [],
