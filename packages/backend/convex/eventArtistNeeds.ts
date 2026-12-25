@@ -170,6 +170,9 @@ export const getForEvent = query({
   },
 });
 
+/** Quote lines read per position when listing the invoices that bill it. */
+const POSITION_LINES_READ = 10;
+
 /** Open slot counts per event, for annotating invoice artist rows. */
 /**
  * The bill on each day, in bill order, for the quote editor: every position
@@ -209,13 +212,16 @@ export const listNeedStatusForEvents = query({
         const lines = await ctx.db
           .query("invoiceLineItems")
           .withIndex("by_needId", (q) => q.eq("needId", slot._id))
-          .take(10);
+          .take(POSITION_LINES_READ);
         // A void quote keeps its lines but bills nothing, so its replacement
-        // can price the position (as in `quoteLinesForPosition`).
+        // can price the position (as in `quoteLinesForPosition`). When the
+        // read is cut off a live invoice may be past the end, so every
+        // invoice counts: the position reads as billed, never as open.
+        const cutOff = lines.length === POSITION_LINES_READ;
         const invoiceIds: Id<"invoices">[] = [];
         for (const invoiceId of new Set(lines.map((line) => line.invoiceId))) {
           const invoice = await ctx.db.get(invoiceId);
-          if (invoice && invoice.status !== "void") invoiceIds.push(invoiceId);
+          if (invoice && (cutOff || invoice.status !== "void")) invoiceIds.push(invoiceId);
         }
         out.push({
           eventId,

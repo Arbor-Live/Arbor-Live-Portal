@@ -717,6 +717,48 @@ test("a void quote's line doesn't keep the act off the quote that replaces it", 
   expect((await position())?.invoiceIds).toEqual([replacement.id]);
 });
 
+test("a position with more void quote lines than are read still counts as billed", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const eventId = await seedEvent(t);
+  const needId = await t.run(async (ctx) =>
+    ctx.db.insert("eventArtistNeeds", { eventId, label: "Headliner", status: "open", createdAt: now, updatedAt: now }),
+  );
+  const addLine = async (status: Doc<"invoices">["status"]) => {
+    const invoiceId = await seedInvoice(t, { status });
+    await t.run(async (ctx) =>
+      ctx.db.insert("invoiceLineItems", {
+        invoiceId,
+        section: "artist",
+        order: 0,
+        label: "TBD artist",
+        quantity: 1,
+        rateUsd: 500,
+        amountUsd: 500,
+        eventId,
+        needId,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    return invoiceId;
+  };
+  const position = async () =>
+    (await staff.query(api.eventArtistNeeds.listNeedStatusForEvents, { eventIds: [eventId] })).find(
+      (row) => row.needId === needId,
+    );
+
+  for (let index = 0; index < 9; index += 1) await addLine("void");
+  expect((await position())?.invoiceIds).toEqual([]);
+
+  // The tenth void line fills the read, so the live quote after it can't be
+  // seen. The position must not read as open for another quote to bill.
+  await addLine("void");
+  await addLine("draft");
+  expect((await position())?.invoiceIds.length).toBeGreaterThan(0);
+});
+
 test("a booking's quote leaves cancelled days off, and no day is lost or left on a missing booking", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
