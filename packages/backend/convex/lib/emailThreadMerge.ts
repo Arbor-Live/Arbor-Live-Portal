@@ -69,10 +69,12 @@ export async function threadsOfBooking(
   const kept: Doc<"emailThreads">[] = [];
   for (const thread of candidates) {
     const owner = await threadOwner(ctx, thread, cache);
-    // A live request the booking doesn't have, and no quote in common: someone else's.
-    const foreignRequest =
-      owner.requestId !== undefined && !refs.requestId && owner.invoiceId !== refs.invoiceId;
-    if (!foreignRequest && sameBooking(owner, refs)) kept.push(thread);
+    const sameQuote = owner.invoiceId !== undefined && owner.invoiceId === refs.invoiceId;
+    const sameRequest = owner.requestId !== undefined && owner.requestId === refs.requestId;
+    // A live request or quote the booking doesn't have, with nothing else in common: someone else's.
+    const foreignRequest = owner.requestId !== undefined && !refs.requestId && !sameQuote;
+    const foreignQuote = owner.invoiceId !== undefined && !refs.invoiceId && !sameRequest;
+    if (!foreignRequest && !foreignQuote && sameBooking(owner, refs)) kept.push(thread);
   }
   return kept;
 }

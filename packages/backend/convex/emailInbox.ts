@@ -50,7 +50,18 @@ async function loadThreadDocs(ctx: QueryCtx, thread: Doc<"emailThreads">): Promi
     thread.requestId ? ctx.db.get(thread.requestId) : null,
     thread.eventId ? ctx.db.get(thread.eventId) : null,
   ]);
-  const invoiceId = thread.invoiceId ?? request?.linkedInvoiceId ?? event?.invoiceId;
+  // A request's quote is its own, never the one its event was moved onto.
+  const invoiceId =
+    thread.invoiceId ??
+    (request
+      ? (request.linkedInvoiceId ??
+        (
+          await ctx.db
+            .query("invoices")
+            .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", request._id))
+            .first()
+        )?._id)
+      : event?.invoiceId);
   const invoice = invoiceId ? await ctx.db.get(invoiceId) : null;
   // A thread that began on the quote or event still belongs to the request behind them. The
   // quote decides: an event moved onto another client's quote still names its first request.
@@ -118,7 +129,7 @@ function isMine(docs: ThreadDocs, thread: Doc<"emailThreads">, userId: string, f
   ) {
     return true;
   }
-  return [thread.requestId, thread.invoiceId, thread.eventId, docs.invoice?._id].some(
+  return [thread.requestId, thread.invoiceId, thread.eventId, docs.request?._id, docs.invoice?._id].some(
     (id) => id !== undefined && followed.has(id),
   );
 }
@@ -274,8 +285,12 @@ export const listThreads = query({
       .take(INBOX_SCAN_LIMIT + 1);
     const truncated = recent.length > INBOX_SCAN_LIMIT;
 
+    // A thread still emptying into another is shown as the one it merges into.
     const rows = await Promise.all(
-      recent.slice(0, INBOX_SCAN_LIMIT).map((thread) => summarizeThread(ctx, thread, userId, followed)),
+      recent
+        .slice(0, INBOX_SCAN_LIMIT)
+        .filter((thread) => !thread.mergingIntoId)
+        .map((thread) => summarizeThread(ctx, thread, userId, followed)),
     );
     return { threads: rows.filter((row) => row !== null), truncated };
   },
@@ -289,7 +304,10 @@ export const getThreadSummary = query({
   handler: async (ctx, args) => {
     const userId = await requireInboxViewer(ctx);
     const threadId = ctx.db.normalizeId("emailThreads", args.threadId);
-    const thread = threadId ? await ctx.db.get(threadId) : null;
+    const found = threadId ? await ctx.db.get(threadId) : null;
+    // Mid-merge: the row is the thread it merges into, which the inbox then follows.
+    const target = found?.mergingIntoId ? await ctx.db.get(found.mergingIntoId) : null;
+    const thread = target ?? found;
     if (!thread) return null;
     return await summarizeThread(ctx, thread, userId, await myFollowedIds(ctx, userId));
   },
@@ -307,6 +325,8 @@ export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
     .take(BADGE_SCAN_LIMIT);
   const flags = await Promise.all(
     recent.map(async (thread) => {
+      // Counted as the thread it merges into.
+      if (thread.mergingIntoId) return false;
       const [latest, readAt] = await Promise.all([
         latestMessage(ctx, thread._id),
         readAtFor(ctx, userId, thread._id),

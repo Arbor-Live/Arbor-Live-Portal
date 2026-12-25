@@ -9,8 +9,8 @@ export const continueMerge = internalMutation({
   handler: async (ctx, args) => {
     const [from, into] = await Promise.all([ctx.db.get(args.fromId), ctx.db.get(args.intoId)]);
     if (!from) return null;
-    if (!into) {
-      // The target merged on into a third thread meanwhile: start over from the booking.
+    if (!into || into.mergingIntoId) {
+      // The target merged (or is merging) on into a third thread meanwhile: start over from the booking.
       await ctx.db.patch(from._id, { mergingIntoId: undefined });
       await mergeThreadWithBooking(ctx, from._id);
       return null;

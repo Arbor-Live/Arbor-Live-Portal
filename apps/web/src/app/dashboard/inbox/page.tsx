@@ -12,10 +12,7 @@ export const metadata: Metadata = {
 export default function InboxPage() {
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="Inbox"
-        description="Every booking conversation in one place. Replies go out from the booking's address and show up on its request, quote and event."
-      />
+      <PageHeader title="Inbox" />
       <ArborOnlyGuard>
         <OperationsOrAdminGuard>
           <Suspense fallback={<Skeleton className="h-128 w-full" />}>

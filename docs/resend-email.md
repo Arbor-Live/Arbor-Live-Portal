@@ -160,22 +160,30 @@ from there (see [Staff replies](#staff-replies)).
   ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
   messages and booking emails (sent, queued and failed) move, and the emptied
   thread is deleted. Threads of different requests, or of
-  quotes with no request in common, never merge, even when an event links them.
-  An event moved onto another client's quote stops tying that quote to its
-  original request (`resolveBookingRefs`), so each client keeps their own
-  conversation and replies. A read mark survives
+  quotes with no request in common, never merge, even when an event links them,
+  and neither does a thread whose request or quote the booking doesn't have.
+  An event moved onto another booking's quote stops tying that quote to its
+  original request (`resolveBookingRefs`): a quote made for another request is
+  that booking's even for the same client, and a quote of no request is the
+  request's only if it names the same client. So each client keeps their own
+  conversation and replies. Merging can't be undone, so when in doubt the
+  threads stay apart. A read mark survives
   only for someone who had read both threads (the earlier one wins), so mail
   they never saw shows as new. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
   notification's current thread). It runs when `eventRequests.convertToEvent`,
-  `events.update` (a new primary quote) or `eventSeries.linkInvoice` links
-  records, on any email that goes through `getOrCreateThreadForBooking`, and once
+  `events.update` (a new primary quote), `eventSeries.linkInvoice`,
+  `eventSeries.reattachOccurrence` or a new quote from a series or event
+  (`invoices.createDraftForSeries`, `invoices.createDraftForEvent`) links
+  records, on any email that goes through `getOrCreateThreadForBooking` or
+  replies to a thread by header, and once
   over existing data (`migrations:mergeSplitBookingThreads`). Opening a thread
   in the inbox merges it too (`emailInbox.markRead` returns the thread it now
   lives on, and the inbox follows it). A thread with more than 100 messages or
   booking emails finishes in a scheduled `emailThreadMerge.continueMerge`
   (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
-  each batch.
+  each batch. Meanwhile the inbox lists and counts only the thread it merges
+  into, and a link to the emptying thread opens that one.
 - **Unmatched mail.** Anything else on the domain is stored with no thread. The
   inbox's **Unmatched** view lists it (`emailInbox.listUnmatched`, the newest 50
   not set aside), with the sender's own bookings offered for one click (live

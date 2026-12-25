@@ -74,10 +74,12 @@ export async function requestOfQuote(
 }
 
 /**
- * Whether `invoiceId` is another client's quote than `requestId`'s booking. An
- * event keeps naming the request it came from after staff move it onto another
- * quote, so the event alone doesn't join the two: when the request has a quote
- * of its own, they are one booking only if both name the same client.
+ * Whether `invoiceId` is another booking's quote than `requestId`'s. An event
+ * keeps naming the request it came from after staff move it onto another
+ * quote, so the event alone doesn't join the two. A quote made for another
+ * (live) request is that booking's, even for the same client; a quote of no
+ * request is this booking's only if it names the request's client. Merging is
+ * permanent, so when in doubt the two stay apart.
  */
 async function isAnotherClientsQuote(
   ctx: QueryCtx | MutationCtx,
@@ -86,14 +88,10 @@ async function isAnotherClientsQuote(
   cache: BookingDocCache,
 ) {
   const [request, invoice] = [await cache.get(requestId), await cache.get(invoiceId)];
-  if (!request || !invoice || (await requestOfQuote(ctx, invoice)) === requestId) return false;
-  const ownQuote = request.linkedInvoiceId
-    ? await cache.get(request.linkedInvoiceId)
-    : await ctx.db
-        .query("invoices")
-        .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", requestId))
-        .first();
-  if (!ownQuote || ownQuote.status === "void" || ownQuote._id === invoiceId) return false;
+  if (!request || !invoice) return false;
+  const quoteRequest = await requestOfQuote(ctx, invoice);
+  if (quoteRequest === requestId) return false;
+  if (quoteRequest && (await cache.get(quoteRequest))) return true;
   return request.email.trim().toLowerCase() !== invoice.clientEmail?.trim().toLowerCase();
 }
 
@@ -162,7 +160,13 @@ export async function resolveBookingRefs(
 
     if (refs.eventId) {
       const event = await cache.get(refs.eventId);
-      refs.invoiceId ??= event?.invoiceId;
+      // The event's quote, unless the event moved there from this request's booking.
+      if (!refs.invoiceId && event?.invoiceId) {
+        const foreign =
+          refs.requestId !== undefined &&
+          (await isAnotherClientsQuote(ctx, refs.requestId, event.invoiceId, cache));
+        if (!foreign) refs.invoiceId = event.invoiceId;
+      }
       const source = event?.sourceEventRequestId;
       if (!refs.requestId && source) {
         const foreign =

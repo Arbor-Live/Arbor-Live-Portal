@@ -13,6 +13,7 @@ import type { BookingTarget } from "./lib/bookingChain";
 import { listBookingFollowers } from "./lib/bookingFollowers";
 import { parseBookingAddress } from "./lib/emailAddresses";
 import { liveBookingForSender } from "./lib/emailSenderMatch";
+import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import {
   type BookingRef,
   getOrCreateThreadForBooking,
@@ -238,7 +239,9 @@ export const recordInboundEmail = internalMutation({
     } else {
       const threadId = await matchByHeader(ctx, args);
       if (threadId) {
-        thread = await ctx.db.get(threadId);
+        // A reply to a thread its booking hasn't merged yet lands on the merged one.
+        const live = await mergeThreadWithBooking(ctx, threadId);
+        thread = live?.mergingIntoId ? ((await ctx.db.get(live.mergingIntoId)) ?? live) : live;
         matchedBy = thread ? "header" : undefined;
       }
     }
