@@ -1,15 +1,18 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { getUserId, requireArborInternalContext, requireAuth } from "./lib/auth";
+import { getUserId, requireAdmin, requireArborInternalContext, requireAuth } from "./lib/auth";
 import {
+  computeDueStanding,
   computeLateFeeSummary,
   getPaymentDueAt,
+  isPaymentOpen,
   isSubmissionActive,
   paymentMethodLabelForQueue,
 } from "./lib/invoicePaymentStatus";
-import { listAdditionalInvoiceIds } from "./lib/eventInvoiceLinks";
-import { listApprovedInvoicesWithoutEvent, listEventsLinkedToInvoice } from "./lib/invoiceEvents";
+import { cleanReceivedAmountUsd, cleanReceivedReference, resolvePaymentReceivedAt } from "./lib/paymentReceived";
+import { listEventsLinkedToInvoice } from "./lib/invoiceEvents";
+import { computeInvoiceListPaymentStatus } from "./lib/invoiceListRows";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
   getActivePaymentProofSubmissionForInvoice,
@@ -47,6 +50,12 @@ const paymentQueueRowValidator = v.object({
   lateFeeUsd: v.number(),
   isOverdue: v.boolean(),
   weeksUntilLateFee: v.number(),
+  /** Days since the due date (day after = 1), 0 when not past due; counts before late fees start too. */
+  daysPastDue: v.number(),
+  /** False while it's still an estimate: nothing to collect until the final invoice. */
+  paymentOpen: v.boolean(),
+  /** The invoice total plus any late fee: what the client owes today. */
+  amountDueUsd: v.number(),
   paymentReceivedAt: v.optional(v.number()),
   hasReceipt: v.boolean(),
   submission: v.optional(
@@ -61,8 +70,21 @@ const paymentQueueRowValidator = v.object({
   ),
 });
 
+const invoiceStageValue = v.union(
+  v.literal("estimate"),
+  v.literal("ready_to_finalize"),
+  v.literal("payment_pending"),
+  v.literal("proof_received"),
+  v.literal("past_due"),
+  v.literal("overdue"),
+  v.literal("paid"),
+);
+
 const invoicePaymentDetailsValidator = v.object({
   invoiceId: v.id("invoices"),
+  invoiceNumber: v.string(),
+  /** Where the invoice stands, as the invoice list names it (`computeInvoiceListPaymentStatus`). */
+  paymentStage: v.union(invoiceStageValue, v.null()),
   eventId: v.optional(v.id("events")),
   eventTitle: v.optional(v.string()),
   eventLinked: v.boolean(),
@@ -78,7 +100,13 @@ const invoicePaymentDetailsValidator = v.object({
   dueAt: v.optional(v.number()),
   lateFeeUsd: v.number(),
   isOverdue: v.boolean(),
+  daysPastDue: v.number(),
+  paymentOpen: v.boolean(),
+  amountDueUsd: v.number(),
   paymentReceivedAt: v.optional(v.number()),
+  paymentReceivedAmountUsd: v.optional(v.number()),
+  paymentReceivedReference: v.optional(v.string()),
+  paymentUndoneAt: v.optional(v.number()),
   hasReceipt: v.boolean(),
   canRecordProof: v.boolean(),
   submission: v.optional(
@@ -103,7 +131,7 @@ const invoicePaymentDetailsValidator = v.object({
   ),
 });
 
-const REMINDER_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
+const PAID_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 async function resolveInvoiceAndEventByQuoteToken(ctx: MutationCtx, token: string) {
   const invoice = await ctx.db
@@ -142,14 +170,17 @@ function includeInPaymentQueue(
   queue: "payment_received" | "proof_no_receipt" | "payment_pending" | "overdue",
   row: {
     isOverdue: boolean;
+    paymentOpen: boolean;
     paymentReceivedAt?: number;
     submission?: unknown;
   },
 ) {
-  if (queue === "overdue") return row.isOverdue && !row.paymentReceivedAt;
   if (queue === "payment_received") return Boolean(row.paymentReceivedAt);
   if (queue === "proof_no_receipt") return Boolean(row.submission) && !row.paymentReceivedAt;
-  return !row.submission && !row.paymentReceivedAt && !row.isOverdue;
+  // Estimates aren't collectable yet, so they're in neither list.
+  if (!row.paymentOpen || row.paymentReceivedAt) return false;
+  if (queue === "overdue") return row.isOverdue;
+  return !row.submission && !row.isOverdue;
 }
 
 async function buildPaymentQueueRow(
@@ -175,6 +206,9 @@ async function buildPaymentQueueRow(
     weeksUntilLateFee: details.dueAt
       ? computeLateFeeSummary(details.dueAt, nowMs).weeksUntilLateFee
       : 0,
+    daysPastDue: details.daysPastDue,
+    paymentOpen: details.paymentOpen,
+    amountDueUsd: details.amountDueUsd,
     paymentReceivedAt: details.paymentReceivedAt,
     hasReceipt: details.hasReceipt,
     queue:
@@ -218,6 +252,8 @@ async function buildInvoicePaymentDetails(
   if (!approved) {
     return {
       invoiceId: invoice._id,
+      invoiceNumber: invoice.invoiceNumber,
+      paymentStage: null,
       eventLinked: Boolean(event),
       eventId: event?._id,
       eventTitle: event?.title,
@@ -227,7 +263,13 @@ async function buildInvoicePaymentDetails(
       dueAt: undefined,
       lateFeeUsd: 0,
       isOverdue: false,
+      daysPastDue: 0,
+      paymentOpen: false,
+      amountDueUsd: invoice.totalUsd,
       paymentReceivedAt: invoice.paymentReceivedAt,
+      paymentReceivedAmountUsd: invoice.paymentReceivedAmountUsd,
+      paymentReceivedReference: invoice.paymentReceivedReference,
+      paymentUndoneAt: invoice.paymentUndoneAt,
       hasReceipt: Boolean(invoice.paymentReceiptStorageFileId),
       canRecordProof: false,
       submission: undefined,
@@ -236,8 +278,10 @@ async function buildInvoicePaymentDetails(
   }
 
   const activeSubmission = await getActivePaymentProofSubmissionForInvoice(ctx, invoice._id);
-  const dueAt = getPaymentDueAt(invoice, event);
+  const dueAt = getPaymentDueAt(invoice, event, nowMs);
   const late = dueAt ? computeLateFeeSummary(dueAt, nowMs) : { lateFeeUsd: 0, isOverdue: false };
+  const standing = computeDueStanding(invoice, event, nowMs);
+  const paymentOpen = isPaymentOpen(invoice, activeSubmission);
 
   let status: "payment_received" | "proof_submitted" | "payment_pending" | "overdue";
   if (invoice.paymentReceivedAt) {
@@ -250,6 +294,13 @@ async function buildInvoicePaymentDetails(
 
   return {
     invoiceId: invoice._id,
+    invoiceNumber: invoice.invoiceNumber,
+    paymentStage: computeInvoiceListPaymentStatus({
+      invoice,
+      primaryEvent: event ?? undefined,
+      hasActiveSubmission: Boolean(activeSubmission),
+      nowMs,
+    }).paymentStatus,
     eventLinked: Boolean(event),
     eventId: event?._id,
     eventTitle: event?.title,
@@ -259,7 +310,13 @@ async function buildInvoicePaymentDetails(
     dueAt,
     lateFeeUsd: late.lateFeeUsd,
     isOverdue: late.isOverdue,
+    daysPastDue: standing.daysPastDue,
+    paymentOpen,
+    amountDueUsd: invoice.totalUsd + (paymentOpen ? late.lateFeeUsd : 0),
     paymentReceivedAt: invoice.paymentReceivedAt,
+    paymentReceivedAmountUsd: invoice.paymentReceivedAmountUsd,
+    paymentReceivedReference: invoice.paymentReceivedReference,
+    paymentUndoneAt: invoice.paymentUndoneAt,
     hasReceipt: Boolean(invoice.paymentReceiptStorageFileId),
     canRecordProof: !invoice.paymentReceivedAt && !activeSubmission,
     submission: activeSubmission
@@ -276,50 +333,33 @@ async function buildInvoicePaymentDetails(
   };
 }
 
+/** Paid invoices the Payments tab keeps on screen: recorded in this window. */
+const RECEIVED_BOARD_LIMIT = 300;
+
 /**
- * Every invoice the payment views consider: events from the lookback window
- * (with each invoice linked to them), then approved invoices with no event.
- * One pass, so the board and the per-queue lists read the same rows.
- */
-/**
- * Every payable invoice once (primary, extra-linked, and approved invoices
- * with no event) for events in the 90-day reminder window, with its payment
- * queue: the Payments tab. Receivables of any age: `collectOpenReceivableRows`.
+ * Every invoice the Payments tab shows, once, with its payment queue: every
+ * approved invoice still unpaid however old (`collectOpenReceivableRows`, the
+ * same rows Insights counts as receivables), plus invoices paid in the last 90
+ * days. The two never overlap, so each invoice appears once.
  */
 export async function collectPaymentRows(ctx: QueryCtx, now: number) {
-  const windowStart = now - REMINDER_LOOKBACK_MS;
-  const candidates = await ctx.db
-    .query("events")
-    .withIndex("by_startAt", (q) => q.gte("startAt", windowStart))
-    .take(500);
+  const { rows } = await collectOpenReceivableRows(ctx, now);
 
-  const rows = [];
-  const consideredInvoiceIds = new Set<Doc<"invoices">["_id"]>();
-  for (const event of candidates) {
-    const invoiceIds: Doc<"invoices">["_id"][] = [];
-    if (event.invoiceId) invoiceIds.push(event.invoiceId);
-    for (const invoiceId of await listAdditionalInvoiceIds(ctx, event._id)) {
-      if (!invoiceIds.includes(invoiceId)) invoiceIds.push(invoiceId);
-    }
-    for (const invoiceId of invoiceIds) {
-      if (consideredInvoiceIds.has(invoiceId)) continue;
-      consideredInvoiceIds.add(invoiceId);
-      const invoice = await ctx.db.get(invoiceId);
-      if (!invoice) continue;
-      const row = await buildPaymentQueueRow(ctx, invoice, event, now);
-      if (row) rows.push(row);
-    }
-  }
-
-  const unlinked = await listApprovedInvoicesWithoutEvent(ctx, windowStart, consideredInvoiceIds);
-  for (const invoice of unlinked) {
-    const row = await buildPaymentQueueRow(ctx, invoice, null, now);
+  const paid = await ctx.db
+    .query("invoices")
+    .withIndex("by_paymentReceivedAt", (q) => q.gte("paymentReceivedAt", now - PAID_WINDOW_MS))
+    .order("desc")
+    .take(RECEIVED_BOARD_LIMIT);
+  for (const invoice of paid) {
+    if (invoice.status === "void") continue;
+    const [event] = await listEventsLinkedToInvoice(ctx, invoice._id);
+    const row = await buildPaymentQueueRow(ctx, invoice, event ?? null, now);
     if (row) rows.push(row);
   }
   return rows;
 }
 
-/** Unpaid invoices read for receivables (drafts and estimates included). */
+/** Unpaid invoices read for receivables. */
 const RECEIVABLES_SCAN_LIMIT = 5000;
 /**
  * Receivable rows built per query. Each costs a few index reads (linked
@@ -330,11 +370,10 @@ const RECEIVABLE_ROWS_LIMIT = 500;
 
 /**
  * Every approved, unpaid invoice with its payment queue, however old its
- * event: Insights' receivables. `collectPaymentRows` (the Payments tab) only
- * looks back over the 90-day reminder window, so old debt would age out of
- * it. Each row uses the invoice's earliest linked event, as the Payments tab
- * does for the events it sees. Unpaid drafts and estimates share the index,
- * so it's read lazily, skipping them, up to the scan and row limits.
+ * event: the Payments tab's open rows and Insights' receivables. Each row uses
+ * the invoice's earliest linked event. Reads only approved, unpaid invoices
+ * (`by_clientApprovalStatus_and_paymentReceivedAt`), up to the scan and row
+ * limits.
  */
 export async function collectOpenReceivableRows(ctx: QueryCtx, now: number) {
   const rows = [];
@@ -342,13 +381,15 @@ export async function collectOpenReceivableRows(ctx: QueryCtx, now: number) {
   let truncated = false;
   for await (const invoice of ctx.db
     .query("invoices")
-    .withIndex("by_paymentReceivedAt", (q) => q.eq("paymentReceivedAt", undefined))) {
+    .withIndex("by_clientApprovalStatus_and_paymentReceivedAt", (q) =>
+      q.eq("clientApprovalStatus", "approved").eq("paymentReceivedAt", undefined),
+    )) {
     if (scanned >= RECEIVABLES_SCAN_LIMIT || rows.length >= RECEIVABLE_ROWS_LIMIT) {
       truncated = true;
       break;
     }
     scanned += 1;
-    if (invoice.status === "void" || (invoice.clientApprovalStatus ?? "pending") !== "approved") continue;
+    if (invoice.status === "void") continue;
     const [event] = await listEventsLinkedToInvoice(ctx, invoice._id);
     const row = await buildPaymentQueueRow(ctx, invoice, event ?? null, now);
     if (row && row.queue !== "payment_received") rows.push(row);
@@ -373,13 +414,15 @@ const paymentBoardGroupValue = v.union(
   v.literal("proof"),
   v.literal("overdue"),
   v.literal("pending"),
+  v.literal("not_open"),
   v.literal("received"),
 );
 
 /**
  * The Payments tab: every invoice in exactly one group, in the order Arbor
  * acts on them. Proof to verify comes first even when the invoice is also
- * overdue, because verifying it is what clears the overdue.
+ * overdue, because verifying it is what clears the overdue. Approved quotes
+ * still waiting on the final invoice sit in "not open yet", not in pending.
  */
 export const listBoard = query({
   args: {},
@@ -393,9 +436,11 @@ export const listBoard = query({
           ? ("received" as const)
           : row.submission
             ? ("proof" as const)
-            : row.isOverdue
-              ? ("overdue" as const)
-              : ("pending" as const),
+            : !row.paymentOpen
+              ? ("not_open" as const)
+              : row.isOverdue
+                ? ("overdue" as const)
+                : ("pending" as const),
         row,
       }))
       .sort((a, b) => a.row.dueAt - b.row.dueAt);
@@ -524,18 +569,70 @@ export const submitByInvoiceId = mutation({
 });
 
 export const markPaymentReceived = mutation({
-  args: { invoiceId: v.id("invoices") },
+  args: {
+    invoiceId: v.id("invoices"),
+    /** Pacific day the money landed (YYYY-MM-DD); today when omitted. */
+    receivedDate: v.optional(v.string()),
+    amountUsd: v.optional(v.number()),
+    /** Method and/or reference, free text. */
+    reference: v.optional(v.string()),
+    /** Payment isn't open yet (still an estimate): the caller has seen the warning and wants it recorded. */
+    recordAnyway: v.optional(v.boolean()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.invoiceId);
     if (!invoice) throw new Error("Invoice not found.");
+    if (invoice.paymentReceivedAt) throw new Error("This invoice is already marked received.");
+
+    const activeSubmission = await getActivePaymentProofSubmissionForInvoice(ctx, invoice._id);
+    if (!args.recordAnyway && !isPaymentOpen(invoice, activeSubmission)) {
+      throw new Error(
+        "Payment isn't open yet because the final invoice hasn't been sent. Record it anyway if the client paid early.",
+      );
+    }
 
     const now = Date.now();
     await ctx.db.patch(args.invoiceId, {
-      paymentReceivedAt: now,
+      paymentReceivedAt: resolvePaymentReceivedAt(args.receivedDate, now),
       paymentReceivedByUserId: getUserId(user),
+      paymentRecordedAt: now,
+      paymentReceivedAmountUsd: cleanReceivedAmountUsd(args.amountUsd),
+      paymentReceivedReference: cleanReceivedReference(args.reference),
+      paymentUndoneAt: undefined,
+      paymentUndoneByUserId: undefined,
+      updatedAt: now,
+    });
+    return null;
+  },
+});
+
+/**
+ * Admins only: a mistaken "received" goes back to waiting on payment. The
+ * receipt stays attached; the entered date, amount and reference are cleared,
+ * and who undid it (and when) is kept on the invoice.
+ */
+export const undoPaymentReceived = mutation({
+  args: { invoiceId: v.id("invoices") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const user = await requireAdmin(ctx);
+    await requireArborInternalContext(ctx);
+    const invoice = await ctx.db.get(args.invoiceId);
+    if (!invoice) throw new Error("Invoice not found.");
+    if (!invoice.paymentReceivedAt) throw new Error("This invoice isn't marked received.");
+
+    const now = Date.now();
+    await ctx.db.patch(args.invoiceId, {
+      paymentReceivedAt: undefined,
+      paymentReceivedByUserId: undefined,
+      paymentRecordedAt: undefined,
+      paymentReceivedAmountUsd: undefined,
+      paymentReceivedReference: undefined,
+      paymentUndoneAt: now,
+      paymentUndoneByUserId: getUserId(user),
       updatedAt: now,
     });
     return null;

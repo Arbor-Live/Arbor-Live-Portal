@@ -59,12 +59,56 @@ export function getPaymentDueAt(
     Doc<"invoices">,
     "dueDate" | "approvedAt" | "clientApprovalStatus" | "billingFinalizedAt" | "paymentOpenedEarlyAt"
   >,
-  event: Pick<Doc<"events">, "timezone"> | null,
+  event: Pick<Doc<"events">, "timezone"> | null | undefined,
+  nowMs: number = Date.now(),
 ) {
   const timezone = event?.timezone || EVENT_TIMEZONE;
   const dueFromInvoice = invoice.dueDate ? parseDueDateString(invoice.dueDate, timezone) : null;
   if (dueFromInvoice != null) return dueFromInvoice;
-  return getPaymentProofOpensAt(invoice) ?? Date.now();
+  return getPaymentProofOpensAt(invoice) ?? nowMs;
+}
+
+/**
+ * Whether clients can pay yet: payment opens with the final invoice (or early
+ * for a deposit), and a submitted proof means it was open for that client.
+ * The one gate for the queue, the list and "record anyway" on mark received.
+ */
+export function isPaymentOpen(
+  invoice: Pick<Doc<"invoices">, "clientApprovalStatus" | "billingFinalizedAt" | "paymentOpenedEarlyAt">,
+  activeSubmission: Pick<Doc<"eventPaymentProofSubmissions">, "status"> | null | undefined,
+) {
+  return getPaymentProofOpensAt(invoice) != null || isSubmissionActive(activeSubmission);
+}
+
+export type DueStanding = {
+  /** `past_due` runs from the day after the due date until late fees start. */
+  state: "not_due" | "past_due" | "overdue";
+  /** Days since the due date, counting the day after it as day 1; 0 when not past due. */
+  daysPastDue: number;
+};
+
+/**
+ * The one meaning of past due and overdue, for every surface. Past due starts
+ * the day after the due date; overdue starts when the first late fee does
+ * (30 days after the due date, `computeLateFeeSummary`). An invoice with no due
+ * date can only turn overdue, counted from when payment opened.
+ */
+export function computeDueStanding(
+  invoice: Pick<
+    Doc<"invoices">,
+    "dueDate" | "approvedAt" | "clientApprovalStatus" | "billingFinalizedAt" | "paymentOpenedEarlyAt"
+  >,
+  event: Pick<Doc<"events">, "timezone"> | null | undefined,
+  nowMs: number,
+): DueStanding {
+  const dueAt = getPaymentDueAt(invoice, event, nowMs);
+  const dueEnd = invoiceDueEndMs(invoice, event?.timezone || EVENT_TIMEZONE);
+  const daysSince = (at: number) => Math.floor((nowMs - at) / DAY_MS) + 1;
+  if (computeLateFeeSummary(dueAt, nowMs).isOverdue) {
+    return { state: "overdue", daysPastDue: daysSince(dueEnd ?? dueAt) };
+  }
+  if (dueEnd != null && nowMs > dueEnd) return { state: "past_due", daysPastDue: daysSince(dueEnd) };
+  return { state: "not_due", daysPastDue: 0 };
 }
 
 /**
@@ -128,9 +172,7 @@ export function classifyPaymentQueue(args: {
 
   if (args.invoice.paymentReceivedAt) return "payment_received";
   // Still an estimate: nothing to collect until the final invoice.
-  if (getPaymentProofOpensAt(args.invoice) == null && !isSubmissionActive(args.activeSubmission)) {
-    return null;
-  }
+  if (!isPaymentOpen(args.invoice, args.activeSubmission)) return null;
 
   const dueAt = getPaymentDueAt(args.invoice, args.event);
   const late = computeLateFeeSummary(dueAt, nowMs);

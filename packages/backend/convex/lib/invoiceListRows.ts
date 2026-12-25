@@ -4,14 +4,9 @@ import { listAdditionallyLinkedEventIds } from "./eventInvoiceLinks";
 import { isRecurringGroup } from "./eventGroupKind";
 import { listEventsByInvoiceId, mergeLinkedInvoiceEvents } from "./invoiceEvents";
 import { findSeriesByInvoiceId } from "./invoiceSeries";
-import { invoiceDueEndMs } from "./invoicePaymentStatus";
+import { computeDueStanding, isPaymentOpen } from "./invoicePaymentStatus";
 import { eventPassThroughCostUsd } from "./invoiceProfit";
-import {
-  getActivePaymentProofSubmissionForInvoice,
-  getPaymentProofOpensAt,
-} from "./paymentProof";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { getActivePaymentProofSubmissionForInvoice } from "./paymentProof";
 
 export type InvoiceListEvent = Pick<
   Doc<"events">,
@@ -44,6 +39,7 @@ export type InvoiceListPaymentStatus =
   | "ready_to_finalize"
   | "payment_pending"
   | "proof_received"
+  | "past_due"
   | "overdue"
   | "paid";
 
@@ -101,10 +97,11 @@ export function computeInvoiceListLabels(args: {
  * Payment status for the invoice list, computed only for approved quotes:
  * `paid` once money landed on our account; while it's still an estimate,
  * `estimate` before the event ends and `ready_to_finalize` after (staff owe
- * the final invoice); then `overdue` past the due date (counting days since),
- * `proof_received` when the client submitted payment proof we haven't
- * confirmed yet, else `payment_pending`. Non-approved quotes (draft / awaiting
- * approval / changes requested) return null.
+ * the final invoice); then `past_due` from the day after the due date and
+ * `overdue` once late fees start (`computeDueStanding`, both counting days
+ * since the due date), `proof_received` when the client submitted payment
+ * proof we haven't confirmed yet, else `payment_pending`. Non-approved quotes
+ * (draft / awaiting approval / changes requested) return null.
  */
 export function computeInvoiceListPaymentStatus(args: {
   invoice: Pick<
@@ -119,28 +116,25 @@ export function computeInvoiceListPaymentStatus(args: {
   primaryEvent: Pick<Doc<"events">, "endAt" | "timezone"> | undefined;
   hasActiveSubmission: boolean;
   nowMs: number;
-}): { paymentStatus: InvoiceListPaymentStatus | null; daysOverdue: number } {
+}): { paymentStatus: InvoiceListPaymentStatus | null; daysPastDue: number } {
   const { invoice, primaryEvent, hasActiveSubmission, nowMs } = args;
   if ((invoice.clientApprovalStatus ?? "pending") !== "approved") {
-    return { paymentStatus: null, daysOverdue: 0 };
+    return { paymentStatus: null, daysPastDue: 0 };
   }
   if (invoice.paymentReceivedAt) {
-    return { paymentStatus: "paid", daysOverdue: 0 };
+    return { paymentStatus: "paid", daysPastDue: 0 };
   }
-  if (getPaymentProofOpensAt(invoice) == null && !hasActiveSubmission) {
+  if (!isPaymentOpen(invoice, hasActiveSubmission ? { status: "active" } : null)) {
     const eventEnded = primaryEvent ? primaryEvent.endAt < nowMs : false;
-    return { paymentStatus: eventEnded ? "ready_to_finalize" : "estimate", daysOverdue: 0 };
+    return { paymentStatus: eventEnded ? "ready_to_finalize" : "estimate", daysPastDue: 0 };
   }
-  const dueEndMs = invoiceDueEndMs(invoice, primaryEvent?.timezone);
-  if (dueEndMs != null && nowMs > dueEndMs) {
-    return {
-      paymentStatus: "overdue",
-      daysOverdue: Math.max(0, Math.floor((nowMs - dueEndMs) / DAY_MS) + 1),
-    };
+  const standing = computeDueStanding(invoice, primaryEvent, nowMs);
+  if (standing.state !== "not_due") {
+    return { paymentStatus: standing.state, daysPastDue: standing.daysPastDue };
   }
   return {
     paymentStatus: hasActiveSubmission ? "proof_received" : "payment_pending",
-    daysOverdue: 0,
+    daysPastDue: 0,
   };
 }
 

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeDueStanding,
   computeLateFeeSummary,
   finalizeNeedsNewDueDate,
   getPaymentDueAt,
   invoiceDueEndMs,
+  isPaymentOpen,
 } from "./invoicePaymentStatus";
 
 describe("invoiceDueEndMs", () => {
@@ -105,5 +107,62 @@ describe("finalizeNeedsNewDueDate", () => {
       finalizeNeedsNewDueDate({ invoice: { dueDate: "2026-10-31" }, firstFinalizedAt: null, nowMs: oct31End - 1, timezone: LA }),
     ).toBe(false);
     expect(finalizeNeedsNewDueDate({ invoice: {}, firstFinalizedAt: null, nowMs: dec3, timezone: LA })).toBe(false);
+  });
+});
+
+describe("computeDueStanding", () => {
+  const LA = { timezone: "America/Los_Angeles" };
+  const invoice = {
+    dueDate: "2026-10-31",
+    clientApprovalStatus: "approved" as const,
+    billingFinalizedAt: Date.UTC(2026, 9, 1),
+  };
+  // Due day 2026-10-31 (PDT) ends 11-01 07:00Z; late fees start 30 days after 9am on the due date.
+  const dueEnd = Date.UTC(2026, 10, 1, 7, 0, 0);
+  const feesStart = Date.UTC(2026, 9, 31, 16, 0, 0) + 30 * 24 * 60 * 60 * 1000;
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+
+  it("is not due through the end of the due date", () => {
+    expect(computeDueStanding(invoice, LA, dueEnd)).toEqual({ state: "not_due", daysPastDue: 0 });
+  });
+
+  it("is past due from the day after the due date: day 1", () => {
+    expect(computeDueStanding(invoice, LA, dueEnd + HOUR)).toEqual({ state: "past_due", daysPastDue: 1 });
+  });
+
+  it("is still past due, not overdue, on day 29", () => {
+    expect(computeDueStanding(invoice, LA, dueEnd + 28 * DAY + HOUR)).toEqual({
+      state: "past_due",
+      daysPastDue: 29,
+    });
+  });
+
+  it("turns overdue the moment the first late fee starts: day 30", () => {
+    expect(computeDueStanding(invoice, LA, feesStart - 1)).toMatchObject({ state: "past_due" });
+    expect(computeLateFeeSummary(Date.UTC(2026, 9, 31, 16, 0, 0), feesStart - 1).lateFeeUsd).toBe(0);
+    expect(computeDueStanding(invoice, LA, feesStart)).toEqual({ state: "overdue", daysPastDue: 30 });
+    expect(computeLateFeeSummary(Date.UTC(2026, 9, 31, 16, 0, 0), feesStart).lateFeeUsd).toBe(25);
+  });
+
+  it("agrees with the late fee summary everywhere: overdue exactly when a fee is owed", () => {
+    const dueAt = Date.UTC(2026, 9, 31, 16, 0, 0);
+    for (let hours = 0; hours < 70 * 24; hours += 7) {
+      const nowMs = dueAt + hours * HOUR;
+      expect(computeDueStanding(invoice, LA, nowMs).state === "overdue").toBe(
+        computeLateFeeSummary(dueAt, nowMs).isOverdue,
+      );
+    }
+  });
+});
+
+describe("isPaymentOpen", () => {
+  it("is closed for an approved estimate and open once finalized, opened early, or proof was submitted", () => {
+    const base = { clientApprovalStatus: "approved" as const };
+    expect(isPaymentOpen(base, null)).toBe(false);
+    expect(isPaymentOpen({ ...base, billingFinalizedAt: 1 }, null)).toBe(true);
+    expect(isPaymentOpen({ ...base, paymentOpenedEarlyAt: 1 }, null)).toBe(true);
+    expect(isPaymentOpen(base, { status: "active" })).toBe(true);
+    expect(isPaymentOpen(base, { status: "invalidated" })).toBe(false);
   });
 });

@@ -1,0 +1,259 @@
+// @vitest-environment edge-runtime
+import { describe, expect, test } from "vitest";
+import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { reminderDayKey } from "./email/constants";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  setActiveOrg,
+  type Test,
+  type TestUser,
+} from "./test/setup.helpers";
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const arborOrgs = new WeakMap<Test, Promise<{ organizationId: string }>>();
+
+async function arborStaff(t: Test, role: "admin" | "member"): Promise<TestUser> {
+  const user = await createUser(t, { role });
+  if (!arborOrgs.has(t)) arborOrgs.set(t, createOrg(t, { type: "arbor_internal" }));
+  const arbor = await arborOrgs.get(t)!;
+  await addMembership(t, user._id, arbor.organizationId, role === "admin" ? "org_admin" : "member", true);
+  await setActiveOrg(t, user._id, arbor.organizationId);
+  return user;
+}
+
+type InvoiceSeed = {
+  number: string;
+  /** Days before now the invoice was due (negative: still in the future). */
+  dueDaysAgo?: number;
+  open?: boolean;
+  approval?: "approved" | "pending";
+  status?: "draft" | "finalized" | "void";
+  paidDaysAgo?: number;
+  totalUsd?: number;
+  /** Days from now the linked event starts (negative: already over). */
+  eventStartsInDays?: number;
+};
+
+async function seedInvoice(t: Test, seed: InvoiceSeed): Promise<Id<"invoices">> {
+  const now = Date.now();
+  return await t.run(async (ctx) => {
+    const invoiceId = await ctx.db.insert("invoices", {
+      invoiceNumber: seed.number,
+      status: seed.status ?? "finalized",
+      issueDate: "2026-01-01",
+      managerUserId: "manager",
+      managerName: "Alex Manager",
+      equipmentPricingMode: "subsidized",
+      crewRateMode: "normal",
+      discountType: "amount",
+      discountValue: 0,
+      discountAmountUsd: 0,
+      equipmentSubtotalUsd: 0,
+      externalRentalsSubtotalUsd: 0,
+      artistsSubtotalUsd: 0,
+      crewSubtotalUsd: 0,
+      feesSubtotalUsd: 0,
+      subtotalUsd: seed.totalUsd ?? 1000,
+      totalUsd: seed.totalUsd ?? 1000,
+      clientApprovalStatus: seed.approval ?? "approved",
+      approvedAt: now - 200 * DAY,
+      billingFinalizedAt: seed.open === false ? undefined : now - 200 * DAY,
+      dueDate:
+        seed.dueDaysAgo === undefined ? undefined : reminderDayKey(now - seed.dueDaysAgo * DAY),
+      paymentReceivedAt: seed.paidDaysAgo === undefined ? undefined : now - seed.paidDaysAgo * DAY,
+      createdAt: now - 200 * DAY,
+      updatedAt: now - 200 * DAY,
+    });
+    if (seed.eventStartsInDays !== undefined) {
+      const startAt = now + seed.eventStartsInDays * DAY;
+      await ctx.db.insert("events", {
+        title: `Event for ${seed.number}`,
+        status: "ready",
+        visibility: "internal",
+        invoiceId,
+        startAt,
+        endAt: startAt + 4 * 3_600_000,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return invoiceId;
+  });
+}
+
+const getInvoice = (t: Test, id: Id<"invoices">) => t.run((ctx) => ctx.db.get(id));
+
+describe("markPaymentReceived", () => {
+  test("one tap records it paid now, who recorded it, and when", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const id = await seedInvoice(t, { number: "INV-1", dueDaysAgo: -10 });
+
+    const before = Date.now();
+    await asUser(t, staff).mutation(api.paymentProof.markPaymentReceived, { invoiceId: id });
+
+    const invoice = await getInvoice(t, id);
+    expect(invoice?.paymentReceivedAt).toBeGreaterThanOrEqual(before);
+    expect(invoice?.paymentReceivedByUserId).toBe(staff._id);
+    expect(invoice?.paymentRecordedAt).toBeGreaterThanOrEqual(before);
+    expect(invoice?.paymentReceivedAmountUsd).toBeUndefined();
+    expect(invoice?.paymentReceivedReference).toBeUndefined();
+  });
+
+  test("stores the received day, amount and reference staff entered", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const id = await seedInvoice(t, { number: "INV-2", dueDaysAgo: -10 });
+    const receivedDate = reminderDayKey(Date.now() - 5 * DAY);
+
+    await asUser(t, staff).mutation(api.paymentProof.markPaymentReceived, {
+      invoiceId: id,
+      receivedDate,
+      amountUsd: 987.654,
+      reference: "  ASSU ePay 24278  ",
+    });
+
+    const invoice = await getInvoice(t, id);
+    expect(reminderDayKey(invoice!.paymentReceivedAt!)).toBe(receivedDate);
+    expect(invoice?.paymentReceivedAmountUsd).toBe(987.65);
+    expect(invoice?.paymentReceivedReference).toBe("ASSU ePay 24278");
+  });
+
+  test("refuses a future date, a negative amount, and a second mark", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const id = await seedInvoice(t, { number: "INV-3", dueDaysAgo: -10 });
+    const as = asUser(t, staff);
+
+    await expect(
+      as.mutation(api.paymentProof.markPaymentReceived, {
+        invoiceId: id,
+        receivedDate: reminderDayKey(Date.now() + 3 * DAY),
+      }),
+    ).rejects.toThrow(/future/);
+    await expect(
+      as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id, amountUsd: -1 }),
+    ).rejects.toThrow(/\$0 or more/);
+
+    await as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id });
+    await expect(as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id })).rejects.toThrow(
+      /already marked received/,
+    );
+  });
+
+  test("warns when payment isn't open yet, and records it anyway on request", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const id = await seedInvoice(t, { number: "INV-4", open: false, eventStartsInDays: 20 });
+    const as = asUser(t, staff);
+
+    await expect(as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id })).rejects.toThrow(
+      /isn't open yet/,
+    );
+    expect((await getInvoice(t, id))?.paymentReceivedAt).toBeUndefined();
+
+    await as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id, recordAnyway: true });
+    expect((await getInvoice(t, id))?.paymentReceivedAt).toBeDefined();
+  });
+});
+
+describe("undoPaymentReceived", () => {
+  test("an admin clears what was recorded and the invoice is unpaid again", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const admin = await arborStaff(t, "admin");
+    const id = await seedInvoice(t, { number: "INV-5", dueDaysAgo: -10 });
+    await asUser(t, staff).mutation(api.paymentProof.markPaymentReceived, {
+      invoiceId: id,
+      amountUsd: 1000,
+      reference: "check 118",
+    });
+
+    const before = Date.now();
+    await asUser(t, admin).mutation(api.paymentProof.undoPaymentReceived, { invoiceId: id });
+
+    const invoice = await getInvoice(t, id);
+    expect(invoice?.paymentReceivedAt).toBeUndefined();
+    expect(invoice?.paymentReceivedByUserId).toBeUndefined();
+    expect(invoice?.paymentReceivedAmountUsd).toBeUndefined();
+    expect(invoice?.paymentReceivedReference).toBeUndefined();
+    expect(invoice?.paymentUndoneByUserId).toBe(admin._id);
+    expect(invoice?.paymentUndoneAt).toBeGreaterThanOrEqual(before);
+
+    await asUser(t, staff).mutation(api.paymentProof.markPaymentReceived, { invoiceId: id });
+    expect((await getInvoice(t, id))?.paymentUndoneAt).toBeUndefined();
+  });
+
+  test("is admin only, and only for an invoice that is marked received", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const admin = await arborStaff(t, "admin");
+    const paid = await seedInvoice(t, { number: "INV-6", dueDaysAgo: -10, paidDaysAgo: 1 });
+    const unpaid = await seedInvoice(t, { number: "INV-7", dueDaysAgo: -10 });
+
+    await expect(
+      asUser(t, staff).mutation(api.paymentProof.undoPaymentReceived, { invoiceId: paid }),
+    ).rejects.toThrow(/Admin access required/);
+    expect((await getInvoice(t, paid))?.paymentReceivedAt).toBeDefined();
+    await expect(
+      asUser(t, admin).mutation(api.paymentProof.undoPaymentReceived, { invoiceId: unpaid }),
+    ).rejects.toThrow(/isn't marked received/);
+  });
+});
+
+describe("Payments tab membership", () => {
+  async function boardGroups(t: Test, user: TestUser) {
+    const board = await asUser(t, user).query(api.paymentProof.listBoard, {});
+    return Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]));
+  }
+
+  test("puts every invoice in one group and leaves out what isn't collectable", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    await seedInvoice(t, { number: "WAITING", dueDaysAgo: -10, eventStartsInDays: -5 });
+    await seedInvoice(t, { number: "PAST-DUE", dueDaysAgo: 10, eventStartsInDays: -20 });
+    await seedInvoice(t, { number: "OVERDUE", dueDaysAgo: 40, eventStartsInDays: -60 });
+    await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: -30, eventStartsInDays: 20 });
+    await seedInvoice(t, { number: "OLD-UNPAID", dueDaysAgo: 400, eventStartsInDays: -420 });
+    await seedInvoice(t, { number: "OLD-NO-EVENT", dueDaysAgo: 300 });
+    await seedInvoice(t, { number: "PAID-RECENT", paidDaysAgo: 10, eventStartsInDays: -30 });
+    await seedInvoice(t, { number: "PAID-LONG-AGO", paidDaysAgo: 120, eventStartsInDays: -150 });
+    await seedInvoice(t, { number: "UNAPPROVED", approval: "pending", status: "draft" });
+    await seedInvoice(t, { number: "VOID", status: "void", dueDaysAgo: 10 });
+
+    expect(await boardGroups(t, staff)).toEqual({
+      WAITING: "pending",
+      "PAST-DUE": "pending",
+      OVERDUE: "overdue",
+      "NOT-OPEN": "not_open",
+      "OLD-UNPAID": "overdue",
+      "OLD-NO-EVENT": "overdue",
+      "PAID-RECENT": "received",
+    });
+  });
+
+  test("rows carry what mark received prefills: total plus late fee, and days past due", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    await seedInvoice(t, { number: "PAST-DUE", dueDaysAgo: 10, totalUsd: 500 });
+    await seedInvoice(t, { number: "OVERDUE", dueDaysAgo: 40, totalUsd: 500 });
+    await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: 40, totalUsd: 500 });
+
+    const board = await asUser(t, staff).query(api.paymentProof.listBoard, {});
+    const row = (number: string) => board.find((item) => item.row.invoiceNumber === number)!.row;
+    expect(row("PAST-DUE")).toMatchObject({ daysPastDue: 10, amountDueUsd: 500, isOverdue: false });
+    expect(row("OVERDUE")).toMatchObject({ daysPastDue: 40, amountDueUsd: 525, lateFeeUsd: 25, isOverdue: true });
+    expect(row("NOT-OPEN")).toMatchObject({ paymentOpen: false, amountDueUsd: 500 });
+  });
+});

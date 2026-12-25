@@ -1198,7 +1198,7 @@ export const listEnriched = query({
         inferredSeries: join.inferredSeries,
         linkedEvents: join.linkedEvents,
       });
-      const { paymentStatus, daysOverdue } = computeInvoiceListPaymentStatus({
+      const { paymentStatus, daysPastDue } = computeInvoiceListPaymentStatus({
         invoice,
         primaryEvent: labels.primaryEvent,
         hasActiveSubmission: Boolean(join.activePaymentProof),
@@ -1212,7 +1212,7 @@ export const listEnriched = query({
         paymentReceivedAt: invoice.paymentReceivedAt,
         billingFinalizedAt: invoice.billingFinalizedAt,
         paymentStatus,
-        daysOverdue,
+        daysPastDue,
         managerName: invoice.managerName,
         issueDate: invoice.issueDate,
         totalUsd: invoice.totalUsd,
@@ -1236,6 +1236,7 @@ export const listEnriched = query({
         changesRequestedAt: invoice.changesRequestedAt,
         seriesTitle: labels.seriesTitle,
         linkedEventTitle: labels.linkedEventTitle,
+        primaryEventEndAt: labels.primaryEvent?.endAt,
       };
     });
   },

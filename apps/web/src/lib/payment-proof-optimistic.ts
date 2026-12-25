@@ -70,6 +70,7 @@ export function optimisticMarkPaymentReceived(
       {
         ...details,
         status: "payment_received",
+        paymentStage: "paid",
         paymentReceivedAt: now,
         isOverdue: false,
         canRecordProof: false,

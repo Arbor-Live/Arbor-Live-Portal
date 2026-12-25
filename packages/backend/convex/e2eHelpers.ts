@@ -1468,6 +1468,102 @@ export const seedPastDueInvoice = mutation({
 });
 
 /**
+ * Test-only: one approved invoice per payment state, for the Payments tab, the
+ * invoice list and the Ops Center: waiting, past due (day 5 and day 29),
+ * overdue (day 31 and a year old, outside the 90-day event window), an
+ * estimate whose payment isn't open yet, an approved quote ready to finalize,
+ * and one received. Names carry `label` so a spec can find its own rows.
+ */
+export const seedPaymentTrackingSet = mutation({
+  args: { label: v.string() },
+  returns: v.array(
+    v.object({ name: v.string(), invoiceId: v.id("invoices"), invoiceNumber: v.string() }),
+  ),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const cases: {
+      name: string;
+      totalUsd: number;
+      dueInDays?: number;
+      open: boolean;
+      eventEndedDaysAgo: number;
+      paidDaysAgo?: number;
+    }[] = [
+      { name: "waiting", totalUsd: 1200, dueInDays: 14, open: true, eventEndedDaysAgo: 3 },
+      { name: "past-due-5", totalUsd: 800, dueInDays: -5, open: true, eventEndedDaysAgo: 30 },
+      { name: "past-due-29", totalUsd: 640, dueInDays: -29, open: true, eventEndedDaysAgo: 60 },
+      { name: "overdue-31", totalUsd: 500, dueInDays: -31, open: true, eventEndedDaysAgo: 70 },
+      { name: "overdue-year-old", totalUsd: 950, dueInDays: -380, open: true, eventEndedDaysAgo: 400 },
+      { name: "not-open-estimate", totalUsd: 2100, dueInDays: 20, open: false, eventEndedDaysAgo: -20 },
+      { name: "ready-to-finalize", totalUsd: 760, dueInDays: undefined, open: false, eventEndedDaysAgo: 2 },
+      { name: "received", totalUsd: 430, dueInDays: -10, open: true, eventEndedDaysAgo: 25, paidDaysAgo: 4 },
+    ];
+    const out: { name: string; invoiceId: Id<"invoices">; invoiceNumber: string }[] = [];
+    for (const c of cases) {
+      const invoiceNumber = `ALINV-${makeInvoiceSuffix()}`;
+      const eventEnd = now - c.eventEndedDaysAgo * day;
+      const invoiceId = await ctx.db.insert("invoices", {
+        invoiceNumber,
+        status: "finalized",
+        issueDate: pacificDateKey(addPacificCalendarDays(eventEnd, -14)),
+        ...(c.dueInDays !== undefined
+          ? { dueDate: pacificDateKey(addPacificCalendarDays(now, c.dueInDays)) }
+          : {}),
+        managerUserId: "e2e-manager",
+        managerName: "E2E Admin",
+        managerEmail: "e2e-admin@arborlive.test",
+        clientGroupName: `${args.label} ${c.name}`,
+        clientContactName: "E2E Contact",
+        clientEmail: "e2e-client@example.com",
+        equipmentPricingMode: "nonSubsidized",
+        crewRateMode: "normal",
+        discountType: "amount",
+        discountValue: 0,
+        discountAmountUsd: 0,
+        equipmentSubtotalUsd: c.totalUsd,
+        externalRentalsSubtotalUsd: 0,
+        artistsSubtotalUsd: 0,
+        crewSubtotalUsd: 0,
+        feesSubtotalUsd: 0,
+        subtotalUsd: c.totalUsd,
+        totalUsd: c.totalUsd,
+        clientApprovalStatus: "approved",
+        approvedAt: eventEnd - 30 * day,
+        clientApprovalSignedName: "E2E Signer",
+        clientIsPaymentSubmitter: true,
+        ...(c.open ? { billingFinalizedAt: eventEnd + day } : {}),
+        ...(c.paidDaysAgo !== undefined
+          ? { paymentReceivedAt: now - c.paidDaysAgo * day, paymentReceivedByUserId: "e2e-manager" }
+          : {}),
+        publicApprovalToken: makeToken(),
+        publicApprovalTokenExpiresAt: now + 14 * day,
+        createdAt: eventEnd - 30 * day,
+        updatedAt: now,
+      });
+      await ctx.db.insert("events", {
+        title: `${args.label} ${c.name} show`,
+        status: "ready",
+        visibility: "internal",
+        invoiceId,
+        startAt: eventEnd - 4 * 60 * 60 * 1000,
+        endAt: eventEnd,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: false,
+        createdAt: eventEnd - 30 * day,
+        updatedAt: now,
+      });
+      out.push({ name: c.name, invoiceId, invoiceNumber });
+    }
+    return out;
+  },
+});
+
+/**
  * Test-only: a client-approved quote with a discount and stamped crew lines
  * (crew names in the labels). Approved at $1,000 − $40 = $960, with its
  * approved version pinned, and still an estimate so the editor can change it.
@@ -4402,6 +4498,9 @@ export const getInvoiceEditorState = query({
       publicApprovalToken: v.union(v.string(), v.null()),
       publicPath: v.union(v.string(), v.null()),
       paymentReceivedAt: v.union(v.number(), v.null()),
+      paymentReceivedAmountUsd: v.union(v.number(), v.null()),
+      paymentReceivedReference: v.union(v.string(), v.null()),
+      paymentUndoneAt: v.union(v.number(), v.null()),
       clientApprovalStatus: v.union(v.string(), v.null()),
     }),
   ),
@@ -4417,6 +4516,9 @@ export const getInvoiceEditorState = query({
       publicApprovalToken: token,
       publicPath: token ? `/event/${token}` : null,
       paymentReceivedAt: invoice.paymentReceivedAt ?? null,
+      paymentReceivedAmountUsd: invoice.paymentReceivedAmountUsd ?? null,
+      paymentReceivedReference: invoice.paymentReceivedReference ?? null,
+      paymentUndoneAt: invoice.paymentUndoneAt ?? null,
       clientApprovalStatus: invoice.clientApprovalStatus ?? null,
     };
   },

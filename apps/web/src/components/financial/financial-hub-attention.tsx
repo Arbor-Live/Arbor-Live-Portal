@@ -21,11 +21,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { payoutAgeLabel } from "@/lib/band-payout-stages";
 import { formatUsd } from "@/lib/format";
+import { invoiceLifecycle, invoiceStageHref } from "@/lib/invoice-lifecycle";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type InvoiceRow = FunctionReturnType<typeof api.invoices.listEnriched>[number];
-type ProofRow = FunctionReturnType<typeof api.paymentProof.listByQueue>[number];
+type ProofRow = FunctionReturnType<typeof api.paymentProof.listBoard>[number]["row"];
 
 type AttentionItem = {
   id: string;
@@ -143,7 +144,7 @@ export function FinancialHubAttention() {
   const [nowMs] = useState(() => Date.now());
   const requests = useQuery(api.eventRequests.list, {});
   const invoices = useQuery(api.invoices.listEnriched, { excludeClosed: true });
-  const proof = useQuery(api.paymentProof.listByQueue, { queue: "proof_no_receipt" });
+  const board = useQuery(api.paymentProof.listBoard, {});
   const payouts = useQuery(api.bandPayments.listPipeline, {});
   const payoutCounts = useQuery(api.bandPayments.getQueueCounts, {});
   // Crew payroll is admin-only; the Operations team sees the other panels.
@@ -194,16 +195,12 @@ export function FinancialHubAttention() {
 
   const quoteSections = useMemo<AttentionSectionData[]>(() => {
     const rows = invoices ?? [];
+    // The same stage the invoice list files them under, so "View all" lands on this count.
     const awaiting = rows
-      .filter(
-        (invoice) =>
-          invoice.status === "finalized" &&
-          (invoice.clientApprovalStatus ?? "pending") === "pending" &&
-          invoice.clientReviewReadyAt != null,
-      )
-      .sort((a, b) => (a.clientReviewReadyAt ?? 0) - (b.clientReviewReadyAt ?? 0));
+      .filter((invoice) => invoiceLifecycle(invoice) === "awaiting_approval")
+      .sort((a, b) => (a.clientReviewReadyAt ?? a.createdAt) - (b.clientReviewReadyAt ?? b.createdAt));
     const changes = rows
-      .filter((invoice) => invoice.clientApprovalStatus === "changes_requested")
+      .filter((invoice) => invoiceLifecycle(invoice) === "changes_requested")
       .sort((a, b) => (a.changesRequestedAt ?? 0) - (b.changesRequestedAt ?? 0));
 
     const toItem = (invoice: InvoiceRow, at: number): AttentionItem => ({
@@ -221,18 +218,18 @@ export function FinancialHubAttention() {
         label: "Awaiting client approval",
         tone: "blue",
         count: awaiting.length,
-        href: "/dashboard/ops-center/invoices",
+        href: invoiceStageHref("awaiting_approval"),
         emptyLabel: "No quotes are waiting on the client.",
         items: awaiting
           .slice(0, 3)
-          .map((invoice) => toItem(invoice, invoice.clientReviewReadyAt ?? nowMs)),
+          .map((invoice) => toItem(invoice, invoice.clientReviewReadyAt ?? invoice.createdAt)),
       },
       {
         key: "changes-requested",
         label: "Changes requested",
         tone: "amber",
         count: changes.length,
-        href: "/dashboard/ops-center/invoices",
+        href: invoiceStageHref("changes_requested"),
         emptyLabel: "No quotes have requested changes.",
         items: changes
           .slice(0, 3)
@@ -243,30 +240,63 @@ export function FinancialHubAttention() {
 
   const invoiceSections = useMemo<AttentionSectionData[]>(() => {
     const rows = invoices ?? [];
-    const overdue = rows
-      .filter((invoice) => invoice.paymentStatus === "overdue")
-      .sort((a, b) => b.daysOverdue - a.daysOverdue);
-    const proofRows = (proof ?? []).slice().sort((a, b) => {
+    const inStage = (stage: ReturnType<typeof invoiceLifecycle>) =>
+      rows.filter((invoice) => invoiceLifecycle(invoice) === stage);
+    const byDaysPastDue = (a: InvoiceRow, b: InvoiceRow) => b.daysPastDue - a.daysPastDue;
+    const overdue = inStage("overdue").sort(byDaysPastDue);
+    const pastDue = inStage("past_due").sort(byDaysPastDue);
+    const finalize = inStage("ready_to_finalize").sort(
+      (a, b) => (a.primaryEventEndAt ?? a.createdAt) - (b.primaryEventEndAt ?? b.createdAt),
+    );
+    // The Payments tab's "Proof to verify" group, so its count and this one agree.
+    const proofRows = (board ?? [])
+      .filter((item) => item.group === "proof")
+      .map((item) => item.row)
+      .sort((a, b) => {
       const at = (row: ProofRow) => row.submission?.submittedAt ?? row.dueAt;
       return at(a) - at(b);
     });
 
+    const toItem = (invoice: InvoiceRow, trailing: string): AttentionItem => ({
+      id: invoice._id,
+      href: `/dashboard/ops-center/invoices/${invoice._id}`,
+      title: invoice.invoiceNumber,
+      subtitle: invoice.clientGroupName ?? invoice.linkedEventTitle ?? invoice.managerName,
+      amountUsd: invoice.totalUsd,
+      trailing,
+    });
+    const pastDueItem = (invoice: InvoiceRow) =>
+      toItem(invoice, `${invoice.daysPastDue} day${invoice.daysPastDue === 1 ? "" : "s"}`);
+
     return [
       {
         key: "overdue",
-        label: "Past due",
+        label: "Overdue",
         tone: "rose",
         count: overdue.length,
-        href: "/dashboard/ops-center/invoices",
+        href: invoiceStageHref("overdue"),
+        emptyLabel: "No invoices are overdue.",
+        items: overdue.slice(0, 3).map(pastDueItem),
+      },
+      {
+        key: "past-due",
+        label: "Past due",
+        tone: "amber",
+        count: pastDue.length,
+        href: invoiceStageHref("past_due"),
         emptyLabel: "No invoices are past due.",
-        items: overdue.slice(0, 3).map((invoice): AttentionItem => ({
-          id: invoice._id,
-          href: `/dashboard/ops-center/invoices/${invoice._id}`,
-          title: invoice.invoiceNumber,
-          subtitle: invoice.clientGroupName ?? invoice.linkedEventTitle ?? invoice.managerName,
-          amountUsd: invoice.totalUsd,
-          trailing: `${invoice.daysOverdue} day${invoice.daysOverdue === 1 ? "" : "s"}`,
-        })),
+        items: pastDue.slice(0, 3).map(pastDueItem),
+      },
+      {
+        key: "ready-to-finalize",
+        label: "Ready to finalize",
+        tone: "amber",
+        count: finalize.length,
+        href: invoiceStageHref("ready_to_finalize"),
+        emptyLabel: "No approved quotes are waiting on a final invoice.",
+        items: finalize
+          .slice(0, 3)
+          .map((invoice) => toItem(invoice, daysLabel(invoice.primaryEventEndAt ?? invoice.createdAt, nowMs))),
       },
       {
         key: "proof",
@@ -285,7 +315,7 @@ export function FinancialHubAttention() {
         })),
       },
     ];
-  }, [invoices, proof, nowMs]);
+  }, [invoices, board, nowMs]);
 
   const payoutSections = useMemo<AttentionSectionData[]>(() => {
     const rows = payouts ?? [];
@@ -378,7 +408,7 @@ export function FinancialHubAttention() {
       <AttentionPanel
         icon={CurrencyDollarIcon}
         title="Invoices"
-        loading={invoices === undefined || proof === undefined}
+        loading={invoices === undefined || board === undefined}
         sections={invoiceSections}
         testId="attention-invoices"
       />
