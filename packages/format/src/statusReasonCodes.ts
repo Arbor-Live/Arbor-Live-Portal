@@ -8,6 +8,9 @@ export const BOOKING_DECLINE_REASON_CODES = [
   { code: "other", label: "Other" },
 ] as const;
 
+/** Longest message staff can send the client with a decline. */
+export const BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH = 1000;
+
 export type BookingDeclineReasonCode = (typeof BOOKING_DECLINE_REASON_CODES)[number]["code"];
 
 export const EVENT_CANCEL_REASON_CODES = [

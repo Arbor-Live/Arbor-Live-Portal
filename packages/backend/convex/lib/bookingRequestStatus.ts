@@ -79,6 +79,7 @@ export async function syncBookingRequestStatusFromInvoice(
       declinedAt: undefined,
       declineReasonCode: undefined,
       declineReasonNote: undefined,
+      declineClientMessage: undefined,
       updatedAt: now,
     });
     await recordEventRequestStatusTransition(ctx, requestId, fromStatus, "converted", {
@@ -94,6 +95,7 @@ export async function syncBookingRequestStatusFromInvoice(
     declinedAt: undefined,
     declineReasonCode: undefined,
     declineReasonNote: undefined,
+    declineClientMessage: undefined,
     reviewedAt: request.reviewedAt ?? now,
     updatedAt: now,
   });

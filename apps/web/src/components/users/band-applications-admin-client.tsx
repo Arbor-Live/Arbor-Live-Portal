@@ -169,11 +169,15 @@ export function BandApplicationsAdminClient() {
     return ok;
   }
 
-  async function approveApplication(row: ArtistApplicationRow) {
+  async function approveApplication(row: ArtistApplicationRow, artistName: string) {
     const invites = bandApplicationInviteCount(row);
     const ok = await run(
-      () => approve({ applicationId: row._id }),
-      `Approved ${row.bandDisplayName}. ${invites === 1 ? "Invite sent" : `${invites} invites sent`}.`,
+      () =>
+        approve({
+          applicationId: row._id,
+          artistName: artistName === row.bandDisplayName ? undefined : artistName,
+        }),
+      `Approved ${artistName}. ${invites === 1 ? "Invite sent" : `${invites} invites sent`}.`,
     );
     if (ok && panel === row._id) openPanel(null);
   }
@@ -325,7 +329,7 @@ export function BandApplicationsAdminClient() {
             key={panelRow._id}
             application={panelRow}
             pending={pending}
-            onApprove={() => void approveApplication(panelRow)}
+            onApprove={(artistName) => void approveApplication(panelRow, artistName)}
             onDecline={(reason) => void declineApplication(panelRow, reason)}
           />
         ) : null}

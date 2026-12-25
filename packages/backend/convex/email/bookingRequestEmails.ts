@@ -1,6 +1,5 @@
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { bookingDeclineReasonLabel } from "@arbor/format";
 import { listAdminEmailsForVertical } from "../lib/auth";
 import {
   bookingRequestsAdminUrl,
@@ -83,8 +82,7 @@ export async function scheduleBookingRequestDeclinedEmail(
     | "eventDateText"
     | "publicToken"
     | "declinedAt"
-    | "declineReasonCode"
-    | "declineReasonNote"
+    | "declineClientMessage"
   >,
 ) {
   const publicToken = request.publicToken;
@@ -100,8 +98,7 @@ export async function scheduleBookingRequestDeclinedEmail(
       requestNumber,
       eventName: request.eventName?.trim() || undefined,
       eventDateText: request.eventDateText,
-      reasonLabel: bookingDeclineReasonLabel(request.declineReasonCode),
-      reasonNote: request.declineReasonNote?.trim() || undefined,
+      clientMessage: request.declineClientMessage?.trim() || undefined,
       trackingUrl: requestTrackingUrl(publicToken),
     },
   });

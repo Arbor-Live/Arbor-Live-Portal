@@ -2197,6 +2197,8 @@ export default defineSchema({
       ),
     ),
     declineReasonNote: v.optional(v.string()),
+    /** Optional message staff chose to send the client with the decline. The only decline text the client sees. */
+    declineClientMessage: v.optional(v.string()),
     /** Staff assignee (round-robin or manual). */
     assigneeUserId: v.optional(v.string()),
     submittedAt: v.number(),

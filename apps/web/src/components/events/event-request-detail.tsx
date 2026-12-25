@@ -19,7 +19,11 @@ import {
   WarningIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { BOOKING_DECLINE_REASON_CODES, bookingDeclineReasonLabel } from "@arbor/format";
+import {
+  BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH,
+  BOOKING_DECLINE_REASON_CODES,
+  bookingDeclineReasonLabel,
+} from "@arbor/format";
 import { api, type Id } from "@/lib/convex-api";
 import { AdminCascadeDeleteDialog } from "@/components/admin/admin-cascade-delete-dialog";
 import { ClientChangeRequestBanner } from "@/components/events/client-change-request-banner";
@@ -225,7 +229,11 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
     );
   }
 
-  async function handleDecline(reasonCode: DeclineReasonCode, reasonNote: string) {
+  async function handleDecline(
+    reasonCode: DeclineReasonCode,
+    reasonNote: string,
+    clientMessage: string,
+  ) {
     return attempt(
       () =>
         updateStatus({
@@ -234,6 +242,7 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
           staffNotes: staffNotes.trim() || undefined,
           declineReasonCode: reasonCode,
           declineReasonNote: reasonNote.trim() || undefined,
+          declineClientMessage: clientMessage.trim() || undefined,
         }),
       "Request declined.",
     );
@@ -468,10 +477,16 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
                 <DetailRow label="From the client" value={request.additionalNotes} />
                 {status === "declined" && request.declineReasonCode ? (
                   <DetailRow
-                    label="Decline reason"
+                    label="Decline reason (team only)"
                     value={`${bookingDeclineReasonLabel(request.declineReasonCode)}${
                       request.declineReasonNote ? ` — ${request.declineReasonNote}` : ""
                     }`}
+                  />
+                ) : null}
+                {status === "declined" ? (
+                  <DetailRow
+                    label="Message sent to the client"
+                    value={request.declineClientMessage}
                   />
                 ) : null}
               </dl>
@@ -568,7 +583,11 @@ function DeclineRequestDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   requesterName: string;
-  onDecline: (reasonCode: DeclineReasonCode, reasonNote: string) => Promise<boolean>;
+  onDecline: (
+    reasonCode: DeclineReasonCode,
+    reasonNote: string,
+    clientMessage: string,
+  ) => Promise<boolean>;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -577,8 +596,8 @@ function DeclineRequestDialog({
           <DeclineRequestForm
             requesterName={requesterName}
             onCancel={() => onOpenChange(false)}
-            onDecline={async (code, note) => {
-              if (await onDecline(code, note)) onOpenChange(false);
+            onDecline={async (code, note, clientMessage) => {
+              if (await onDecline(code, note, clientMessage)) onOpenChange(false);
             }}
           />
         ) : null}
@@ -594,10 +613,15 @@ function DeclineRequestForm({
 }: {
   requesterName: string;
   onCancel: () => void;
-  onDecline: (reasonCode: DeclineReasonCode, reasonNote: string) => Promise<void>;
+  onDecline: (
+    reasonCode: DeclineReasonCode,
+    reasonNote: string,
+    clientMessage: string,
+  ) => Promise<void>;
 }) {
   const [reasonCode, setReasonCode] = useState("");
   const [reasonNote, setReasonNote] = useState("");
+  const [clientMessage, setClientMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -608,47 +632,79 @@ function DeclineRequestForm({
     }
     setError(null);
     setSubmitting(true);
-    await onDecline(reasonCode as DeclineReasonCode, reasonNote);
+    await onDecline(reasonCode as DeclineReasonCode, reasonNote, clientMessage);
     setSubmitting(false);
   }
+
+  const clientMessageLength = clientMessage.trim().length;
+  const clientMessageTooLong = clientMessageLength > BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH;
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>Decline {requesterName}&apos;s request?</DialogTitle>
         <DialogDescription>
-          The request closes and the client is emailed that it was declined. The reason is for the
-          team; the client doesn&apos;t see it.
+          The request closes and the client is emailed that it was declined. The reason and note are
+          for the team only. The message to the client is the only text from you they read.
         </DialogDescription>
       </DialogHeader>
       <div className="space-y-4">
-        <div className="space-y-2">
-          <Label>Decline reason</Label>
-          <div data-testid="decline-reason-picker">
-            <SearchableSelect
-              value={reasonCode}
-              onChange={(value) => {
-                setReasonCode(value);
-                setError(null);
-              }}
-              options={BOOKING_DECLINE_REASON_CODES.map((reason) => ({
-                value: reason.code,
-                label: reason.label,
-              }))}
-              placeholder="Search reasons…"
-              emptyLabel="Select a reason…"
+        <fieldset className="space-y-3 border p-3" data-testid="decline-team-only">
+          <legend className="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Team only. The client never sees this
+          </legend>
+          <div className="space-y-2">
+            <Label>Decline reason</Label>
+            <div data-testid="decline-reason-picker">
+              <SearchableSelect
+                value={reasonCode}
+                onChange={(value) => {
+                  setReasonCode(value);
+                  setError(null);
+                }}
+                options={BOOKING_DECLINE_REASON_CODES.map((reason) => ({
+                  value: reason.code,
+                  label: reason.label,
+                }))}
+                placeholder="Search reasons…"
+                emptyLabel="Select a reason…"
+              />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="decline-reason-note">Decline note (optional)</Label>
+            <Input
+              id="decline-reason-note"
+              value={reasonNote}
+              onChange={(event) => setReasonNote(event.target.value)}
+              placeholder="Extra context for the team"
             />
           </div>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="decline-reason-note">Decline note (optional)</Label>
-          <Input
-            id="decline-reason-note"
-            value={reasonNote}
-            onChange={(event) => setReasonNote(event.target.value)}
-            placeholder="Extra context for the team"
+        </fieldset>
+        <fieldset
+          className="space-y-2 border border-primary/40 p-3"
+          data-testid="decline-client-message-group"
+        >
+          <legend className="px-1 text-xs font-medium uppercase tracking-wide text-primary">
+            Sent to the client
+          </legend>
+          <Label htmlFor="decline-client-message">Message to the client (optional)</Label>
+          <Textarea
+            id="decline-client-message"
+            value={clientMessage}
+            onChange={(event) => setClientMessage(event.target.value)}
+            rows={4}
+            aria-invalid={clientMessageTooLong}
           />
-        </div>
+          <p
+            className={`flex justify-between text-xs ${clientMessageTooLong ? "text-destructive" : "text-muted-foreground"}`}
+          >
+            <span>Goes in the decline email and on their request page.</span>
+            <span className="tabular-nums">
+              {clientMessageLength}/{BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH}
+            </span>
+          </p>
+        </fieldset>
         {error ? (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
@@ -662,7 +718,7 @@ function DeclineRequestForm({
         <Button
           type="button"
           variant="destructive"
-          disabled={submitting}
+          disabled={submitting || clientMessageTooLong}
           onClick={() => void submit()}
         >
           Decline request

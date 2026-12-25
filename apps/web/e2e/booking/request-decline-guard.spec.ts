@@ -72,11 +72,16 @@ test.describe("booking request decline lifecycle", () => {
       "At capacity / unavailable",
     );
     await dialog.getByLabel("Decline note (optional)").fill("Fully booked that weekend");
+    await dialog
+      .getByLabel("Message to the client (optional)")
+      .fill("We are full that Saturday.\nThe following weekend is open.");
     await dialog.getByRole("button", { name: "Decline request", exact: true }).click();
 
     await expect(dialog).toHaveCount(0, { timeout: 25_000 });
     await expect(page.getByTestId("request-status")).toHaveText("Declined", { timeout: 25_000 });
     await expect(page.getByTestId("request-notes").getByText("At capacity / unavailable")).toBeVisible();
+    await expect(page.getByTestId("request-notes")).toContainText("Message sent to the client");
+    await expect(page.getByTestId("request-notes")).toContainText("The following weekend is open.");
 
     const state = await pollConvex<{
       status: string;
@@ -115,6 +120,11 @@ test.describe("booking request decline lifecycle", () => {
     await expect(clientPage.getByText(/This request was declined/).first()).toBeVisible({
       timeout: 25_000,
     });
+    const message = clientPage.getByTestId("decline-client-message");
+    await expect(message).toContainText("We are full that Saturday.");
+    await expect(message).toContainText("The following weekend is open.");
+    await expect(clientPage.getByText("Fully booked that weekend")).toHaveCount(0);
+    await expect(clientPage.getByText("At capacity / unavailable")).toHaveCount(0);
     await clientContext.close();
   });
 });

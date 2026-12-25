@@ -567,6 +567,7 @@ export function payPeriodStatus(
 }
 
 export {
+  BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH,
   BOOKING_DECLINE_REASON_CODES,
   EVENT_CANCEL_REASON_CODES,
   bookingDeclineReasonLabel,

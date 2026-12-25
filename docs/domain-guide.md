@@ -79,7 +79,12 @@ canonical description of the domain itself.
   table → admin review at `/dashboard/users/artist-applications`. Approval creates
   the band org (no auto public listing), invites the contact/members, and
   pre-stamps identity/members/socials so they only finish rates + payout in
-  `/onboarding/artist`. Admin-invite onboarding for existing bands is unchanged.
+  `/onboarding/artist`. Approval never reuses an existing org: if the artist
+  name matches an org's original name or any artist's current display name
+  (including the Arbor Live staff org), the review panel says so and the admin
+  approves under a different name. A name with no English letters or numbers is
+  refused the same way, because org slugs are built from a-z and 0-9. Admin-invite onboarding for
+  existing bands is unchanged.
 - **Band contact precedence.** An artist org has one booking contact — the
   **Booking & contact** fields (`mainContactName/Email/Phone`) on its profile,
   staff-only (never shown on public artist pages). A rider also carries its own
@@ -851,7 +856,16 @@ Update `YEARS` there when the Registrar publishes new dates.
    their token URL — no account needed. Client approval sets the request to
    `converted` (event going ahead). Change requests or withdrawing the quote
    return it to `action_required`. Voiding the linked quote (or a normal staff
-   decline) sets `declined`.
+   decline) sets `declined`. The decline reason and note are team-only: the
+   client's decline email and request page never include them. The decline
+   dialog has a separate optional **Message to the client** (max 1000
+   characters, stored as `declineClientMessage`). It is the only decline text
+   the client sees: in the declined email, on the request page's declined card
+   (`getPublicRequestByToken` returns this field and nothing else about the
+   decline), and, for staff, as "Message sent to the client" in the request's
+   Notes. It is never prefilled from the reason or note, and reopening the
+   request (`syncBookingRequestStatusFromInvoice`) clears it with the rest of
+   the decline fields. A decline caused by voiding the quote sends no message.
 5. When the client asked for changes, `eventRequests.get` and `list` return
    `clientApprovalStatus` and `changeRequest` (their note, when and who, read
    from the `changes_requested` revision). The request page shows a "Client

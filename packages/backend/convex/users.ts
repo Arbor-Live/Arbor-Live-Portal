@@ -2,7 +2,7 @@ import { hashPassword } from "better-auth/crypto";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   assertAdminMayPreviewOrganization,
@@ -349,12 +349,79 @@ async function getOrganizationById(ctx: QueryCtx | MutationCtx, organizationId: 
   return await findAuthOrganizationById(ctx, organizationId);
 }
 
+async function findOrganizationByName(ctx: QueryCtx | MutationCtx, name: string) {
+  return (await ctx.runQuery(components.betterAuth.adapter.findOne, {
+    model: "organization",
+    where: [{ field: "slug", value: toSlug(name) }],
+  })) as OrganizationRow | null;
+}
+
+const ORG_PROFILE_TYPES = ["arbor_internal", "band", "dj", "singer_songwriter", "other"] as const;
+const ORG_NAME_SCAN_LIMIT = 2000;
+
+export type ArtistNameCheck =
+  | { status: "available" }
+  | { status: "taken"; message: string }
+  | { status: "unusable"; message: string };
+
+/**
+ * Whether `name` can start a new artist org. Org slugs are fixed at creation
+ * while renames only change `displayName`, so a name is taken when it matches
+ * an org's slug or any profile's current display name, compared the way slugs
+ * are. A slug match is always refused because `resolveOrCreateOrganization`
+ * would reuse that org.
+ */
+export async function checkArtistName(
+  ctx: QueryCtx | MutationCtx,
+  rawName: string,
+): Promise<ArtistNameCheck> {
+  const name = rawName.trim();
+  const slug = toSlug(name);
+  if (!slug) {
+    return {
+      status: "unusable",
+      message: "Add at least one English letter or number to the artist name.",
+    };
+  }
+
+  let currentName: string | undefined;
+  const slugOrg = await findOrganizationByName(ctx, name);
+  if (slugOrg) {
+    const orgId = getRecordId(slugOrg);
+    const profile = orgId
+      ? await ctx.db
+          .query("organizationProfiles")
+          .withIndex("by_organizationId", (q) => q.eq("organizationId", orgId))
+          .unique()
+      : null;
+    currentName = profile?.displayName?.trim() || slugOrg.name || name;
+  } else {
+    for (const type of ORG_PROFILE_TYPES) {
+      const profiles = await ctx.db
+        .query("organizationProfiles")
+        .withIndex("by_organizationType", (q) => q.eq("organizationType", type))
+        .take(ORG_NAME_SCAN_LIMIT);
+      const match = profiles.find((profile) => profile.displayName && toSlug(profile.displayName) === slug);
+      if (match) {
+        currentName = match.displayName?.trim();
+        break;
+      }
+    }
+  }
+  if (currentName === undefined) return { status: "available" };
+
+  const renamed = toSlug(currentName) !== slug;
+  return {
+    status: "taken",
+    message: renamed
+      ? `An artist named ${name} already exists (now called ${currentName}). Change the artist name to approve this application.`
+      : `An artist named ${currentName} already exists. Change the artist name to approve this application.`,
+  };
+}
+
 export async function resolveOrCreateOrganization(ctx: MutationCtx, name: string) {
   const slug = toSlug(name);
-  const existing = (await ctx.runQuery(components.betterAuth.adapter.findOne, {
-    model: "organization",
-    where: [{ field: "slug", value: slug }],
-  })) as OrganizationRow | null;
+  const existing = await findOrganizationByName(ctx, name);
   if (existing) return { id: getRecordId(existing), name: existing.name ?? name, slug };
   const now = Date.now();
   const created = (await ctx.runMutation(components.betterAuth.adapter.create, {
@@ -3616,10 +3683,9 @@ export const updateMemberBandRole = mutation({
   },
 });
 
-export const backfillUserAdminDefaults = mutation({
+export const backfillUserAdminDefaults = internalMutation({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
     const defaultOrg = await resolveOrCreateOrganization(ctx, "Arbor Live");
     const now = Date.now();
     const defaultOrgProfile = await ctx.db
