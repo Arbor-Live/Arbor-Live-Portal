@@ -1,6 +1,13 @@
 "use client";
 
-import { CameraIcon, FlashlightIcon, SpeakerHighIcon, SpeakerSlashIcon } from "@phosphor-icons/react";
+import {
+  CameraIcon,
+  CaretDownIcon,
+  CaretUpIcon,
+  FlashlightIcon,
+  SpeakerHighIcon,
+  SpeakerSlashIcon,
+} from "@phosphor-icons/react";
 import { describeScan } from "@/lib/asset-scan";
 import { cn } from "@/lib/utils";
 import type { BarcodeCamera } from "./use-barcode-camera";
@@ -18,8 +25,13 @@ export function BarcodeCameraView({
   camera,
   idleHint = "Point the camera at a QR code or barcode. It stays open between scans.",
   testId,
+  collapsed = false,
+  onCollapsedChange,
 }: {
   camera: BarcodeCamera;
+  /** A slim live strip: still scanning, but out of the way of the list below. */
+  collapsed?: boolean;
+  onCollapsedChange?: (next: boolean) => void;
   /** Shown until the first read. */
   idleHint?: string;
   testId?: string;
@@ -45,13 +57,20 @@ export function BarcodeCameraView({
       {cameraError ? <p className="text-xs text-destructive">{cameraError}</p> : null}
       {cameraOn ? (
         <div className="space-y-1.5">
-          <div className="relative overflow-hidden rounded-md">
-            <video ref={videoRef} className="aspect-video w-full bg-black object-cover" muted playsInline />
-            {/* Aiming frame: wide enough for a 1D barcode, tall enough for a QR. */}
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-x-1/8 inset-y-1/6 rounded-md border-2 border-white/70 shadow-[0_0_0_9999px_rgba(0,0,0,0.25)]"
+          <div className={cn("relative overflow-hidden rounded-md", collapsed && "h-14")}>
+            <video
+              ref={videoRef}
+              className={cn("w-full bg-black object-cover", collapsed ? "h-full" : "aspect-video")}
+              muted
+              playsInline
             />
+            {/* Aiming frame: wide enough for a 1D barcode, tall enough for a QR. */}
+            {collapsed ? null : (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-x-1/8 inset-y-1/6 rounded-md border-2 border-white/70 shadow-[0_0_0_9999px_rgba(0,0,0,0.25)]"
+              />
+            )}
             {feedback ? (
               <div
                 key={feedback.id}
@@ -67,7 +86,18 @@ export function BarcodeCameraView({
               />
             ) : null}
             <div className="absolute top-2 right-2 flex gap-1.5">
-              {torchSupported ? (
+              {onCollapsedChange ? (
+                <button
+                  type="button"
+                  aria-label={collapsed ? "Expand camera" : "Shrink camera"}
+                  aria-pressed={collapsed}
+                  onClick={() => onCollapsedChange(!collapsed)}
+                  className={overlayButtonClassName}
+                >
+                  {collapsed ? <CaretDownIcon className="size-4" /> : <CaretUpIcon className="size-4" />}
+                </button>
+              ) : null}
+              {torchSupported && !collapsed ? (
                 <button
                   type="button"
                   aria-label={torchOn ? "Turn flashlight off" : "Turn flashlight on"}
@@ -78,17 +108,19 @@ export function BarcodeCameraView({
                   <FlashlightIcon className="size-4" weight={torchOn ? "fill" : "regular"} />
                 </button>
               ) : null}
-              <button
-                type="button"
-                aria-label={muted ? "Turn scan sound on" : "Mute scan sound"}
-                aria-pressed={!muted}
-                onClick={toggleMuted}
-                className={overlayButtonClassName}
-              >
-                {muted ? <SpeakerSlashIcon className="size-4" /> : <SpeakerHighIcon className="size-4" />}
-              </button>
+              {collapsed ? null : (
+                <button
+                  type="button"
+                  aria-label={muted ? "Turn scan sound on" : "Mute scan sound"}
+                  aria-pressed={!muted}
+                  onClick={toggleMuted}
+                  className={overlayButtonClassName}
+                >
+                  {muted ? <SpeakerSlashIcon className="size-4" /> : <SpeakerHighIcon className="size-4" />}
+                </button>
+              )}
             </div>
-            {lenses.length > 1 && !lenses.every((lens) => lens.short) ? (
+            {collapsed ? null : lenses.length > 1 && !lenses.every((lens) => lens.short) ? (
               // Desktop camera names ("FaceTime HD Camera", a phone via Continuity) are too long for pills.
               <div className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-full bg-black/60 pr-2 pl-2.5 text-white">
                 <CameraIcon className="size-3.5 shrink-0" aria-hidden />

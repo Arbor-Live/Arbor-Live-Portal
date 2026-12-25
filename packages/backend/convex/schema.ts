@@ -1786,6 +1786,8 @@ export default defineSchema({
     outboundStatus: rentalOutboundStatusValue,
     returnStatus: v.optional(rentalReturnStatusValue),
     damageReportId: v.optional(v.id("damageReports")),
+    /** Set on a unit scanned onto an already-completed delivery. Absent means it went out with the delivery. */
+    addedAfterCompletion: v.optional(v.boolean()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

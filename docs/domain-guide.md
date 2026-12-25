@@ -1121,10 +1121,26 @@ Update `YEARS` there when the Registrar publishes new dates.
   the event Equipment tab (`eventRentalFulfillment.ts`) with camera or typed
   asset scans (`https://arbor.st/e/{assetId}`, schemeless `arbor.st/e/…`, or bare
   tags like `ALE-0041`). Scanning a packout/container
-  always auto-checks the asset and every nested contained item. Outbound complete requires
-  an explicit disposition (`replace` / `no_tag` / `removed`) for every unchecked
-  unit; return complete requires `scanned` / `no_tag` / `missing` / `damaged` /
-  `manual`. Client emails go to the linked invoice `clientEmail` only
+  always auto-checks the asset and every nested contained item. Scanning is
+  never required: before completing, every unchecked unit gets a disposition,
+  and "Sent without scanning" (`resolveRemainingOutbound`) settles the whole
+  rest in one tap. Outbound dispositions are `replace` (a different unit went;
+  scanning its tag is optional, `replaceOutboundUnit`), `no_tag` (sent without
+  a scan or tag) and `removed` (not going out). On return, "All came back"
+  (`resolveRemainingReturn`) marks every unscanned unit back (`manual` if it has
+  a tag, `no_tag` if not); the per-unit choices are `scanned` / `no_tag` /
+  `missing` / `damaged` / `manual`, and Damaged can be set on an already
+  scanned row. A scan that isn't on the pull list is added as an extra and
+  the client warns with Undo. The delivery workspace shows each pending line's
+  usual shelf and candidate tags (`getOutboundPickHints`) and groups pending
+  lines by shelf. A forgotten item can be added to a completed delivery
+  (`addToCompletedOutbound`) until the return completes; only items added this way (`addedAfterCompletion`) can be undone, and only
+  while the return hasn't touched them (no return status, no damage report). After a return
+  completes with `missing` units, they show a "Missing from <event>" chip
+  (`getReturnWorkspace.missingUnits`, `getMissingForItem`); a late scan
+  (`lateCheckInReturnAsset`) or Found (`markMissingFound`) clears it, and
+  retiring the item as lost (Operations) turns it into "Lost". Client emails go
+  to the linked invoice `clientEmail` only
   (`rental_outbound_packed`, `rental_return_processed`); series-linked invoices
   count. Completing without a client email still succeeds but surfaces a warning
   and a resend action once an invoice email exists.
