@@ -175,7 +175,8 @@ from there (see [Staff replies](#staff-replies)).
   threads stay apart. A read mark survives
   only for someone who had read both threads: if they had seen everything in
   each, the merged thread stays read; otherwise the earlier mark wins, so mail
-  they never saw shows as new. A send that finishes after its thread merged is
+  they never saw shows as new. "Mark unread" on either thread stays on the
+  merged one. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
   notification's current thread). It runs when `eventRequests.convertToEvent`,
   `events.update` (a new primary quote), `eventSeries.linkInvoice`,
@@ -371,8 +372,9 @@ that isn't a plain address becomes a red, squiggly pill that blocks Send until
 it is fixed (click it to edit) or removed. Backspace selects then removes the
 last pill. The client's address, the standing CCs and duplicates are refused
 with a hint, and the field stops at 10. Parsing mirrors the server's rule
-(`apps/web/src/lib/email-recipients.ts`). Drafts (message and CC) persist per
-booking in the browser's local storage; ⌘/Ctrl+Enter sends.
+(`apps/web/src/lib/email-recipients.ts`). Drafts (message, CC, From and Attach
+quote, with the pending send id) persist per booking in the browser's local
+storage (`apps/web/src/lib/reply-draft.ts`); ⌘/Ctrl+Enter sends.
 
 **Who.** Portal admins and the Operations team (in Arbor Live's context) may
 email clients and make change requests: `sendReply`, `makeChangeRequest` and
