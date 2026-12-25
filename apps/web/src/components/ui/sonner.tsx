@@ -92,7 +92,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       <DismissAllButton visible={showDismissAll} />
       <Sonner
         theme={theme as ToasterProps["theme"]}
-        className="toaster group font-sans"
+        className="toaster group pointer-events-auto font-sans"
         position="top-right"
         closeButton
         offset={TOAST_INSET}

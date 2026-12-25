@@ -366,7 +366,7 @@ function EntryDetails({ entry }: { entry: Entry }) {
                     size="sm"
                     onClick={() =>
                       void attempt(
-                        () => markPaymentReceived({ invoiceId: invoice._id }),
+                        () => markPaymentReceived({ invoiceId: invoice._id, recordAnyway: true }),
                         `${invoice.invoiceNumber} marked as paid.`,
                       )
                     }

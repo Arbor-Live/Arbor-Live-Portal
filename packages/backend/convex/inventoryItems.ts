@@ -2,7 +2,7 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireArborInternalContext, requireAuth } from "./lib/auth";
+import { isArborInternalViewer, requireArborInternalContext, requireAuth } from "./lib/auth";
 import {
   FILTER_SCAN_WINDOW,
   isActiveFilter,
@@ -11,7 +11,8 @@ import {
   type ListFilter,
 } from "./lib/listFilters";
 import { assetIdLookupCandidates, canonicalizeAssetIdTag } from "./lib/assetScan";
-import { resolveInventoryItemByScan } from "./lib/rentalFulfillment";
+import { findItemByOldAssetId, resolveInventoryItemByScan } from "./lib/rentalFulfillment";
+import { listOutOnRental, resolveOutForItem, type OutOnRental } from "./lib/rentalOut";
 import { appError, withReportableErrors } from "./lib/errors";
 import {
   inventoryLifecycleValue,
@@ -143,17 +144,20 @@ type InventoryItemFilters = {
   tag?: ListFilter;
   lifecycle?: ListFilter;
   damage?: ListFilter;
+  out?: ListFilter;
 };
 
 /**
  * `location` uses `"none"` for unassigned; `container`, `tag` and `damage`
- * (`open` / `none`) are yes/no chips; `lifecycle` absent on a row is `active`.
+ * (`open` / `none`) are yes/no chips; `lifecycle` absent on a row is `active`;
+ * `out` (`out` / `in`) is whether a rental has it right now.
  */
 function matchesInventoryFilters(
   item: Doc<"inventoryItems"> & {
     type: { category: string; model: string; name: string } | null;
   },
   args: InventoryItemFilters,
+  outOn: ReadonlyMap<Id<"inventoryItems">, OutOnRental>,
 ) {
   if (!item.type) return false;
   if (!matchesListFilter(args.category, [item.type.category])) return false;
@@ -163,6 +167,7 @@ function matchesInventoryFilters(
   if (!matchesListFilter(args.tag, [item.assetId ? "tagged" : "serial_only"])) return false;
   if (!matchesListFilter(args.lifecycle, [lifecycleOf(item)])) return false;
   if (!matchesListFilter(args.damage, [(item.openDamageCount ?? 0) > 0 ? "open" : "none"])) return false;
+  if (!matchesListFilter(args.out, [outOn.has(item._id) ? "out" : "in"])) return false;
   const loweredSearch = args.search?.trim().toLowerCase();
   if (!loweredSearch) return true;
   return (
@@ -198,15 +203,26 @@ export const list = query({
     tag: listFilter,
     lifecycle: listFilter,
     damage: listFilter,
+    out: listFilter,
   },
   handler: async (ctx, args) => {
     await requireAuth(ctx);
 
     const hasInMemoryFilter =
       Boolean(args.search?.trim()) ||
-      [args.category, args.type, args.location, args.container, args.tag, args.lifecycle, args.damage].some(
-        isActiveFilter,
-      );
+      [
+        args.category,
+        args.type,
+        args.location,
+        args.container,
+        args.tag,
+        args.lifecycle,
+        args.damage,
+        args.out,
+      ].some(isActiveFilter);
+    // Rentals belong to staff; everyone else sees every unit as in.
+    const outOn: ReadonlyMap<Id<"inventoryItems">, OutOnRental> =
+      isActiveFilter(args.out) && (await isArborInternalViewer(ctx)) ? (await listOutOnRental(ctx)).out : new Map();
 
     if (hasInMemoryFilter) {
       const scanned = await ctx.db
@@ -218,7 +234,7 @@ export const list = query({
 
       const matched = scanned.page
         .filter((item) =>
-          matchesInventoryFilters({ ...item, type: typeById.get(item.typeId) ?? null }, args),
+          matchesInventoryFilters({ ...item, type: typeById.get(item.typeId) ?? null }, args, outOn),
         )
         .sort((a, b) => itemSortKey(a).localeCompare(itemSortKey(b)));
 
@@ -229,7 +245,7 @@ export const list = query({
     const result = await ctx.db.query("inventoryItems").paginate(args.paginationOpts);
     const hydrated = await hydrateInventoryItems(ctx, result.page);
     const page = hydrated
-      .filter((item) => matchesInventoryFilters(item, args))
+      .filter((item) => matchesInventoryFilters(item, args, outOn))
       .sort((a, b) => itemSortKey(a).localeCompare(itemSortKey(b)));
     return { ...result, page };
   },
@@ -797,9 +813,12 @@ export const get = query({
       listPreviousAssetIds(ctx, item._id),
       item.retirement?.replacementItemId ? ctx.db.get(item.retirement.replacementItemId) : null,
     ]);
+    const resolved = (await isArborInternalViewer(ctx)) ? await resolveOutForItem(ctx, item) : null;
     return {
       ...row,
       lifecycle: lifecycleOf(item),
+      outOnRental: resolved?.out ?? null,
+      outInCase: resolved?.inOutCase ?? null,
       previousAssetIds,
       replacementItem: replacement
         ? { _id: replacement._id, assetId: replacement.assetId, serialNumber: replacement.serialNumber }
@@ -938,5 +957,65 @@ export const resolveByScan = query({
     const item = await resolveInventoryItemByScan(ctx, args.raw);
     if (!item) return null;
     return { _id: item._id, assetId: item.assetId, serialNumber: item.serialNumber };
+  },
+});
+
+/**
+ * Every unit out on a rental right now, by its own rental rows, for the items
+ * list rows. One lookup however many rows are loaded. `truncated` when a cap
+ * was hit and some gear that's out may still show as in. Staff only; empty for
+ * everyone else.
+ */
+export const listOut = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await isArborInternalViewer(ctx))) return { rows: [], truncated: false };
+    const { out, truncated } = await listOutOnRental(ctx);
+    return { rows: [...out].map(([itemId, rental]) => ({ itemId, ...rental })), truncated };
+  },
+});
+
+/**
+ * What the QR page (`/e/<assetId>`) offers signed-in Arbor staff on top of the
+ * public finder page: the unit to open, where it lives, and the rental it's
+ * out on. Null for everyone else, anonymous visitors included, so the finder
+ * page stays as the public sees it. Never throws for a missing session.
+ */
+export const staffFinderContext = query({
+  args: { assetId: v.string() },
+  handler: async (ctx, args) => {
+    if (!(await isArborInternalViewer(ctx))) return null;
+    // The same lookup the public page does (tag, then an old tag), so staff see
+    // the bar exactly where the finder page resolves; short links need the wall clock.
+    let item: Doc<"inventoryItems"> | null = null;
+    for (const candidate of assetIdLookupCandidates(args.assetId.trim())) {
+      item = await ctx.db
+        .query("inventoryItems")
+        .withIndex("by_assetId", (q) => q.eq("assetId", candidate))
+        .unique();
+      if (item) break;
+    }
+    if (!item) {
+      for (const candidate of assetIdLookupCandidates(args.assetId.trim())) {
+        item = await findItemByOldAssetId(ctx, candidate);
+        if (item) break;
+      }
+    }
+    if (!item?.assetId) return null;
+    const [type, location, resolved] = await Promise.all([
+      ctx.db.get(item.typeId),
+      item.storageLocationId ? ctx.db.get(item.storageLocationId) : null,
+      resolveOutForItem(ctx, item),
+    ]);
+    return {
+      itemId: item._id,
+      assetId: item.assetId,
+      typeName: type?.name ?? "Unknown type",
+      lifecycle: lifecycleOf(item),
+      openDamageCount: item.openDamageCount ?? 0,
+      locationPath: location?.path ?? null,
+      outOnRental: resolved.out,
+      outInCase: resolved.inOutCase,
+    };
   },
 });

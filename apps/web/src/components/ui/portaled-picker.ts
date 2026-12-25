@@ -7,6 +7,7 @@ const PORTED_PICKER_SELECTOR = [
   "[data-slot=popover-content]",
   "[data-slot=dropdown-menu-content]",
   "[data-testid=searchable-select-menu]",
+  "[data-sonner-toaster]",
 ].join(",");
 
 function eventTarget(event: {

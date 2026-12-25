@@ -1,3 +1,4 @@
+import { remapCrewSlots, repairCrewSlotSections } from "@arbor/format";
 import type { SeriesBlockTemplate } from "@/lib/event-series-schedule";
 
 export type SeriesShiftTemplate = {
@@ -32,11 +33,17 @@ export function sortedBlockTemplateOptions(blockTemplates: SeriesBlockTemplate[]
     }));
 }
 
+/**
+ * Drafts of the saved crew template, each slot under the section it was made
+ * for (templates saved before slots followed their sections can carry stale
+ * section numbers).
+ */
 export function shiftTemplatesToDrafts(
   templates: SeriesShiftTemplate[],
   defaultHourlyRateUsd?: number,
+  blockTemplates: SeriesBlockTemplate[] = [],
 ): SeriesShiftTemplateDraft[] {
-  return templates.map((template, index) => ({
+  return repairCrewSlotSections(blockTemplates, templates).map((template, index) => ({
     clientId: `shift-template-${index}`,
     role: template.role,
     blockTemplateIndex: template.blockTemplateIndex,
@@ -50,6 +57,18 @@ export function shiftTemplatesToDrafts(
           : "",
     notes: template.notes ?? "",
   }));
+}
+
+/**
+ * An unsaved crew template draft after the group's sections changed under it:
+ * each slot stays on its section, and a slot whose section is gone goes too.
+ */
+export function carryShiftDraftsToSections(
+  drafts: SeriesShiftTemplateDraft[],
+  madeAgainst: SeriesBlockTemplate[],
+  sections: SeriesBlockTemplate[],
+): SeriesShiftTemplateDraft[] {
+  return remapCrewSlots(madeAgainst, sections, drafts).slots;
 }
 
 export function shiftDraftsToTemplates(

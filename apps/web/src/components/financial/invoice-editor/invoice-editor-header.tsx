@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -482,13 +482,17 @@ function InvoiceWorkflowStrip({
   const regeneratePublicApprovalToken = useMutation(api.invoices.regeneratePublicApprovalToken);
   const resetApprovalToPending = useMutation(api.invoices.resetApprovalToPending);
   const sendRevisedQuote = useMutation(api.invoices.sendRevisedQuote);
-  const [replySheet, setReplySheet] = useState({ open: false, key: 0 });
-  const [sendingReply, setSendingReply] = useState(false);
+  const wantsReply = useSearchParams().get("reply") === "1";
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;
   const approval = invoice.clientApprovalStatus ?? "pending";
   const canSendRevised =
     invoice.status !== "void" && approval !== "approved" && (!isRequestLinked || onRequestPortal);
+  const [replySheet, setReplySheet] = useState({
+    open: wantsReply && canSendRevised && approval === "changes_requested",
+    key: 0,
+  });
+  const [sendingReply, setSendingReply] = useState(false);
   const offerRevision = approval === "pending" && canSendRevised;
   const openRevisedSheet = () => setReplySheet((current) => ({ open: true, key: current.key + 1 }));
 

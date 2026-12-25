@@ -37,6 +37,13 @@ canonical description of the domain itself.
   `requireOperationsAccess` / `requireAdminOrOperations` (`lib/auth.ts`),
   `canEditEventForUser` (`lib/eventAccess.ts`); the sidebar marks items
   `opsOnly` or `adminOnly`.
+- Crew who can't edit an event land on its Overview with a **Your shift** card
+  first (`eventCrew.getMyShiftForEvent`, `lib/myEventShift.ts`): their
+  sections and times (call time when earlier), the venue with a maps link, the
+  day-of lead and event manager with the contact `eventContacts.getBoard`
+  already shows every Arbor user, and the crew by section (names and roles
+  only). The staff form moves under a collapsed "Event details". Editors, hash
+  events and cancelled events are unchanged; trainees are never listed.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.
@@ -373,9 +380,14 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   everyone on a shift with their profile phone (email if none) and trainees
   with their application phone (`buildEventTeamContacts` in
   `lib/eventContacts.ts`). Public contact views don't include them.
+- **Unlinked shifts**: a staffing shift on no section shows in an amber
+  banner on the crew board. "Delete empty slots"
+  (`eventCrew.deleteUnassignedShifts`) removes only the ones with nobody on
+  them; a shift with someone assigned is kept, and its row offers "Move to
+  section", which links it and gives it that section's times.
 - **Trainees** (shifts with `crewApplicationId` and no `userId`) shadow: they
   never fill a slot, never count toward staffing, crew cost, or invoice crew
-  lines, and are never removed by "Delete unlinked shifts". Editors that don't
+  lines, and are never removed by "Delete empty slots". Editors that don't
   send `crewApplicationId` back keep it (`eventCrew.upsertShifts`). Staff
   admins can assign one from the event's Run of Show tab (Trainees → Assign
   trainee): same `assignTraineeToEvent` mutation and readiness check as Crew
@@ -527,10 +539,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   included, so a cancelled day never claims a live day's share. Margin uses
   booked (finalized + approved) invoices only.
 - Insights receivables (`collectOpenReceivableRows`) are every approved,
-  unpaid invoice however old its event. They are classified the same way as
-  the Payments tab's rows (`collectPaymentRows`). The Payments tab only lists
-  events from the last 90 days (its reminder window), so Insights can show
-  older debt that the Payments tab doesn't.
+  unpaid invoice however old its event. The Payments tab (`collectPaymentRows`)
+  builds on the same rows, so the two cover the same unpaid invoices; it adds
+  invoices paid in the last 90 days. Their totals differ on purpose: Insights
+  sums invoice totals, while the Payments tab's "still owed" adds late fees
+  and leaves out "Not open yet" estimates (a $500 invoice with a $25 late fee
+  is $500 in Insights and $525 there).
 - **Event groups** (`eventSeries` table, `eventSeries.ts`): dated events that
   share setup and billing. `kind` is `recurring` (a series generated from a
   rule) or `multi_day` (a booking whose days share
@@ -548,12 +562,37 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   templates are relative to each day's start — Run of Show sections
   (`blockTemplates`), crew slots per section (`shiftTemplates`) and **positions**
   (`positionTemplates`, applied as `eventArtistNeeds` rows tagged with a
-  `templateKey`). Every apply uses one scope: all days · this day and later ·
-  this day only; detached and cancelled days are skipped. Applying never
-  touches acts' soundcheck/set blocks, assigned crew, or a position that is
-  filled, named as an outside act, not open, has a submitted inquiry, or stands
-  for an invoice artist line; it only adds, moves or removes open template
-  positions and unfilled crew slots, and re-applying is idempotent. A position
+  `templateKey`). Every apply uses one scope: all upcoming days · this day and
+  later · this day only; detached and cancelled days are skipped, and "all"
+  leaves out days that are over (`selectDaysForSetupApply`; a day picked by
+  hand is still applied). Applying never touches acts' soundcheck/set blocks
+  or a position that is filled, named as an outside act, not open, has a
+  submitted inquiry, or stands for an invoice artist line; it only adds, moves
+  or removes open template positions and unfilled crew slots, and re-applying
+  is idempotent. Replacing a day's sections never drops crew: each shift moves
+  to the section that stands for its old one and takes its times (its call time
+  moves by as much), unless the shift's own times were customized. Sections
+  pair within one block type, strongest signal first: same name and times, same
+  name, same times, then two guesses: same place among sections of that type,
+  then the next unclaimed one (`matchSections` in `@arbor/format`
+  `crewTemplateSections.ts`). A guess can land crew on the nearest section of
+  the same type after an ambiguous rename, or when one section is removed and
+  another of its type is added in the same edit. A shift with no counterpart
+  stays on the day, unlinked. Crew template slots name their section by its
+  place in offset order, so saving or importing a Run of Show template moves
+  them with their sections (`remapCrewSlots`, same guesses); a slot whose
+  section was removed with no stand-in is taken off the crew template, and the
+  save says how many. Templates saved before that can carry stale section
+  numbers: a slot is put back on the one section whose times it has exactly
+  (`repairCrewSlotSections`), on every save and apply, and a slot that points
+  at no section is kept as it is. The crew template editor keeps an unsaved
+  draft through any change to the sections and carries its slots along, and a
+  crew save names the sections it was made against so the server can do the
+  same. When the crew template is applied, a staffed shift fills a slot of its
+  role: on the slot's section at its times, then at its times, then on its
+  section. Importing crew from a day takes a slot only when its section pairs
+  with a template section by name or times, and says how many it skipped. A
+  position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated
@@ -794,6 +833,19 @@ Update `YEARS` there when the Registrar publishes new dates.
    return it to `action_required`. Voiding the linked quote (or a normal staff
    decline) sets `declined`. The decline reason and note stay with staff; the
    client's decline email does not include them.
+5. When the client asked for changes, `eventRequests.get` and `list` return
+   `clientApprovalStatus` and `changeRequest` (their note, when and who, read
+   from the `changes_requested` revision). The request page shows a "Client
+   asked: …" banner whose button opens the quote editor at
+   `?reply=1` (the **Reply with revised quote** sheet), and the inbox marks the
+   row "Changes requested" and sorts those rows first under "Needs you".
+   Replying (`sendRevisedQuote`) clears it.
+6. The client's request portal derives its lifecycle card and its "What's next"
+   notifications from one phase (`apps/web/src/lib/portal-progress.ts`):
+   request received, quote, "Changes requested, we're revising" (only while a
+   change request is open), approval, event, payment. A voided standalone quote
+   link says the quote was cancelled and names the manager
+   (`getVoidedQuoteNoticeByToken`).
 
 ## Invoices and quotes
 
@@ -811,7 +863,54 @@ Update `YEARS` there when the Registrar publishes new dates.
   and pipeline booked revenue add those invoices in. An invoice with no primary
   events still links back to events that list it as additional, and does not
   own their pull list. Extra invoices stay on the occurrence you edit; a series
-  still shares one primary invoice.
+  still shares one primary invoice. An event can carry extra invoices with no
+  primary: it bills on them without being a day of their booking.
+- **Create quote from an event.** The event Billing tab (no primary invoice,
+  or a void one) and a multi-day booking's Budget tab create the quote in one
+  click (`invoices.createDraftForEvent`): a draft that is already the primary
+  invoice of the event, or of every day of the booking that isn't cancelled
+  and has none, with the event's host (an archived host counts as none), the
+  host's billing contact when it has exactly one, and a due date of Day 1 +
+  30 days. A cancelled day stays off the quote and becomes a plain cancelled
+  event; a booking left with one billed day is no longer a booking. Pull
+  lists are never read into a quote: while a billed day has gear and the
+  quote has no equipment lines, the editor's Events card says to add the gear
+  under Equipment. Not offered on a cancelled event, an occurrence of a
+  recurring series (the series page creates its quote), or an event from a
+  booking request (the request creates its quote, so the client tracks one;
+  once that quote is void, staff create an invoice in Ops Center and link it).
+- **A quote stored with no lines has nothing saved.** The editor fills crew
+  lines from the Run of Show and artist lines from the lineup. On a quote
+  with no stored line items those lines are unsaved: an unsent draft
+  autosaves them, and any other quote shows unsaved changes. So a quote just
+  created from an event lists and sends with what the editor shows. A quote
+  with stored lines, or a void one, opens clean, as before. A booking
+  request's quote can name a client with no host group; saving keeps that
+  name until staff pick a host.
+- **Which acts the editor fills in.** For a quote with no artist line yet, an
+  act on the lineup gets a line at its booking price when it holds a
+  position, the position has a price, no other invoice has a line for that
+  position (void invoices don't count, so the quote replacing a void one gets
+  the act), and its payout (unless paid) is at that price. Every other act
+  stays an open position on the bill, which staff price with a click. So a
+  line nobody chose never sets a price, seats an act, clears a payout
+  signature or bills an act twice.
+- **Asking before a booking forms.** Making an invoice the primary of an event
+  when it already bills another event groups the two into a multi-day
+  booking. The event Billing tab asks first, on adding an invoice and on
+  "Make primary": bill the events as days of one booking, or keep the event
+  separate and add the invoice as an extra. `events.update` refuses the first
+  without that choice (`joinBooking`), which the tab sends only when it asked.
+  Removing a primary promotes the next invoice only when that forms no
+  booking. The quote editor's Events card lists a quote's days and separately
+  linked events; linking and unlinking happen on the event.
+- **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
+  lines are rebuilt from the Run of Show or series template each time the
+  editor loads; `manual` lines are hand-added hours on a linked quote; `typed`
+  lines were typed (or edited) on a quote with no event. Manual and typed
+  lines are kept when a quote is linked. A line with no source was saved
+  before sources were recorded: it keeps none, and on a linked quote it reads
+  as a schedule line, as it always did.
 - Line items live in a child table, sectioned as equipment package/type,
   external rental, artist, crew, fee. Totals are recomputed server-side
   (`recalculateTotals`); equipment pricing is `subsidized`/`nonSubsidized`
@@ -944,6 +1043,39 @@ Update `YEARS` there when the Registrar publishes new dates.
   outstanding payers only once fewer than 30 days remain until the invoice due
   date (first reminder the day payment opens + Monday follow-ups via
   `weeklyJobs`).
+- **Payment states** (one meaning everywhere, `computeDueStanding`):
+  - **Past due** runs from the day after the due date (day 1) until the first
+    late fee starts. The invoice list shows "Past due · N days"; the Payments
+    tab keeps these under Waiting on payment with the day count.
+  - **Overdue** starts when the first $25 late fee does, 30 days after the due
+    date (`computeLateFeeSummary`). The invoice list, the Ops Center, the
+    Payments tab's Overdue group and reminders all use that same moment.
+    Without a due date, both count from when payment opened.
+  - **Not open yet**: an approved quote still an estimate (`isPaymentOpen`
+    false) isn't collectable. The Payments tab files it under a collapsed "Not
+    open yet" group with no "Mark received" button; it isn't owed or overdue.
+  - The Payments tab reads every approved, unpaid invoice however old
+    (`collectOpenReceivableRows`, the rows Insights counts as receivables)
+    plus invoices paid in the last 90 days. Receivables are indexed by
+    `by_clientApprovalStatus_and_paymentReceivedAt`. Both reads are bounded
+    (500 open rows, oldest first; 200 paid, newest first); `listPaymentsBoard`
+    returns `openTruncated` / `paidTruncated` and the tab says which rows are
+    missing (the newest open ones, or the oldest paid ones).
+- **Mark received** (`markPaymentReceived`) is a small dialog: the received
+  day (defaults to today, never in the future), the amount (prefilled with the
+  total plus any late fee as of today) and a method or reference, all optional
+  but the date. An amount a cent or more under the invoice total shows a
+  warning (the invoice is still marked fully paid and reminders stop) and the
+  Received row reads "$200 of $500"; there is no partial-payment status. They're stored on the invoice (`paymentReceivedAt`,
+  `paymentReceivedAmountUsd`, `paymentReceivedReference`, plus
+  `paymentRecordedAt`). When payment isn't open yet it refuses unless
+  `recordAnyway` is passed: the dialog warns and offers "Record anyway",
+  because students sometimes pay early. Admins can **Undo received**
+  (`undoPaymentReceived`): it clears those fields and keeps who undid it and
+  when (`paymentUndoneAt`, `paymentUndoneByUserId`). Receipts stay attached.
+- The Ops Center's invoice sections (Overdue, Past due, Ready to finalize,
+  Awaiting approval, Changes requested) use the invoice list's stages, and
+  each "View all" links to the list with `?stage=<stage>`.
 
 ## Band payments
 
@@ -1042,13 +1174,53 @@ Update `YEARS` there when the Registrar publishes new dates.
   the event Equipment tab (`eventRentalFulfillment.ts`) with camera or typed
   asset scans (`https://arbor.st/e/{assetId}`, schemeless `arbor.st/e/…`, or bare
   tags like `ALE-0041`). Scanning a packout/container
-  always auto-checks the asset and every nested contained item. Outbound complete requires
-  an explicit disposition (`replace` / `no_tag` / `removed`) for every unchecked
-  unit; return complete requires `scanned` / `no_tag` / `missing` / `damaged` /
-  `manual`. Client emails go to the linked invoice `clientEmail` only
+  always auto-checks the asset and every nested contained item. Scanning is
+  never required: before completing, every unchecked unit gets a disposition,
+  and "Sent without scanning" (`resolveRemainingOutbound`) settles the whole
+  rest in one tap. Outbound dispositions are `replace` (a different unit went;
+  scanning its tag is optional, `replaceOutboundUnit`), `no_tag` (sent without
+  a scan or tag) and `removed` (not going out). On return, "All came back"
+  (`resolveRemainingReturn`) marks every unscanned unit back (`manual` if it has
+  a tag, `no_tag` if not); the per-unit choices are `scanned` / `no_tag` /
+  `missing` / `damaged` / `manual`, and Damaged can be set on an already
+  scanned row. A scan that isn't on the pull list is added as an extra and
+  the client warns with Undo. The delivery workspace shows each pending line's
+  usual shelf and candidate tags (`getOutboundPickHints`) and groups pending
+  lines by shelf. A forgotten item can be added to a completed delivery
+  (`addToCompletedOutbound`) until the return completes; only items added this way (`addedAfterCompletion`) can be undone, and only
+  while the return hasn't touched them (no return status, no damage report). After a return
+  completes with `missing` units, they show a "Missing from <event>" chip
+  (`getReturnWorkspace.missingUnits`, `getMissingForItem`); a late scan
+  (`lateCheckInReturnAsset`) or Found (`markMissingFound`) clears it, and
+  retiring the item as lost (Operations) turns it into "Lost". Client emails go
+  to the linked invoice `clientEmail` only
   (`rental_outbound_packed`, `rental_return_processed`); series-linked invoices
   count. Completing without a client email still succeeds but surfaces a warning
   and a resend action once an invoice email exists.
+- **Where is it, and is there enough?** Scanning stays optional, so these read
+  what's recorded and warn rather than block.
+  - A unit is **out on a rental** once a Dry Rental / Rental with Crew delivery
+    that scanned it is completed and its return isn't processed
+    (`lib/rentalOut.ts`; the delivery that completed last decides). A
+    unit follows its own rental rows only (packing a case already creates a row
+    for each unit inside it); a unit with no open rental of its own whose case
+    is out keeps its shelf, and its panel says "inside CASE-1, which is out on
+    <event>". Retired units are never out. One staff-only query lists every unit
+    out, with a read budget written in `lib/rentalOut.ts`; past its cap the
+    page says some gear that's out may still show as in. The item
+    panel says "Out on <event> since <date>" instead of its shelf location, the
+    items list has an **Out** filter, and Crewed Events never mark gear out.
+  - `inventoryAvailability.check` compares what lines ask for with owned
+    **active** units (not retired, not in repair) minus the most other events'
+    pull lists hold at once over the dates (any event type except cancelled;
+    shows that run back to back share the same units; a
+    borrow request is claimed through the Dry Rental event approval books).
+    Touching ends don't overlap. The pull list and the borrow-request review
+    panel show "8 needed · 6 free on these dates" with the conflicting
+    events; nothing is blocked.
+  - Arbor staff who open a tag's QR page (`/e/<assetId>`) get an action bar
+    (open in inventory, report damage, home location, the rental it's out on).
+    Anonymous and artist viewers get the unchanged finder page.
 - **Item lifecycle** (`inventoryLifecycle.ts`, `lib/inventoryLifecycle.ts`):
   `inventoryItems.lifecycle` is `active` (absent on the row means active),
   `in_repair` (owned but can't go out) or `retired` (left service, details on
@@ -1094,6 +1266,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   list from the request lines, so the normal scan-based checkout/return flow
   handles the actual tags. Rejection/cancellation are terminal; requester is
   emailed on the decision. No invoice, billing profile, or public portal.
+  An approved request then follows the linked rental: **Picked up** once the
+  pickup is processed, **Returned** once the return is, **Overdue** when it's
+  picked up and still out past the return date (`lib/borrow-loan-stage.ts`);
+  without scans it stays **Approved**. Only Arbor staff see "View event".
 
 ## Media (Immich)
 
