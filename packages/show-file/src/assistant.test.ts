@@ -59,12 +59,18 @@ describe("quick commands", () => {
 
   it("moves to a socket, including box B and absolute sockets", () => {
     expect(quick("move kick to 16")).toEqual([{ type: "move", key: "drum.kick#0", snake: "A", port: 16 }]);
-    expect(quick("put the kick on snake B 3")).toEqual([{ type: "move", key: "drum.kick#0", snake: "B", port: 3 }]);
-    expect(quick("move kick to A.23")).toEqual([{ type: "move", key: "drum.kick#0", snake: "B", port: 7 }]);
+    expect(quick("kick to 16")).toEqual([{ type: "move", key: "drum.kick#0", snake: "A", port: 16 }]);
+    const two = allocateEventPatch(bands, { secondSnake: true });
+    const quickTwo = (text: string) => parseQuickCommand(text, two, newId);
+    expect(quickTwo("put the kick on snake B 3")).toEqual([{ type: "move", key: "drum.kick#0", snake: "B", port: 3 }]);
+    expect(quickTwo("move kick to A.23")).toEqual([{ type: "move", key: "drum.kick#0", snake: "B", port: 7 }]);
+    // With one box out there is no snake B to move to.
+    expect(quick("put the kick on snake B 3")).toBeNull();
   });
 
   it("sets width, 48V, group and snakes", () => {
     expect(quick("make keys mono")).toEqual([{ type: "setStereo", key: "keys#0", stereo: false }]);
+    expect(quick("keys mono")).toEqual([{ type: "setStereo", key: "keys#0", stereo: false }]);
     expect(quick("48v on acoustic")).toEqual([{ type: "setPhantom", key: "gtr.acoustic#0", phantom: true }]);
     expect(quick("move acoustic into the keys dca")).toEqual([{ type: "setGroup", key: "gtr.acoustic#0", group: "keys" }]);
     expect(quick("two snakes")).toEqual([{ type: "setSecondSnake", on: true }]);
@@ -101,6 +107,51 @@ describe("quick commands", () => {
     expect(quick("add audience mic")![0]).toMatchObject({ type: "addCustom", input: { name: "Crowd mic" } });
   });
 
+  it.each([
+    "48v on all vocals except Maya",
+    "48v on acoustic guitar",
+    "48v on kick",
+    "send maya to monitor 2",
+    "send maya to bus 13",
+    "put maya on fader 3",
+    "put kick on dca 2",
+    "move kick to 16 and keys to 15",
+    "add a host mic for Openers only",
+    "add two host mics",
+    "add a host mic on page 2",
+    "add a DJ on snake B",
+  ])("never guesses: %s", (text) => {
+    expect(quick(text)).toBeNull();
+  });
+
+  it("keeps both boxes when the bill needs them", () => {
+    const wide = allocateEventPatch(
+      [
+        band(
+          "Big band",
+          "headliner",
+          Array.from({ length: 20 }, (_, i) =>
+            input({ id: `w${i}`, channel: i + 1, source: `Horn ${i + 1}`, sourceKey: "wind.sax.tenor" }),
+          ),
+        ),
+      ],
+      { secondSnake: true },
+    );
+    expect(wide.fitsOneBox).toBe(false);
+    expect(parseQuickCommand("one snake", wide, newId)).toBeNull();
+    const context = buildAssistantContext(wide, { secondSnake: true });
+    expect(opsFromAssistant([{ type: "setSecondSnake", on: false }], context, newId).ops).toEqual([]);
+  });
+
+  it("does not match every phrase to a name written in another script", () => {
+    const night = allocateEventPatch(
+      [band("Kaze", "headliner", [input({ id: "k1", channel: 1, source: "ボーカル", sourceKey: "vox.lead" })])],
+      DEFAULT_PATCH_PLAN,
+    );
+    expect(findChannel(night, "kick")).toBeUndefined();
+    expect(findChannel(night, "ボーカル")?.rowKey).toBe("vox.lead#0");
+  });
+
   it("hands anything else to the model", () => {
     expect(quick("name the vocals after the singers")).toBeNull();
     expect(quick("add a theremin")).toBeNull();
@@ -134,7 +185,7 @@ describe("model replies", () => {
         { type: "rename", key: "made.up#0", name: "x" },
         { type: "move", key: "drum.kick#0", snake: "C", port: 4 },
         { type: "setColor", key: "drum.kick#0", color: 42 },
-        { type: "addCustom", name: "Host", sourceKey: "vox.mc", bands: ["nope"] },
+        { type: "addCustom", name: "Host", sourceKey: "vox.mc" },
         { type: "move", key: "new:1", snake: "A", port: 16 },
         { type: "explode" },
       ],
@@ -150,5 +201,34 @@ describe("model replies", () => {
       },
     ]);
     expect(dropped).toHaveLength(4);
+  });
+
+  it("refuses what the rig can't do, and never moves the wrong write-in", () => {
+    const { ops, dropped } = opsFromAssistant(
+      [
+        { type: "setPhantom", key: "drum.kick#0", phantom: true },
+        { type: "move", key: "keys#0", snake: "B", port: 1 },
+        { type: "addCustom", name: "" },
+        { type: "addCustom", name: "Choir", bands: ["nope"] },
+        { type: "addCustom", name: "Host" },
+        { type: "move", key: "new:1", snake: "A", port: 16 },
+        { type: "move", key: "new:2", snake: "A", port: 15 },
+      ],
+      context,
+      () => "fresh",
+    );
+    expect(ops).toEqual([{ type: "addCustom", input: { id: "fresh", name: "Host" } }]);
+    expect(dropped).toHaveLength(6);
+    // Turning the second snake on first makes box B fair game.
+    expect(
+      opsFromAssistant(
+        [
+          { type: "setSecondSnake", on: true },
+          { type: "move", key: "keys#0", snake: "B", port: 1 },
+        ],
+        context,
+        () => "fresh",
+      ).ops,
+    ).toHaveLength(2);
   });
 });

@@ -46,7 +46,7 @@ export function ShowFileAssistant({
   const [busy, setBusy] = useState(false);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { allocation, plan, apply, undo, preview } = studio;
+  const { allocation, plan, apply, undoStep, preview } = studio;
 
   // `/` focuses the assistant from anywhere in the Studio.
   useEffect(() => {
@@ -75,6 +75,22 @@ export function ShowFileAssistant({
 
   if (!allocation || !canEdit) return null;
 
+  /** The toast's Undo takes back this change only, never a later one. */
+  function confirm(message: string, step: number | null) {
+    if (step === null) {
+      toast.info("That's already how it is.");
+      return;
+    }
+    toast.success(message, {
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (!undoStep(step)) toast.info("You've changed more since. Use undo in the toolbar.");
+        },
+      },
+    });
+  }
+
   async function submit(request: string) {
     const words = request.trim();
     if (!words || busy || !allocation) return;
@@ -83,12 +99,11 @@ export function ShowFileAssistant({
     const quick = parseQuickCommand(words, allocation, newCustomInputId);
     if (quick && quick.length > 0) {
       const label = quick.length === 1 ? describePatchEdit(quick[0]!, allocation) : words;
-      apply(quick, label);
+      confirm(label, apply(quick, label));
       setText("");
       setProposal(null);
       // Done: hand the keyboard back to the Studio rather than reopening tips.
       inputRef.current?.blur();
-      toast.success(label, { action: { label: "Undo", onClick: () => undo() } });
       return;
     }
 
@@ -112,11 +127,8 @@ export function ShowFileAssistant({
   function applyProposal() {
     if (!proposal || proposal.ops.length === 0) return;
     const label = proposal.ops.length === 1 ? steps[0]! : `Assistant: ${proposal.request}`;
-    apply(proposal.ops, label);
-    toast.success(
-      proposal.ops.length === 1 ? label : `${proposal.ops.length} changes applied`,
-      { action: { label: "Undo", onClick: () => undo() } },
-    );
+    const step = apply(proposal.ops, label);
+    confirm(proposal.ops.length === 1 ? label : `${proposal.ops.length} changes applied`, step);
     setProposal(null);
     setText("");
     inputRef.current?.blur();
