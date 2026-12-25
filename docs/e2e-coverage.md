@@ -144,6 +144,7 @@ the URL looks like cloud.
 | Damage triage (open → in progress → resolved) | Covered | `inventory/damage-triage.spec.ts` — triage moved into the report detail sheet, so the spec opens a card first |
 | Damage report create | Covered | `inventory/damage-create.spec.ts` (Batch 5) |
 | Borrow request loan agreement | Covered | `inventory/borrow-request-agreement.spec.ts` — submit stays disabled until every term is ticked *and* a name is typed; asserts the server froze all terms + the signature, and admin sees the signed agreement and approves |
+| One-time borrow link | Covered | `inventory/borrow-request-link.spec.ts` — staff create a link, a signed-out visitor submits through it, and reopening it shows the request instead of the form. Access, expiry, revoking and the public projection are unit-tested in `borrowRequestLinks.test.ts` |
 | Damage report comments + @mentions | Covered | `inventory/damage-comments.spec.ts` — enters via the `?report=` deep link the mention email sends, and asserts the thread is keyed by `batchId` so sibling assets share it |
 | Pull-list edit UI | Covered | `inventory/pull-list-edit.spec.ts` (Batch 5) |
 | Model type create / edit / delete | Covered | `inventory/type-crud.spec.ts` (Batch 10) — asserts the rates the server *derives* (5%/10% of MSRP) and the legacy `rentalPriceUsd` mirror, not just the field that was typed |

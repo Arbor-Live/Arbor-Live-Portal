@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { adminAuthFile, bandAuthFile, crewAuthFile } from "../helpers/auth";
 import { e2eEnv } from "../helpers/env";
 import { pollConvex, runConvex } from "../helpers/convex";
+import { fillBorrowWindow } from "../helpers/borrow";
 import { pickSearchableOption } from "../helpers/select";
 
 type BorrowRequestState = {
@@ -15,32 +16,6 @@ type BorrowRequestState = {
 };
 
 const TERM_COUNT = 9;
-
-/** Pick a pickup/return window a few days out, on the picker's visible month. */
-async function fillBorrowWindow(page: Page) {
-  const sheet = page.getByRole("dialog");
-  await sheet.getByTestId("date-time-range-picker").click();
-  const popover = page.locator("[data-slot='popover-content']").last();
-  await expect(popover).toBeVisible({ timeout: 5_000 });
-  const today = Number(
-    new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", day: "numeric" }).format(
-      new Date(),
-    ),
-  );
-  let day = today + 2;
-  if (day > 26) {
-    await popover.getByRole("button", { name: /next/i }).click();
-    day = 5;
-  }
-  await popover
-    .locator("[data-slot='calendar'] button:not([data-outside])")
-    .filter({ hasText: new RegExp(`^${day}$`) })
-    .click();
-  const times = popover.locator("input[type='time']");
-  await times.nth(0).fill("10:00");
-  await times.nth(1).fill("18:00");
-  await page.keyboard.press("Escape");
-}
 
 /** Step 1 (details) → step 2 (agreement) → tick every term → e-sign → submit. */
 async function submitBorrowRequest(
@@ -57,7 +32,7 @@ async function submitBorrowRequest(
   await expect(sheet.getByText("Step 1 of 2")).toBeVisible({ timeout: 15_000 });
 
   await sheet.getByLabel("Purpose").fill(args.purpose);
-  await fillBorrowWindow(page);
+  await fillBorrowWindow(page, sheet);
   await sheet.getByRole("button", { name: "Continue to agreement" }).click();
   await expect(sheet.getByText("Say whether the gear will be used off campus.")).toBeVisible();
   await sheet.getByRole("radio", { name: "No, on campus" }).click();

@@ -1087,7 +1087,16 @@ Update `YEARS` there when the Registrar publishes new dates.
   internal (`visibility: internal`) `Dry Rental` event and scaffolds its pull
   list from the request lines, so the normal scan-based checkout/return flow
   handles the actual tags. Rejection/cancellation are terminal; requester is
-  emailed on the decision. No invoice, billing profile, or public portal.
+  emailed on the decision. No invoice or billing profile.
+- **Borrow links** (`borrowRequestLinks.ts`): the Operations team and admins
+  create one-time links (**Borrow links** on the borrow requests page) so someone
+  without an account can submit a borrow request at `/borrow/<token>`. A link
+  takes one submission, expires after 14 days, and can be revoked. The borrower
+  gives a name and email (unverified) and signs the same loan agreement; the
+  request has no `requesterUserId` and records the link and who created it.
+  Once used, the link shows only that request's status, and the decision email
+  points back to it. Gear search on the page returns names only, never prices
+  or stock. Both paths store requests through `lib/borrowRequests.ts`.
 
 ## Media (Immich)
 

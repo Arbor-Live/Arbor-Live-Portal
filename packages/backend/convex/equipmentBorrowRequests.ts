@@ -1,15 +1,12 @@
 import { v } from "convex/values";
 import {
-  BORROW_AGREEMENT_TERM_KEYS,
-  BORROW_AGREEMENT_TERMS,
-  BORROW_AGREEMENT_VERSION,
   BORROW_COURTESY_TERM_KEYS,
   BORROW_COURTESY_VERSION,
   pacificDateKey,
   PORTAL_TIMEZONE,
 } from "@arbor/format";
 import { mutation, query } from "./_generated/server";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   getUserId,
@@ -21,33 +18,12 @@ import {
   type ActiveOrganizationContext,
 } from "./lib/auth";
 import { isArtistOrganizationType } from "./lib/organizationType";
+import { borrowRequestInput, createBorrowRequest } from "./lib/borrowRequests";
 import { insertPullListItemsFromLines } from "./eventPullLists";
-import { allocateBorrowRequestNumber } from "./lib/publicReferenceIds";
-import { resolveVenueLink } from "./lib/venues";
-import {
-  scheduleEquipmentBorrowRequestDecidedEmail,
-  scheduleEquipmentBorrowRequestSubmittedEmail,
-} from "./email/equipmentBorrowRequestEmails";
+import { scheduleEquipmentBorrowRequestDecidedEmail } from "./email/equipmentBorrowRequestEmails";
 
-const MAX_LINES = 40;
-const MAX_LINE_QUANTITY = 999;
 /** Borrow requests are low-volume; one page covers a review queue and a member's history. */
 const LIST_TAKE = 200;
-
-const borrowLineKindValue = v.union(v.literal("type"), v.literal("package"));
-
-const borrowLineInput = v.object({
-  lineKind: borrowLineKindValue,
-  typeId: v.optional(v.id("inventoryTypes")),
-  packageId: v.optional(v.id("inventoryPackages")),
-  quantity: v.number(),
-});
-
-const agreementInput = v.object({
-  version: v.string(),
-  acceptedTermKeys: v.array(v.string()),
-  signedName: v.string(),
-});
 
 export const borrowRequestStatusValue = v.union(
   v.literal("submitted"),
@@ -76,52 +52,12 @@ async function hasAcceptedCourtesy(ctx: QueryCtx | MutationCtx, userId: string) 
   return row !== null;
 }
 
-type ResolvedLine = Doc<"equipmentBorrowRequests">["lines"][number];
-
 function displayNameForUser(user: { name?: string | null; email?: string | null }) {
   const name = user.name?.trim();
   if (name) return name;
   const email = user.email?.trim();
   if (email) return email;
   return "Crew member";
-}
-
-/**
- * Canonicalize a requested line: verify the referenced catalog row still
- * exists and freeze its display label onto the request.
- */
-async function resolveLine(
-  ctx: QueryCtx | MutationCtx,
-  line: { lineKind: "type" | "package"; typeId?: Id<"inventoryTypes">; packageId?: Id<"inventoryPackages">; quantity: number },
-): Promise<ResolvedLine> {
-  const quantity = Math.floor(line.quantity);
-  if (!Number.isFinite(quantity) || quantity < 1) {
-    throw new Error("Each equipment line needs a quantity of at least 1.");
-  }
-  if (quantity > MAX_LINE_QUANTITY) {
-    throw new Error(`Quantity must be ${MAX_LINE_QUANTITY} or less per line.`);
-  }
-  if (line.lineKind === "package") {
-    if (!line.packageId) throw new Error("Package lines require a package.");
-    const pkg = await ctx.db.get(line.packageId);
-    if (!pkg) throw new Error("Inventory package not found.");
-    return {
-      lineKind: "package",
-      packageId: line.packageId,
-      typeId: undefined,
-      label: pkg.name,
-      quantity,
-    };
-  }
-  const type = line.typeId ? await ctx.db.get(line.typeId) : null;
-  if (!type) throw new Error("Inventory type not found.");
-  return {
-    lineKind: "type",
-    typeId: type._id,
-    packageId: undefined,
-    label: type.name,
-    quantity,
-  };
 }
 
 function buildEventNotes(request: Doc<"equipmentBorrowRequests">) {
@@ -142,16 +78,7 @@ function buildEventNotes(request: Doc<"equipmentBorrowRequests">) {
 }
 
 export const submit = mutation({
-  args: {
-    purpose: v.string(),
-    venueId: v.optional(v.id("venues")),
-    usedOffCampus: v.boolean(),
-    notes: v.optional(v.string()),
-    startAt: v.number(),
-    endAt: v.number(),
-    lines: v.array(borrowLineInput),
-    agreement: agreementInput,
-  },
+  args: borrowRequestInput.fields,
   returns: v.object({
     id: v.id("equipmentBorrowRequests"),
     requestNumber: v.string(),
@@ -167,68 +94,13 @@ export const submit = mutation({
       throw new Error("Agree to the borrowing courtesy terms before you send a request.");
     }
 
-    const purpose = args.purpose.trim();
-    if (!purpose) throw new Error("Add a short purpose for the borrow.");
-    if (args.endAt <= args.startAt) {
-      throw new Error("Return time must be after the pickup time.");
-    }
-    if (args.lines.length === 0) throw new Error("Add at least one piece of equipment.");
-    if (args.lines.length > MAX_LINES) {
-      throw new Error(`Too many lines (max ${MAX_LINES}).`);
-    }
-
-    const lines: ResolvedLine[] = [];
-    for (const line of args.lines) {
-      lines.push(await resolveLine(ctx, line));
-    }
-
-    if (args.agreement.version !== BORROW_AGREEMENT_VERSION) {
-      throw new Error("The loan agreement was updated. Reload the page and review it again.");
-    }
-    const accepted = new Set(args.agreement.acceptedTermKeys);
-    if (BORROW_AGREEMENT_TERM_KEYS.some((key) => !accepted.has(key))) {
-      throw new Error("Tick every box in the loan agreement before submitting.");
-    }
-    const signedName = args.agreement.signedName.trim();
-    if (signedName.length < 2) throw new Error("Type your full legal name to sign the loan agreement.");
-
-    const venueLink = await resolveVenueLink(ctx, args.venueId);
-    const requesterEmail = user.email?.trim().toLowerCase() ?? "";
-
-    const now = Date.now();
-    const requestNumber = await allocateBorrowRequestNumber(ctx);
-    const id = await ctx.db.insert("equipmentBorrowRequests", {
-      status: "submitted",
-      requestNumber,
-      requesterUserId: getUserId(user),
-      requesterName: displayNameForUser(user),
-      requesterEmail,
-      requesterOrganizationId: artistOrganization?.organizationId,
-      requesterOrganizationName: artistOrganization?.organizationName,
-      purpose,
-      venueId: venueLink.venueId,
-      venueName: venueLink.venueName,
-      usedOffCampus: args.usedOffCampus,
-      notes: args.notes?.trim() || undefined,
-      startAt: args.startAt,
-      endAt: args.endAt,
-      lines,
-      agreement: {
-        version: BORROW_AGREEMENT_VERSION,
-        terms: BORROW_AGREEMENT_TERMS.map((term) => ({ key: term.key, text: term.text })),
-        signedName,
-        signedEmail: requesterEmail,
-        signedByUserId: getUserId(user),
-        signedAt: now,
-      },
-      createdAt: now,
-      updatedAt: now,
+    return await createBorrowRequest(ctx, args, {
+      userId: getUserId(user),
+      name: displayNameForUser(user),
+      email: user.email?.trim().toLowerCase() ?? "",
+      organizationId: artistOrganization?.organizationId,
+      organizationName: artistOrganization?.organizationName,
     });
-
-    const inserted = await ctx.db.get(id);
-    if (inserted) await scheduleEquipmentBorrowRequestSubmittedEmail(ctx, inserted);
-
-    return { id, requestNumber };
   },
 });
 
