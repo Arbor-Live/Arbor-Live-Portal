@@ -904,6 +904,8 @@ export default defineSchema({
          * of the note, whose wording follows inventory names. Staff only.
          */
         detailKey: v.optional(v.string()),
+        /** The lineup position an artist line stands for, so a booking can find its line here. Staff only. */
+        needId: v.optional(v.id("eventArtistNeeds")),
       }),
     ),
     /**

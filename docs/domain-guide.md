@@ -827,8 +827,9 @@ Update `YEARS` there when the Registrar publishes new dates.
     which version they still see. With nothing waiting, the saved quote is
     served as it stands. Booking an act renames its artist line from the
     lineup (`syncInvoiceLineForSlot`); the sent version takes the new name too
-    (`renameArtistLineInSentCopy`), so that shows right away and never blocks
-    approval, while a staff edit to the same line still waits for a send. A
+    (`renameArtistLineInSentCopy`, matched by the line's position, `needId`),
+    so that shows right away and never blocks approval, while a staff edit to
+    the same line still waits for a send. A
     package line is compared by what its note is made of (`detailKey`), not
     its wording, so renaming an inventory type changes nothing. Once approved
     the quote is served live, since every change then needs an approval
@@ -842,9 +843,9 @@ Update `YEARS` there when the Registrar publishes new dates.
     Settings, "Default on new quotes"). New quotes start with the active
     defaults: booking-request drafts and series drafts on the server
     (`defaultTermsIds`), blank quotes in the editor. A booking-request quote
-    needs terms to be sent: one with none stored goes out with the terms
-    ticked in the editor (a quote with no line to bill can't be saved), else
-    the defaults, and is refused only when there are neither. The editor lists
+    needs terms to be sent. The terms ticked in the editor go out with it (a
+    quote with no line to bill can't be saved first), else the stored ones,
+    else the defaults; it is refused only when there are none. The editor lists
     the missing terms next to Send, with a one-click "Use default terms".
   Default due date is first linked event start (Day 1) + 30 days; staff can
   override, then resync.

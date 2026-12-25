@@ -55,26 +55,21 @@ function contentSignature(copy: ClientCopySnapshot) {
 /**
  * The lineup renamed an artist line: an act was booked on its position, or
  * left it. That is not a quote edit, so the version the client was sent takes
- * the new name too and the rename never reads as an unsent change. Skipped
- * when that version has no single artist line by the old name (the line was
- * edited since, or two lines share the name): the rename then waits for the
- * next send like any other change.
+ * the new name too and the rename never reads as an unsent change. The line
+ * is found by its position, never by its name: two lines can share a name,
+ * and a line added since the send has no place in that version.
  */
 export async function renameArtistLineInSentCopy(
   ctx: MutationCtx,
   invoiceId: Id<"invoices">,
-  fromLabel: string,
-  toLabel: string,
+  needId: Id<"eventArtistNeeds">,
+  label: string,
 ) {
-  if (fromLabel === toLabel) return;
-  const invoice = await ctx.db.get(invoiceId);
-  if (!invoice || (invoice.clientApprovalStatus ?? "pending") === "approved") return;
   const revision = await latestClientFacingRevision(ctx, invoiceId);
   if (!revision?.terms) return;
-  const named = revision.lines.filter((line) => line.section === "artist" && line.label === fromLabel);
-  if (named.length !== 1) return;
+  if (!revision.lines.some((line) => line.needId === needId && line.label !== label)) return;
   await ctx.db.patch(revision._id, {
-    lines: revision.lines.map((line) => (line === named[0] ? { ...line, label: toLabel } : line)),
+    lines: revision.lines.map((line) => (line.needId === needId ? { ...line, label } : line)),
   });
 }
 

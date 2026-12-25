@@ -42,7 +42,7 @@ export async function syncInvoiceLineForSlot(
   if (organizationId) next.organizationId = organizationId;
   else delete next.organizationId;
   await ctx.db.replace(line._id, next);
-  await renameArtistLineInSentCopy(ctx, line.invoiceId, line.label, label);
+  await renameArtistLineInSentCopy(ctx, line.invoiceId, needId, label);
 }
 
 /**

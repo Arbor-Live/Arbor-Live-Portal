@@ -119,6 +119,7 @@ export async function snapshotInvoice(
         performanceHours: line.performanceHours,
         crewSource: line.crewSource,
         detailKey: packageDetailKey(rows[index]!),
+        needId: rows[index]!.section === "artist" ? rows[index]!.needId : undefined,
       }),
     ),
     terms: withoutUndefined({

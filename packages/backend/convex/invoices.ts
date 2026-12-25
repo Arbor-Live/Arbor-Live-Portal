@@ -2671,18 +2671,22 @@ async function sendQuoteOnRequestPortal(
       "A message to the client is required before sending the quote.",
     );
   }
-  // The stored quote may have no terms: a quote with no line to bill can't
-  // be saved, so terms ticked in the editor never reached it, and drafts made
-  // before drafts started with the defaults have none. Take the editor's
-  // picks, else the defaults.
-  const hasTerms = resolveInvoiceTermsIds(invoice).length > 0;
-  const fallbackTermsIds = hasTerms ? undefined : (normalizeTermsIds(editorTermsIds) ?? (await defaultTermsIds(ctx)));
-  if (!hasTerms && !fallbackTermsIds) {
+  // The terms ticked in the editor are the ones that go out: a quote with no
+  // line to bill can't be saved, so they may not be stored yet. An approved
+  // quote keeps its stored terms, which only an approval decision may change.
+  // Without either, a draft made before drafts started with the defaults
+  // takes the defaults.
+  const storedTermsIds = resolveInvoiceTermsIds(invoice);
+  const pickedTermsIds = invoice.clientApprovalStatus === "approved" ? undefined : normalizeTermsIds(editorTermsIds);
+  const termsIds =
+    pickedTermsIds ?? (storedTermsIds.length > 0 ? storedTermsIds : await defaultTermsIds(ctx));
+  if (!termsIds) {
     appError(
       "QUOTE_TERMS_REQUIRED",
       "Select at least one terms template before sending the quote.",
     );
   }
+  const termsChanged = JSON.stringify(termsIds) !== JSON.stringify(storedTermsIds);
   const now = Date.now();
   const fromApprovalStatus = invoice.clientApprovalStatus ?? "pending";
   const resetAfterChangesRequested = fromApprovalStatus === "changes_requested";
@@ -2691,7 +2695,7 @@ async function sendQuoteOnRequestPortal(
     status: "finalized",
     clientReviewReadyAt: now,
     clientReadyMessage,
-    ...(fallbackTermsIds ? { termsIds: fallbackTermsIds } : {}),
+    ...(termsChanged ? { termsIds, termsId: undefined } : {}),
     ...(resetAfterChangesRequested
       ? {
           clientApprovalStatus: "pending" as const,

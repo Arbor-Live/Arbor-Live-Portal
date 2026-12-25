@@ -4,9 +4,9 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { createDraftInvoiceFromBookingRequest } from "./lib/bookingRequestQuote";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
-import { renameArtistLineInSentCopy } from "./lib/quoteClientCopy";
+import { syncInvoiceLineForSlot } from "./lib/artistLineSync";
 import { quoteSentAt } from "./lib/quoteSendState";
-import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import {
   addMembership,
   asUser,
@@ -256,12 +256,14 @@ test("a booking-request quote with no terms picked goes out with the default ter
 
 test("terms ticked on a booking-request quote that can't be saved still go out with it", async () => {
   const t = makeTest();
-  await seedTerms(t, "Standard", { isDefault: true });
+  const standard = await seedTerms(t, "Standard", { isDefault: true });
   const picked = await seedTerms(t, "Discount Terms");
-  const { invoiceId } = await seedUnsentRequestQuote(t);
+  // The draft was created with the default terms; staff then ticked another
+  // template instead, on a quote with no line to bill, so nothing was saved.
+  const { invoiceId } = await seedUnsentRequestQuote(t, [standard]);
   const staff = await arborStaff(t);
 
-  // The editor passes its ticked terms: not the defaults, which would be the wrong contract.
+  // The editor passes its ticked terms: the stored defaults would be the wrong contract.
   await staff.mutation(api.invoices.markReadyForClientReview, {
     id: invoiceId,
     clientMessage: "Here's your quote.",
@@ -269,6 +271,9 @@ test("terms ticked on a booking-request quote that can't be saved still go out w
   });
 
   expect((await invoiceOf(t, invoiceId)).termsIds).toEqual([picked]);
+  const view = await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN });
+  expect(view?.invoice.termsIds).toEqual([picked]);
+  expect(view?.invoice.requiresSponsorCredit).toBe(true);
 });
 
 test("copying an unsent quote's link shares it without an email", async () => {
@@ -374,42 +379,67 @@ test("notes staff add after a send stay private too", async () => {
   expect(pdf?.invoice.notes).toBe("Load in through the east door.");
 });
 
-/** A sent quote with a $300 artist line nobody is booked on yet. */
-async function seedSentQuoteWithArtistLine(t: Test, staff: Awaited<ReturnType<typeof arborStaff>>) {
+/**
+ * A sent quote with two artist lines nobody is booked on yet. They share the
+ * default name, as two open positions do, and each stands for its own lineup
+ * position.
+ */
+async function seedSentQuoteWithOpenArtistLines(t: Test, staff: Awaited<ReturnType<typeof arborStaff>>) {
   const invoiceId = await seedUnsentQuote(t);
-  const artistLineId = await t.run(async (ctx) => {
+  const eventId = await seedEvent(t);
+  const seeded = await t.run(async (ctx) => {
     const now = Date.now();
-    return await ctx.db.insert("invoiceLineItems", {
-      invoiceId,
-      section: "artist",
-      order: 1,
-      label: "Headliner (TBD)",
-      quantity: 1,
-      rateUsd: 300,
-      amountUsd: 300,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const position = () => ctx.db.insert("eventArtistNeeds", { eventId, status: "open", createdAt: now, updatedAt: now });
+    const [openerNeedId, headlinerNeedId] = [await position(), await position()];
+    const line = (order: number, needId: Id<"eventArtistNeeds">, rateUsd: number) =>
+      ctx.db.insert("invoiceLineItems", {
+        invoiceId,
+        section: "artist",
+        order,
+        label: "Artist TBD",
+        quantity: 1,
+        rateUsd,
+        amountUsd: rateUsd,
+        needId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    return { openerNeedId, headlinerNeedId, openerLineId: await line(1, openerNeedId, 300), headlinerLineId: await line(2, headlinerNeedId, 400) };
   });
   await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
-  return { invoiceId, artistLineId };
+  return { invoiceId, eventId, ...seeded };
 }
 
-test("booking an act on a sent quote's artist line shows right away and doesn't block approval", async () => {
+/** What the lineup does when an outside act is named on a position: the position's line takes the name. */
+async function bookAct(t: Test, needId: Id<"eventArtistNeeds">, name: string) {
+  await t.run(async (ctx) => {
+    await ctx.db.patch(needId, { externalArtistName: name });
+    await syncInvoiceLineForSlot(ctx, needId, Date.now());
+  });
+}
+
+async function clientLabels(t: Test) {
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  return { updatePending: view?.updatePending, labels: view?.lineItems.map((line) => line.label) };
+}
+
+test("booking an act on a sent quote shows right away and doesn't block approval, even with two lines by one name", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
-  const { invoiceId, artistLineId } = await seedSentQuoteWithArtistLine(t, staff);
+  const { invoiceId, headlinerNeedId, openerNeedId } = await seedSentQuoteWithOpenArtistLines(t, staff);
 
-  // What the lineup does when an act is booked on the line's position: it
-  // renames the line, and the version the client was sent follows.
-  await t.run(async (ctx) => {
-    await ctx.db.patch(artistLineId, { label: "The Night Owls" });
-    await renameArtistLineInSentCopy(ctx, invoiceId, "Headliner (TBD)", "The Night Owls");
+  await bookAct(t, headlinerNeedId, "The Night Owls");
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Artist TBD", "The Night Owls"],
   });
 
-  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
-  expect(view?.updatePending).toBe(false);
-  expect(view?.lineItems.map((line) => line.label)).toContain("The Night Owls");
+  await bookAct(t, openerNeedId, "Early Birds");
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Early Birds", "The Night Owls"],
+  });
+
   await t.mutation(api.invoices.approveByToken, {
     token: TOKEN,
     signedName: "Jordan Client",
@@ -421,18 +451,69 @@ test("booking an act on a sent quote's artist line shows right away and doesn't 
 test("staff swapping the act on a sent quote's artist line stays private until it is sent", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
-  const { invoiceId, artistLineId } = await seedSentQuoteWithArtistLine(t, staff);
+  const { invoiceId, headlinerLineId } = await seedSentQuoteWithOpenArtistLines(t, staff);
 
   // A quote edit: same price, a different act. Nothing tells the sent version to follow.
-  await t.run(async (ctx) => ctx.db.patch(artistLineId, { label: "Some Other Band" }));
+  await t.run(async (ctx) => ctx.db.patch(headlinerLineId, { label: "Some Other Band" }));
 
-  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
-  expect(view?.updatePending).toBe(true);
-  expect(view?.lineItems.map((line) => line.label)).toContain("Headliner (TBD)");
+  expect(await clientLabels(t)).toEqual({
+    updatePending: true,
+    labels: ["Photographer", "Artist TBD", "Artist TBD"],
+  });
   await expect(
     t.mutation(api.invoices.approveByToken, { token: TOKEN, signedName: "Jordan Client", clientIsPaymentSubmitter: true }),
   ).rejects.toThrow(/updating this quote/);
   expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("pending");
+});
+
+test("booking an act on a line the client was never sent doesn't rename a line they were", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { invoiceId, eventId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+  // Staff add a third open line and save, without sending.
+  const unsentNeedId = await t.run(async (ctx) => {
+    const now = Date.now();
+    const needId = await ctx.db.insert("eventArtistNeeds", { eventId, status: "open", createdAt: now, updatedAt: now });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "artist",
+      order: 3,
+      label: "Artist TBD",
+      quantity: 1,
+      rateUsd: 900,
+      amountUsd: 900,
+      needId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return needId;
+  });
+
+  await bookAct(t, unsentNeedId, "The Night Owls");
+
+  expect(await clientLabels(t)).toEqual({
+    updatePending: true,
+    labels: ["Photographer", "Artist TBD", "Artist TBD"],
+  });
+});
+
+test("an act booked while the quote is approved doesn't read as an unsent edit after the approval is reset", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { invoiceId, headlinerNeedId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+
+  await bookAct(t, headlinerNeedId, "The Night Owls");
+  await staff.mutation(api.invoices.resetApprovalToPending, { id: invoiceId });
+
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Artist TBD", "The Night Owls"],
+  });
 });
 
 test("renaming an inventory type doesn't hold up a sent quote that excludes it", async () => {
