@@ -176,7 +176,7 @@ from there (see [Staff replies](#staff-replies)).
   only for someone who had read both threads: if they had seen everything in
   each, the merged thread stays read; otherwise the earlier mark wins, so mail
   they never saw shows as new. "Mark unread" on either thread stays on the
-  merged one. A send that finishes after its thread merged is
+  merged one, and on a thread still emptying it goes to the one it merges into. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
   notification's current thread). It runs when `eventRequests.convertToEvent`,
   `events.update` (a new primary quote), `eventSeries.linkInvoice`,
@@ -196,7 +196,12 @@ from there (see [Staff replies](#staff-replies)).
   `emailThreadMerge.continueMerge`
   (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
   each batch. A merge, once begun, keeps its destination: an event moved to
-  another quote meanwhile doesn't send the rest of its thread there. Meanwhile
+  another quote meanwhile doesn't send the rest of its thread there. When the
+  destination merges on itself, the rest follows it: `continueMerge` reads the
+  thread's own `mergingIntoId` and follows a chain of unfinished merges to its
+  end (`mergeDestination`), and a thread that finishes merging hands the
+  threads still emptying into it on to where it went, so every batch ends up
+  on the same booking. Only a broken chain starts over from the booking. Meanwhile
   the inbox lists and counts only the thread it merges into, a link to the
   emptying thread opens that one, and opening the destination doesn't mark it
   read until the merge is done (`getForRecord.thread.merging`; its rows keep
@@ -212,7 +217,10 @@ from there (see [Staff replies](#staff-replies)).
   Filing (or moving) stamps `filedAt`: the email is new on its thread from
   then on, and filed under a newer email it sets the thread's `lateInboundAt`
   like late delivery. Moving or unfiling one works the source thread's
-  `lateInboundAt` out again from the mail left.
+  `lateInboundAt` out again from the mail left (up to 200 messages or about
+  4 MB read; a bigger thread keeps its mark). Moving or unfiling mail already
+  on a booking needs Operations access in Arbor Live's context
+  (`requireOperationsAccess`), the same context its booking page is read in.
 - **Stored text.** `bodyText` is the reply with quoted history cut
   ([`lib/stripQuotedReply.ts`](../packages/backend/convex/lib/stripQuotedReply.ts),
   20k chars); `fullText` keeps the whole plain text (100k chars). Attachments are
@@ -373,8 +381,10 @@ it is fixed (click it to edit) or removed. Backspace selects then removes the
 last pill. The client's address, the standing CCs and duplicates are refused
 with a hint, and the field stops at 10. Parsing mirrors the server's rule
 (`apps/web/src/lib/email-recipients.ts`). Drafts (message, CC, From and Attach
-quote, with the pending send id) persist per booking in the browser's local
-storage (`apps/web/src/lib/reply-draft.ts`); ⌘/Ctrl+Enter sends.
+quote, with the pending send id) persist per booking and per signed-in
+person in the browser's local storage (`apps/web/src/lib/reply-draft.ts`), so
+someone else signing in on the same browser never sees or sends them; the
+From and Attach controls lock while a reply sends. ⌘/Ctrl+Enter sends.
 
 **Who.** Portal admins and the Operations team (in Arbor Live's context) may
 email clients and make change requests: `sendReply`, `makeChangeRequest` and
@@ -601,6 +611,16 @@ npx convex env set NEWSLETTER_FROM "Arbor Live <newsletter@arbor.st>"
 
 `RESEND_API_KEY` is shared with transactional mail and must be able to create
 contacts and broadcasts.
+
+## Rolling back the inbox
+
+Fix forward; don't redeploy an older backend. Once the shared inbox is live,
+messages carry `matchedBy: "sender"` or `"manual"`, `dismissedAt` and
+`filedAt`, and threads carry `mergingIntoId` and `lateInboundAt`, which the
+earlier schema refuses, so its deploy fails validation. Merged threads stay
+merged: the migration can't be undone, and rolling back Vercel alone leaves
+Convex as it is. A recovery deploy has to keep the new schema and the
+scheduled `emailThreadMerge` functions until pending merges finish.
 
 ## Local testing checklist
 

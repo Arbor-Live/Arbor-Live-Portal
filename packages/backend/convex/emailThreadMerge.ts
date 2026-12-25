@@ -1,22 +1,34 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { mergeEventThreadsPage, mergeThreadWithBooking, moveThread } from "./lib/emailThreadMerge";
+import {
+  mergeDestination,
+  mergeEventThreadsPage,
+  mergeThreadWithBooking,
+  moveThread,
+} from "./lib/emailThreadMerge";
 
 /** The rest of a merge too big for one mutation (`lib/emailThreadMerge.ts`). */
 export const continueMerge = internalMutation({
   args: { fromId: v.id("emailThreads"), intoId: v.id("emailThreads") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const [from, into] = await Promise.all([ctx.db.get(args.fromId), ctx.db.get(args.intoId)]);
+    const from = await ctx.db.get(args.fromId);
     if (!from) return null;
-    if (!into || into.mergingIntoId) {
-      // The target merged (or is merging) on into a third thread meanwhile: start over from the booking.
+    // The destination recorded on the thread wins (a finished target hands its followers on),
+    // and one still merging on is followed to its end: every batch lands on the same booking.
+    const recorded = await ctx.db.get(from.mergingIntoId ?? args.intoId);
+    const into = recorded ? await mergeDestination(ctx, recorded) : null;
+    if (!into || into._id === from._id) {
+      // The chain is broken: start over from the booking.
       await ctx.db.patch(from._id, { mergingIntoId: undefined });
       await mergeThreadWithBooking(ctx, from._id);
       return null;
     }
-    await moveThread(ctx, from, into);
+    if (from.mergingIntoId && from.mergingIntoId !== into._id) {
+      await ctx.db.patch(from._id, { mergingIntoId: into._id });
+    }
+    await moveThread(ctx, from.mergingIntoId ? { ...from, mergingIntoId: into._id } : from, into);
     return null;
   },
 });

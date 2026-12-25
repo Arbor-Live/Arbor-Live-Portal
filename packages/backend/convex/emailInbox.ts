@@ -8,6 +8,7 @@ import {
   requireAdminOrOperations,
   requireArborInternalContext,
   requireAuth,
+  requireOperationsAccess,
 } from "./lib/auth";
 import {
   bookingAddressFor,
@@ -23,7 +24,7 @@ import {
   type ThreadDocs,
 } from "./lib/emailInboxState";
 import { bookingsForSender } from "./lib/emailSenderMatch";
-import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
+import { mergeDestination, mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import { getOrCreateThreadForBooking } from "./lib/emailThreads";
 import { appError } from "./lib/errors";
 
@@ -392,12 +393,15 @@ export const markUnread = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const userId = getUserId(await requireAdminOrOperations(ctx));
+    // A thread still emptying into another gets deleted when done: the mark goes where its mail goes.
+    const thread = await ctx.db.get(args.threadId);
+    const threadId = (thread && (await mergeDestination(ctx, thread)))?._id ?? args.threadId;
     const existing = await ctx.db
       .query("emailThreadReads")
-      .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", args.threadId))
+      .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", threadId))
       .unique();
     if (existing) await ctx.db.patch(existing._id, { markedUnread: true });
-    else await ctx.db.insert("emailThreadReads", { userId, threadId: args.threadId, readAt: 0, markedUnread: true });
+    else await ctx.db.insert("emailThreadReads", { userId, threadId, readAt: 0, markedUnread: true });
     return null;
   },
 });
@@ -530,9 +534,10 @@ export const fileEmail = mutation({
   returns: v.object({ threadId: v.id("emailThreads") }),
   handler: async (ctx, args) => {
     const found = await ctx.db.get(args.messageId);
-    // Unmatched mail is the Inbox's; mail already on a booking is also moved from its page.
+    // Unmatched mail is the Inbox's; mail already on a booking is also moved from its page,
+    // which (like the Inbox) is read only in Arbor Live's context.
     if (found && !found.threadId) await requireInboxViewer(ctx);
-    else await requireAdminOrOperations(ctx);
+    else await requireOperationsAccess(ctx);
     if (!found || found.direction !== "inbound") appError("EMAIL_MESSAGE_NOT_FOUND", "Email not found.");
     if (found.changeRequestedAt) {
       appError("EMAIL_MOVE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
@@ -577,7 +582,8 @@ export const unfileEmail = mutation({
   args: { messageId: v.id("emailMessages") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
+    // Like the booking page it is used from: Arbor Live's context only.
+    await requireOperationsAccess(ctx);
     const message = await ctx.db.get(args.messageId);
     if (!message || message.direction !== "inbound" || !message.threadId) {
       appError("EMAIL_MESSAGE_NOT_FOUND", "Email not found.");

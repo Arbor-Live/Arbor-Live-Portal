@@ -5,6 +5,7 @@ import { useMutation } from "convex/react";
 import { PaperPlaneTiltIcon, PaperclipIcon, PlusIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { api } from "@/lib/convex-api";
 import { useSendAs } from "@/components/email-threads/send-as-select";
+import { useSessionViewer } from "@/components/session-shell-provider";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -24,9 +25,10 @@ export const MAX_REPLY_CHARS = 10_000;
 const COUNTER_FROM = 8_000;
 const DRAFT_SAVE_MS = 400;
 
-function draftKey(record: BookingMessagesRecord) {
+/** Per booking and per viewer: someone else signing in on this browser never gets the draft. */
+function draftKey(record: BookingMessagesRecord, viewerId: string) {
   const [kind, id] = Object.entries(record)[0]!;
-  return `arbor:email-reply-draft:${kind}:${id}`;
+  return `arbor:email-reply-draft:${viewerId}:${kind}:${id}`;
 }
 
 function dedupe(recipients: DraftRecipient[]) {
@@ -73,7 +75,7 @@ const IS_MAC =
  * already on the thread, then the message. ⌘/Ctrl+Enter sends; the draft
  * survives a reload in this browser.
  */
-export function ReplyComposer(props: {
+type ReplyComposerProps = {
   record: BookingMessagesRecord;
   /** Prefix for element ids, unique per page. */
   idPrefix: string;
@@ -82,9 +84,18 @@ export function ReplyComposer(props: {
   threadPeople: Recipient[];
   canAttachQuote: boolean;
   manager: { userId: string; name: string } | null;
-}) {
+};
+
+export function ReplyComposer(props: ReplyComposerProps) {
+  // The draft belongs to whoever is signed in, so the box waits for the session.
+  const viewer = useSessionViewer();
+  if (!viewer) return null;
+  return <ReplyComposerForm key={viewer.userId} {...props} viewerId={viewer.userId} />;
+}
+
+function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
   const sendReply = useMutation(api.emailThreads.sendReply);
-  const key = draftKey(props.record);
+  const key = draftKey(props.record, props.viewerId);
   // The composer only renders once the thread has loaded in the browser, so storage is readable here.
   const [initial] = useState(() => {
     const saved = typeof window === "undefined" ? null : loadDraft(key);
@@ -303,6 +314,8 @@ export function ReplyComposer(props: {
             <FieldRow label="From" htmlFor={`${props.idPrefix}-send-as`}>
               <Select
                 value={picked}
+                // Radix opens its menu on pointerdown whatever the fieldset says.
+                disabled={sending}
                 onValueChange={(next) => {
                   edited();
                   setPicked(next as typeof picked);
@@ -363,6 +376,7 @@ export function ReplyComposer(props: {
                 size="sm"
                 variant="outline"
                 pressed={attachQuote}
+                disabled={sending}
                 onPressedChange={(next) => {
                   edited();
                   setAttachQuote(next);

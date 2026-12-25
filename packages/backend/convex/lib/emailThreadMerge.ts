@@ -45,6 +45,26 @@ function approxBytes(doc: object) {
 }
 /** Read marks per thread: one per staff member who opened it. */
 const READ_MARK_LIMIT = 200;
+/** Threads still emptying into one thread, handed on per mutation when it is deleted. */
+const FOLLOWER_LIMIT = 50;
+/** Merges followed one after another to find where a thread's mail ends up. */
+const MERGE_HOPS = 10;
+
+/**
+ * Where a merging thread's mail ends up: the end of its chain of unfinished
+ * merges (itself when it isn't merging). Null when a link is gone or the
+ * chain loops back.
+ */
+export async function mergeDestination(ctx: QueryCtx, thread: Doc<"emailThreads">) {
+  let current = thread;
+  for (let hop = 0; hop < MERGE_HOPS; hop++) {
+    if (!current.mergingIntoId) return current;
+    const next = await ctx.db.get(current.mergingIntoId);
+    if (!next || next._id === thread._id) return null;
+    current = next;
+  }
+  return null;
+}
 
 type ThreadOwner = { requestId?: Id<"eventRequests">; invoiceId?: Id<"invoices"> };
 
@@ -375,6 +395,22 @@ export async function moveThread(
       ? { lateInboundAt: Math.max(settled.lateInboundAt ?? 0, from.lateInboundAt) }
       : {}),
   });
+  // Threads still emptying into `from` follow it on, so the rest of their mail lands
+  // where their first batches went (their own follow-ups read the new destination).
+  const followers = await ctx.db
+    .query("emailThreads")
+    .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", from._id))
+    .take(FOLLOWER_LIMIT);
+  for (const follower of followers) {
+    if (follower._id !== into._id) await ctx.db.patch(follower._id, { mergingIntoId: into._id });
+  }
+  if (followers.length === FOLLOWER_LIMIT) {
+    await ctx.scheduler.runAfter(0, internal.emailThreadMerge.continueMerge, {
+      fromId: from._id,
+      intoId: into._id,
+    });
+    return "continuing";
+  }
   // Read marks someone set on `from` mid-merge have nowhere to go.
   const lateReads = await ctx.db
     .query("emailThreadReads")

@@ -2,7 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
 import { countUnreadInboxThreads } from "./emailInbox";
+import { LATE_SCAN_BYTES, lateMarkFromMessages } from "./lib/emailInboxState";
 import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { countingReads } from "./test/countingReads.helpers";
 import {
   addMembership,
   asUser,
@@ -501,6 +503,81 @@ describe("emailInbox unread state", () => {
     });
     await as.mutation(api.emailInbox.markRead, { threadId: thread._id });
     expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+  });
+
+  it("puts Mark unread on the thread an emptying one is merging into", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const thread = (await t.run((ctx) => ctx.db.query("emailThreads").first()))!;
+    // The pane still names the half that is emptying; it is deleted once done.
+    const draining = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", {
+        lastMessageAt: Date.now(),
+        messageCount: 3,
+        createdAt: Date.now(),
+        mergingIntoId: thread._id,
+      }),
+    );
+    const { as } = await opsViewer(t);
+
+    await as.mutation(api.emailInbox.markUnread, { threadId: draining });
+    expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([
+      expect.objectContaining({ threadId: thread._id, markedUnread: true }),
+    ]);
+  });
+
+  it("stops working out the late-mail mark again once the mail it reads gets too big", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    // Newer client emails, each near the size limit: together past one transaction's reads.
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 10; index += 1) {
+        await ctx.db.insert("emailMessages", {
+          threadId,
+          direction: "inbound",
+          resendEmailId: `re_long_${index}`,
+          references: [],
+          fromEmail: "maya@client.test",
+          to: ["alreq-aaaaaaa@arbor.st"],
+          cc: [],
+          subject: "Re: Your quote",
+          bodyText: `Long ${index}`,
+          fullText: "x".repeat(900_000),
+          attachments: [],
+          receivedAt: Date.UTC(2026, 10, 7, 18) + index * 60_000,
+        });
+      }
+      await ctx.db.patch(threadId, { lateInboundAt: Date.now() });
+    });
+    const thread = (await t.run((ctx) => ctx.db.get(threadId)))!;
+    const tally = { bytes: 0 };
+
+    const mark = await t.run((ctx) => lateMarkFromMessages(countingReads(ctx, tally), thread));
+    expect(mark).toBe(thread.lateInboundAt);
+    expect(tally.bytes).toBeLessThan(LATE_SCAN_BYTES + 1_000_000);
+  });
+
+  it("moves booked mail only in Arbor Live's context, where its booking page is read", async () => {
+    const t = makeTest();
+    await seedAnswered(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    const booked = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    expect(booked.threadId).toBeDefined();
+    const admin = await createUser(t, { role: "admin", email: "admin@arbor.st" });
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const band = await createOrg(t, { type: "band" });
+    await addMembership(t, admin._id, arbor.organizationId, "admin", true);
+    await addMembership(t, admin._id, band.organizationId, "admin", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+    const as = asUser(t, admin);
+
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: booked._id, reference: "ALREQ-CCCCCCC" }),
+    ).rejects.toThrow(/Arbor internal/);
+    await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: booked._id })).rejects.toThrow(
+      /Arbor internal/,
+    );
   });
 
   it("keeps Unmatched in Arbor Live's context, like the rest of the Inbox", async () => {

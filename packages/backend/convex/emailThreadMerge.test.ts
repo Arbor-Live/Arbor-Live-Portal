@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { bookingAddressFor } from "./lib/emailAddresses";
 import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { countingReads } from "./test/countingReads.helpers";
 import {
   addMembership,
   asUser,
@@ -61,49 +62,6 @@ async function seedSplitBooking(t: Test) {
   const quoteThread = threads.find((thread) => thread.invoiceId === invoiceId)!;
   const eventThread = threads.find((thread) => thread.eventId === eventId)!;
   return { invoiceId, eventId, quoteThreadId: quoteThread._id, eventThreadId: eventThread._id };
-}
-
-/** `ctx` with every row its queries return counted into `tally` (bytes as JSON). */
-function countingReads<C extends { db: object }>(ctx: C, tally: { bytes: number }): C {
-  const count = (value: unknown) => {
-    for (const row of Array.isArray(value) ? value : [value]) {
-      if (row && typeof row === "object" && "_id" in row) tally.bytes += JSON.stringify(row).length;
-    }
-  };
-  const wrap = (value: unknown): unknown => {
-    if (value instanceof Promise) return value.then((result) => (count(result), result));
-    if (!value || typeof value !== "object") return value;
-    return new Proxy(value, {
-      get(target, prop) {
-        const member = Reflect.get(target, prop, target) as unknown;
-        if (prop === Symbol.asyncIterator && typeof member === "function") {
-          return () => {
-            const iterator = (member as () => AsyncIterator<unknown>).call(target);
-            return {
-              next: async () => {
-                const step = await iterator.next();
-                if (!step.done) count(step.value);
-                return step;
-              },
-              return: async () => (await iterator.return?.()) ?? { done: true, value: undefined },
-            };
-          };
-        }
-        if (typeof member !== "function") return member;
-        return (...args: unknown[]) => wrap((member as (...a: unknown[]) => unknown).apply(target, args));
-      },
-    });
-  };
-  const db = new Proxy(ctx.db, {
-    get(target, prop) {
-      const member = Reflect.get(target, prop, target) as unknown;
-      if (prop === "query" && typeof member === "function") {
-        return (table: string) => wrap((member as (t: string) => unknown).call(target, table));
-      }
-      return typeof member === "function" ? (member as (...a: unknown[]) => unknown).bind(target) : member;
-    },
-  });
-  return { ...ctx, db };
 }
 
 async function linkEventToQuote(t: Test, eventId: Id<"events">, invoiceId: Id<"invoices">) {
@@ -743,6 +701,59 @@ describe("merging a booking's email threads", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  /** Threads as an unfinished merge leaves them, with `count` emails on the first. */
+  async function seedMergeChain(t: Test, count: number) {
+    return await t.run(async (ctx) => {
+      const thread = (mergingIntoId?: Id<"emailThreads">, messageCount = 0) =>
+        ctx.db.insert("emailThreads", { lastMessageAt: Date.now(), messageCount, createdAt: Date.now(), mergingIntoId });
+      const end = await thread();
+      const middle = await thread(end);
+      const source = await thread(middle, count);
+      for (let index = 0; index < count; index += 1) {
+        await ctx.db.insert("emailMessages", {
+          threadId: source,
+          direction: "inbound",
+          resendEmailId: `re_rest_${index}`,
+          references: [],
+          fromEmail: "maya@client.test",
+          to: ["hello@arbor.st"],
+          cc: [],
+          subject: "About our booking",
+          bodyText: `Rest ${index}`,
+          attachments: [],
+          receivedAt: Date.UTC(2026, 10, 3, 18) + index,
+        });
+      }
+      return { end, middle, source };
+    });
+  }
+
+  it("follows a destination that merges on, so the rest lands with the first batches", async () => {
+    const t = makeTest();
+    const { end, middle, source } = await seedMergeChain(t, 2);
+
+    await t.mutation(internal.emailThreadMerge.continueMerge, { fromId: source, intoId: middle });
+
+    const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+    expect(messages.map((message) => message.threadId)).toEqual([end, end]);
+    expect(await t.run((ctx) => ctx.db.get(source))).toBeNull();
+    expect(await t.run((ctx) => ctx.db.get(end))).toMatchObject({ messageCount: 2 });
+  });
+
+  it("hands the threads still emptying into one on, when it finishes merging", async () => {
+    const t = makeTest();
+    const { end, middle, source } = await seedMergeChain(t, 1);
+
+    await t.mutation(internal.emailThreadMerge.continueMerge, { fromId: middle, intoId: end });
+    expect(await t.run((ctx) => ctx.db.get(middle))).toBeNull();
+    expect(await t.run((ctx) => ctx.db.get(source))).toMatchObject({ mergingIntoId: end });
+
+    // The source's own follow-up still names the thread that is gone.
+    await t.mutation(internal.emailThreadMerge.continueMerge, { fromId: source, intoId: middle });
+    const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+    expect(messages.map((message) => message.threadId)).toEqual([end]);
   });
 
   it("finds a series' conversation on an occurrence past the first look", async () => {
