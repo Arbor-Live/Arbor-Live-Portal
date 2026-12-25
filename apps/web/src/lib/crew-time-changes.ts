@@ -78,13 +78,10 @@ const formatDay = (ms: number) =>
     day: "numeric",
   }).format(ms);
 
-const MAX_PEOPLE = 5;
-const MAX_SHIFTS_PER_PERSON = 3;
-
 /**
  * The changes as staff read them: per person, one line per shift, by event day.
- * People come in the order their first shift does. Long lists are cut, and
- * `morePeople` / `moreShifts` say by how much.
+ * People come in the order their first shift does. Never cut: nobody is
+ * emailed, so this list is the only place staff learn whom to contact.
  */
 export function summarizeCrewTimeChanges(changes: readonly CrewTimeChange[]) {
   const inOrder = [...changes].sort(
@@ -105,20 +102,14 @@ export function summarizeCrewTimeChanges(changes: readonly CrewTimeChange[]) {
       });
     }
   }
-  const people = [...byPerson.values()].map(({ key, name, shifts }) => ({
+  return [...byPerson.values()].map(({ key, name, shifts }) => ({
     key,
     name,
-    shifts: shifts.slice(0, MAX_SHIFTS_PER_PERSON).map((change) => ({
+    shifts: shifts.map((change) => ({
       key: change.shiftId,
       day: formatDay(change.dayStartAt),
       section: change.section,
       times: movedTimes(change),
     })),
-    moreShifts: Math.max(0, shifts.length - MAX_SHIFTS_PER_PERSON),
   }));
-  return {
-    peopleCount: people.length,
-    people: people.slice(0, MAX_PEOPLE),
-    morePeople: Math.max(0, people.length - MAX_PEOPLE),
-  };
 }

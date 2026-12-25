@@ -12,10 +12,10 @@ import { plural } from "@/lib/format";
 /** Whose shift times an apply changes, one line per shift. */
 export function CrewTimeChanges({ changes }: { changes: CrewTimeChange[] }) {
   if (changes.length === 0) return null;
-  const { people, morePeople } = summarizeCrewTimeChanges(changes);
+  const people = summarizeCrewTimeChanges(changes);
   return (
     <div
-      className="max-h-[45dvh] space-y-3 overflow-y-auto border bg-muted/30 p-3 text-sm"
+      className="max-h-[30dvh] overflow-y-auto border bg-muted/30 p-3 text-sm sm:max-h-[45dvh]"
       data-testid="crew-time-changes"
       // Scrolls when long: reachable by keyboard.
       tabIndex={0}
@@ -33,16 +33,10 @@ export function CrewTimeChanges({ changes }: { changes: CrewTimeChange[] }) {
                   <span className="text-foreground tabular-nums">{shift.times}</span>
                 </li>
               ))}
-              {person.moreShifts > 0 ? <li>and {plural(person.moreShifts, "more shift")}</li> : null}
             </ul>
           </li>
         ))}
       </ul>
-      {morePeople > 0 ? (
-        <p className="text-muted-foreground">
-          and {morePeople} more {morePeople === 1 ? "person" : "people"}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -61,8 +55,7 @@ export function crewTimeWarning(changes: CrewTimeChange[], stale: boolean) {
       description: `${changedMeanwhile}Nobody's shift times change now.`,
     };
   }
-  const { peopleCount } = summarizeCrewTimeChanges(changes);
-  const who = peopleCount === 1 ? "1 person" : `${peopleCount} people`;
+  const who = plural(summarizeCrewTimeChanges(changes).length, "person", "people");
   return {
     title: `Change shift times for ${who}?`,
     statement: `Shift times change for ${who}.`,

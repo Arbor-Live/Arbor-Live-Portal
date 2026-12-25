@@ -23,7 +23,7 @@ function change(overrides: Partial<CrewTimeChange> = {}): CrewTimeChange {
 }
 
 const lines = (changes: CrewTimeChange[]) =>
-  summarizeCrewTimeChanges(changes).people.map((person) => [
+  summarizeCrewTimeChanges(changes).map((person) => [
     person.name,
     ...person.shifts.map((shift) => `${shift.section}, ${shift.day}: ${shift.times}`),
   ]);
@@ -73,28 +73,24 @@ describe("summarizeCrewTimeChanges", () => {
       to: { startsAt: at("2027-01-08T18:00"), endsAt: at("2027-01-08T22:00") },
     });
 
-    const { people, peopleCount } = summarizeCrewTimeChanges([nextWeek, samShow, change(), maya]);
+    const people = summarizeCrewTimeChanges([nextWeek, samShow, change(), maya]);
 
     expect(people.map((person) => [person.name, person.shifts.map((shift) => shift.section)])).toEqual([
       ["Maya Cruz", ["Load-in"]],
       ["Sam Lee", ["Load-in", "Show", "Next week"]],
     ]);
-    expect(peopleCount).toBe(2);
   });
 
-  it("cuts long lists and says how much is left", () => {
+  it("lists everyone and every shift, however many", () => {
     const crew = Array.from({ length: 11 }, (_, index) =>
       change({ personKey: `p${index}`, name: `Person ${index}` }),
     );
     const repeats = Array.from({ length: 6 }, () => change({ personKey: "p0", name: "Person 0" }));
 
-    const summary = summarizeCrewTimeChanges([...crew, ...repeats]);
+    const people = summarizeCrewTimeChanges([...crew, ...repeats]);
 
-    expect(summary.peopleCount).toBe(11);
-    expect(summary.people).toHaveLength(5);
-    expect(summary.morePeople).toBe(6);
-    expect(summary.people[0]).toMatchObject({ name: "Person 0", moreShifts: 4 });
-    expect(summary.people[0]!.shifts).toHaveLength(3);
+    expect(people.map((person) => person.name).sort()).toEqual(crew.map((row) => row.name).sort());
+    expect(people.find((person) => person.key === "p0")!.shifts).toHaveLength(7);
   });
 });
 
