@@ -72,7 +72,10 @@ canonical description of the domain itself.
   table → admin review at `/dashboard/users/artist-applications`. Approval creates
   the band org (no auto public listing), invites the contact/members, and
   pre-stamps identity/members/socials so they only finish rates + payout in
-  `/onboarding/artist`. Admin-invite onboarding for existing bands is unchanged.
+  `/onboarding/artist`. Approval never reuses an existing org: if the artist
+  name matches one (including the Arbor Live staff org), the review panel says
+  so and the admin approves under a different name. Admin-invite onboarding for
+  existing bands is unchanged.
 - **Band contact precedence.** An artist org has one booking contact — the
   **Booking & contact** fields (`mainContactName/Email/Phone`) on its profile,
   staff-only (never shown on public artist pages). A rider also carries its own
@@ -787,7 +790,8 @@ Update `YEARS` there when the Registrar publishes new dates.
    their token URL — no account needed. Client approval sets the request to
    `converted` (event going ahead). Change requests or withdrawing the quote
    return it to `action_required`. Voiding the linked quote (or a normal staff
-   decline) sets `declined`.
+   decline) sets `declined`. The decline reason and note stay with staff; the
+   client's decline email does not include them.
 
 ## Invoices and quotes
 
