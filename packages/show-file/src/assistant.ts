@@ -334,10 +334,14 @@ const normalize = (value: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 
-/** Best channel for a spoken reference ("vox 1", "the kick", "ch 5", "socket 7"). */
+/**
+ * Best channel for a spoken reference ("vox 1", "the kick", "ch 5", "socket 7").
+ * `exact` accepts a full name only, for commands that take a channel away.
+ */
 export function findChannel(
   allocation: EventPatchAllocation,
   phrase: string,
+  options: { exact?: boolean } = {},
 ): PortAssignment | undefined {
   const channels = live(allocation);
   const words = normalize(phrase).replace(/^(the|my|our)\s+/, "");
@@ -352,6 +356,7 @@ export function findChannel(
   const score = (port: PortAssignment) => {
     const names = [port.label, ...Object.values(port.bandLabels)].map(normalize);
     if (names.includes(words)) return 3;
+    if (options.exact) return 0;
     if (names.some((name) => name.startsWith(words) || words.startsWith(name))) return 2;
     if (names.some((name) => name.split(" ").some((w) => w && words.split(" ").includes(w)))) return 1;
     return 0;
@@ -367,8 +372,8 @@ export function findChannel(
       tie = false;
     } else if (s === bestScore && s > 0) tie = true;
   }
-  // An ambiguous partial match is the model's job, not a guess.
-  return bestScore === 3 || (bestScore > 0 && !tie) ? best : undefined;
+  // An ambiguous match is the model's job, not a guess.
+  return bestScore > 0 && !tie ? best : undefined;
 }
 
 function socketFrom(text: string): { snake: SnakeId; port: number } | null {
@@ -462,7 +467,8 @@ export function parseQuickCommand(
   // drop / remove / leave off X
   m = /^(?:drop|remove|delete|cut|leave off|mute out)\s+(.+?)(?:\s+tonight)?$/i.exec(raw);
   if (m && !/second (snake|box)/i.test(m[1]!)) {
-    const port = findChannel(allocation, m[1]!);
+    // Exact names only: "cut the kick low end" must not take the kick away.
+    const port = findChannel(allocation, m[1]!, { exact: true });
     return port ? [{ type: "remove", key: port.rowKey }] : null;
   }
 
@@ -474,7 +480,7 @@ export function parseQuickCommand(
   }
 
   // add a host mic [on 16]
-  m = /^(?:add|need|give me)\s+(?:a|an|another|one more)?\s*(.+?)(?:\s+(?:on|at|to)\s+(?:socket\s+)?(.+))?$/i.exec(raw);
+  m = /^(?:add|need|give me)\s+(?:(?:a|an|another|one more)\s+)?(.+?)(?:\s+(?:on|at|to)\s+(?:socket\s+)?(.+))?$/i.exec(raw);
   if (m) {
     const what = normalize(m[1]!);
     const preset = PRESET_WRITE_INS.find((entry) => entry.match.test(what));

@@ -90,6 +90,17 @@ describe("quick commands", () => {
     }
   });
 
+  it("only takes a channel off by its exact name", () => {
+    expect(quick("drop the kick")).toEqual([{ type: "remove", key: "drum.kick#0" }]);
+    expect(quick("cut the kick low end")).toBeNull();
+    expect(quick("drop the kick to 16")).toBeNull();
+    expect(quick("remove keys from the melody dca")).toBeNull();
+  });
+
+  it("does not swallow the first letter of an input that starts with a", () => {
+    expect(quick("add audience mic")![0]).toMatchObject({ type: "addCustom", input: { name: "Crowd mic" } });
+  });
+
   it("hands anything else to the model", () => {
     expect(quick("name the vocals after the singers")).toBeNull();
     expect(quick("add a theremin")).toBeNull();
