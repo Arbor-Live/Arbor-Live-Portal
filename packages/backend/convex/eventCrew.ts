@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./_generated/server";
 import schema from "./schema";
-import { requireArborInternalContext, requireAuth } from "./lib/auth";
+import { getUserId, requireArborInternalContext, requireAuth } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { requireEventEditAccess } from "./lib/eventAccess";
 import {
@@ -18,11 +18,12 @@ import { getUserOtForecast } from "./lib/otForecast";
 import { scheduleCrewScheduledEmails } from "./email/triggers";
 import { bumpInviteSequence } from "./email/inviteSequence";
 import { isSectionBlockType } from "./lib/scheduleBlockTypes";
-import { isTraineeShift } from "./lib/crewShiftKinds";
+import { isShiftFilled, isTraineeShift } from "./lib/crewShiftKinds";
 import { normalizeEventStatus } from "./lib/eventStatus";
 import { loadNightRows } from "./lib/crewNightAnswers";
 import { nightKeyForEvent } from "./lib/crewNights";
 import { isHashEvent, requireHashCrewEdit } from "./lib/hashEvent";
+import { loadMyEventShift, myEventShiftValue } from "./lib/myEventShift";
 
 function hoursBetween(start: number, end: number) {
   return Number(((end - start) / 3_600_000).toFixed(2));
@@ -93,6 +94,19 @@ export const listByEvent = query({
       .query("eventCrewShifts")
       .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", args.eventId))
       .take(500);
+  },
+});
+
+/** The viewer's own shift on one event, for the crew "Your shift" card. `null` when they have none. */
+export const getMyShiftForEvent = query({
+  args: { eventId: v.id("events") },
+  returns: v.union(v.null(), myEventShiftValue),
+  handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const event = await ctx.db.get(args.eventId);
+    if (!event) return null;
+    return await loadMyEventShift(ctx, event, getUserId(user));
   },
 });
 
@@ -296,9 +310,20 @@ export const upsertShifts = mutation({
   },
 });
 
+/**
+ * Delete the event's empty crew slots that sit on no section, among its first
+ * 500 shifts. A shift with someone on it is never deleted, linked or not: it
+ * stays for staff to move onto a section. Trainees stay too. Returns the ids
+ * deleted and the shifts still on the event, so an open editor can drop the
+ * first from its draft and take the saved version of a slot it expected to
+ * lose (someone was put on it elsewhere).
+ */
 export const deleteUnassignedShifts = mutation({
   args: { eventId: v.id("events") },
-  returns: v.object({ deletedCount: v.number() }),
+  returns: v.object({
+    deletedShiftIds: v.array(v.id("eventCrewShifts")),
+    keptShifts: v.array(schema.doc("eventCrewShifts")),
+  }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -323,7 +348,8 @@ export const deleteUnassignedShifts = mutation({
       (row) =>
         !isTraineeShift(row) && (!row.scheduleBlockId || !blockIds.has(row.scheduleBlockId)),
     );
-    for (const row of unlinked) {
+    const emptySlots = unlinked.filter((row) => !isShiftFilled(row));
+    for (const row of emptySlots) {
       await ctx.db.delete(row._id);
     }
 
@@ -346,7 +372,11 @@ export const deleteUnassignedShifts = mutation({
 
     await syncEventCrewCostUsd(ctx, args.eventId, now);
 
-    return { deletedCount: unlinked.length };
+    const deleted = new Set(emptySlots.map((row) => row._id));
+    return {
+      deletedShiftIds: [...deleted],
+      keptShifts: existing.filter((row) => !deleted.has(row._id)),
+    };
     });
   },
 });

@@ -15,6 +15,7 @@ import {
   type InventoryPackageOption,
   type InventoryTypeOption,
 } from "@/components/inventory/inventory-search-select";
+import { AvailabilityIncomplete, LineAvailability, useShortages } from "@/components/inventory/availability-warning";
 import { DamageReportWizard } from "@/components/inventory/damage-report-wizard";
 import { RentalFulfillmentSheet } from "@/components/events/rental-fulfillment-sheet";
 import { useDebouncedAutosave, type AutosaveStatus } from "@/hooks/use-debounced-autosave";
@@ -192,6 +193,20 @@ export function EventPullList({
       }),
     [initialItems, quantities.draft],
   );
+
+  // From the saved list, not the draft: the check reads every overlapping event, so it runs once per save, not per keystroke.
+  const availabilityLines = useMemo(
+    () =>
+      initialItems.map((item) => ({
+        lineKind: item.lineKind,
+        typeId: item.typeId,
+        packageId: item.packageId,
+        excludedTypeIds: item.excludedTypeIds,
+        quantity: item.quantityRequired,
+      })),
+    [initialItems],
+  );
+  const { shortages, truncated: availabilityTruncated } = useShortages(eventId ? { eventId } : null, availabilityLines);
 
   const totalPieces = useMemo(
     () => items.reduce((sum, item) => sum + item.quantityRequired, 0),
@@ -470,6 +485,7 @@ export function EventPullList({
         </div>
       </div>
 
+      {availabilityTruncated ? <AvailabilityIncomplete /> : null}
       {items.length === 0 ? (
         <div className="rounded-lg border border-dashed px-6 py-10 text-center">
           <p className="text-sm text-muted-foreground">
@@ -522,6 +538,7 @@ export function EventPullList({
                           <p className="mt-1 text-xs text-muted-foreground">{contentsText}</p>
                         ) : null}
                         {item.notes ? <p className="mt-1 text-xs text-muted-foreground">{item.notes}</p> : null}
+                        <LineAvailability item={item} shortages={shortages} />
                       </div>
                     </li>
                   );
@@ -639,7 +656,6 @@ export function EventPullList({
               onOpenChange={setFulfillmentOpen}
               eventId={eventId}
               direction={fulfillmentDirection}
-              onMessage={(message) => onSaved?.(message)}
               onError={(message) => onError?.(message)}
             />
           ) : null}

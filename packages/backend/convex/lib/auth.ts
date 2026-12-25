@@ -415,6 +415,12 @@ export async function requireArborInternalContext(
   return context;
 }
 
+/** True when the viewer is signed in with Arbor Live as the active organization. Never throws. */
+export async function isArborInternalViewer(ctx: AuthCtx): Promise<boolean> {
+  const context = await getActiveOrganizationContextOrNull(ctx);
+  return context?.organizationType === "arbor_internal";
+}
+
 export async function requireBandContext(
   ctx: AuthCtx,
 ): Promise<ActiveOrganizationContext> {

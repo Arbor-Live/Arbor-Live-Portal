@@ -85,3 +85,42 @@ test.describe("rental fulfillment", () => {
     expect(afterReturn.returnCompleted).toBe(true);
   });
 });
+
+test.describe("rental fulfillment without scanning", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("a delivery and a return complete with nothing scanned", async ({ page }) => {
+    test.setTimeout(120_000);
+    const seeded = runConvex("e2eHelpers:seedDryHireWithPullList", {
+      title: `E2E No Scan ${Date.now()}`,
+    }) as { eventId: string; equipmentPath: string };
+
+    await page.goto(seeded.equipmentPath);
+    await page.getByRole("button", { name: "Process delivery" }).click();
+    await page.getByRole("button", { name: "Start delivery" }).click();
+    await page.getByRole("button", { name: /Settle 1 unscanned/ }).click();
+    await page.getByRole("button", { name: "Sent without scanning" }).click();
+    await page.getByRole("button", { name: "Complete delivery" }).click();
+    await expect(page.getByText("Rented equipment")).toBeVisible({ timeout: 25_000 });
+
+    await pollConvex<{ outboundCompleted: boolean }>(
+      "e2eHelpers:getRentalFulfillmentState",
+      { eventId: seeded.eventId },
+      (row) => Boolean(row?.outboundCompleted),
+    );
+
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Process return" }).click();
+    await page.getByRole("button", { name: "Start return" }).click();
+    await page.getByRole("button", { name: /Settle 1 unscanned/ }).click();
+    await page.getByRole("button", { name: "All came back" }).click();
+    await page.getByRole("button", { name: "Complete return" }).click();
+
+    const done = await pollConvex<{ returnCompleted: boolean }>(
+      "e2eHelpers:getRentalFulfillmentState",
+      { eventId: seeded.eventId },
+      (row) => Boolean(row?.returnCompleted),
+    );
+    expect(done.returnCompleted).toBe(true);
+  });
+});

@@ -64,7 +64,14 @@ export function MoveModePanel({
         ...prev,
       ]);
       setNextKey((key) => key + 1);
-      setMessage(null);
+      setMessage(
+        result.outOnRental
+          ? {
+              tone: "info",
+              text: `${result.label} is still out on ${result.outOnRental}. Only its home changed to ${location.label}; process the return on the event to bring it back.`,
+            }
+          : null,
+      );
       return true;
     } catch (error) {
       setMessage({ tone: "error", text: getConvexErrorMessage(error, "Could not move it.") });
@@ -116,6 +123,7 @@ export function MoveModePanel({
           key={locationId}
           onSubmit={onScan}
           autoFocus
+          collapseCamera={entries.length > 0}
           placeholder={`Scan to put in ${location.label}`}
         />
       ) : null}

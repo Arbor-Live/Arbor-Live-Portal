@@ -115,6 +115,12 @@ export type EventDraft = {
   visibility: EventVisibility;
   invoiceId: string;
   additionalInvoiceIds: string[];
+  /**
+   * The primary invoice the user chose to bill this event with as a day of its
+   * booking (it already bills another event). The server refuses to form a
+   * booking without that choice.
+   */
+  bookingInvoiceId: string;
   startAt: string;
   endAt: string;
   venueId: string;
@@ -145,6 +151,7 @@ export const EMPTY_EVENT_DRAFT: EventDraft = {
   visibility: DEFAULT_EVENT_VISIBILITY,
   invoiceId: "",
   additionalInvoiceIds: [],
+  bookingInvoiceId: "",
   startAt: "",
   endAt: "",
   venueId: "",
@@ -182,6 +189,7 @@ const DRAFT_FIELD_SECTIONS: Record<EventDraftKey, DraftSection> = {
   visibility: "promo",
   invoiceId: "billing",
   additionalInvoiceIds: "billing",
+  bookingInvoiceId: "billing",
   startAt: "details",
   endAt: "details",
   venueId: "details",
@@ -220,6 +228,7 @@ export function draftFromEvent(
     visibility: normalizeEventVisibility(event.visibility),
     invoiceId: event.invoiceId ?? "",
     additionalInvoiceIds: options.additionalInvoiceIds,
+    bookingInvoiceId: "",
     startAt: toLocalDateTimeInput(event.startAt),
     endAt: toLocalDateTimeInput(event.endAt),
     venueId: event.venueId ?? "",
@@ -281,6 +290,7 @@ export function buildEventUpdatePatch(
     visibility?: EventVisibility;
     invoiceId?: Id<"invoices"> | null;
     additionalInvoiceIds?: Id<"invoices">[];
+    joinBooking?: boolean;
     startAt?: number;
     endAt?: number;
     venueId?: Id<"venues"> | null;
@@ -305,9 +315,10 @@ export function buildEventUpdatePatch(
   if (changed.has("title")) patch.title = draft.title.trim();
   if (changed.has("status")) patch.status = draft.status;
   if (changed.has("visibility")) patch.visibility = draft.visibility;
-  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds")) {
+  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds") || changed.has("bookingInvoiceId")) {
     patch.invoiceId = draft.invoiceId ? (draft.invoiceId as Id<"invoices">) : null;
     patch.additionalInvoiceIds = draft.additionalInvoiceIds.map((id) => id as Id<"invoices">);
+    if (draft.invoiceId && draft.bookingInvoiceId === draft.invoiceId) patch.joinBooking = true;
   }
   if (changed.has("startAt") || changed.has("endAt")) {
     patch.startAt = localDateTimeInputToMs(draft.startAt) ?? Number.NaN;

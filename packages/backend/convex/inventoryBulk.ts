@@ -6,6 +6,7 @@ import { requireArborInternalContext } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { lifecycleOf } from "./lib/inventoryLifecycle";
 import { resolveInventoryItemByScan } from "./lib/rentalFulfillment";
+import { resolveOutForItem } from "./lib/rentalOut";
 import { cascadeLocationToDescendants } from "./inventoryItems";
 
 /** One call moves at most this many units, so a transaction stays well inside Convex's write limits. */
@@ -214,6 +215,8 @@ export const moveScanned = mutation({
       id: v.id("inventoryItems"),
       label: v.string(),
       entry: placedValue,
+      /** The rental it is still out on: only its home changed, the return is processed on the event. */
+      outOnRental: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -237,7 +240,8 @@ export const moveScanned = mutation({
       if (!entry) {
         return { status: "skipped" as const, reason: result.skipped[0]?.reason ?? "Couldn't move it." };
       }
-      return { status: "moved" as const, id: scanned._id, label, entry };
+      const { out } = await resolveOutForItem(ctx, scanned);
+      return { status: "moved" as const, id: scanned._id, label, entry, outOnRental: out?.eventTitle };
     });
   },
 });

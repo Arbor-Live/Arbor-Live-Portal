@@ -15,11 +15,14 @@ import {
 import { enqueueEmail } from "./email/enqueue";
 import {
   expandPullListNeeds,
+  findCompletedReturn,
   getActiveFulfillment,
   getClientEmailForEvent,
   getLatestCompletedOutbound,
   isActiveRentedOutbound,
+  isMissingUnit,
   listItemWithDescendants,
+  listPickHints,
   listUnitsForFulfillment,
   missingClientEmailWarning,
   formatScannedAssetLabel,
@@ -68,6 +71,7 @@ const unitValidator = v.object({
   outboundStatus: outboundStatusValue,
   returnStatus: v.optional(returnStatusValue),
   damageReportId: v.optional(v.id("damageReports")),
+  addedAfterCompletion: v.optional(v.boolean()),
   createdAt: v.number(),
   updatedAt: v.number(),
 });
@@ -114,6 +118,15 @@ async function ensurePendingUnitsForOutbound(
     }
   }
   return created;
+}
+
+/** The label a unit was first built with from its pull-list line (see `expandPullListNeeds`). */
+async function pullListLabelForUnit(ctx: MutationCtx, unit: Doc<"eventRentalUnits">) {
+  const line = unit.pullListItemId ? await ctx.db.get(unit.pullListItemId) : null;
+  if (!line) return await typeLabel(ctx, unit.typeId, unit.label);
+  const lineKind = line.lineKind ?? (line.packageId ? "package" : "type");
+  if (lineKind === "type") return line.label;
+  return await typeLabel(ctx, unit.typeId, line.label);
 }
 
 function summarizeNeeds(
@@ -362,6 +375,21 @@ export const getOutboundWorkspace = query({
   },
 });
 
+export const getOutboundPickHints = query({
+  args: { typeIds: v.array(v.id("inventoryTypes")) },
+  returns: v.array(
+    v.object({
+      typeId: v.id("inventoryTypes"),
+      locationPath: v.union(v.string(), v.null()),
+      tags: v.array(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await listPickHints(ctx, args.typeIds.slice(0, 100));
+  },
+});
+
 export const getReturnWorkspace = query({
   args: { eventId: v.id("events") },
   returns: v.union(
@@ -369,7 +397,17 @@ export const getReturnWorkspace = query({
     v.object({
       fulfillmentId: v.id("eventRentalFulfillments"),
       status: v.union(v.literal("in_progress"), v.literal("completed")),
+      eventTitle: v.string(),
       units: v.array(unitValidator),
+      missingUnits: v.array(
+        v.object({
+          unitId: v.id("eventRentalUnits"),
+          label: v.string(),
+          assetId: v.optional(v.string()),
+          inventoryItemId: v.optional(v.id("inventoryItems")),
+          retired: v.boolean(),
+        }),
+      ),
       pendingCount: v.number(),
       clientNotify: clientNotifyValidator,
       clientEmailAlreadyQueued: v.boolean(),
@@ -408,10 +446,27 @@ export const getReturnWorkspace = query({
         q.eq("idempotencyKey", `rental_return_processed:${fulfillmentId}`),
       )
       .unique();
+    const missingUnits =
+      status === "completed"
+        ? await Promise.all(
+            units.filter(isMissingUnit).map(async (unit) => {
+              const item = unit.inventoryItemId ? await ctx.db.get(unit.inventoryItemId) : null;
+              return {
+                unitId: unit._id,
+                label: unit.label,
+                assetId: unit.assetId,
+                inventoryItemId: unit.inventoryItemId,
+                retired: item?.lifecycle === "retired",
+              };
+            }),
+          )
+        : [];
     return {
       fulfillmentId,
       status,
+      eventTitle: event.title,
       units,
+      missingUnits,
       pendingCount: units.filter((unit) => (unit.returnStatus ?? "pending") === "pending").length,
       clientNotify: await clientNotifyForEvent(ctx, event),
       clientEmailAlreadyQueued: Boolean(
@@ -462,149 +517,213 @@ export const startOutbound = mutation({
   },
 });
 
-export const scanOutboundAsset = mutation({
-  args: {
-    eventId: v.id("events"),
-    raw: v.string(),
-  },
-  returns: v.object({
-    unitId: v.id("eventRentalUnits"),
-    addedToRental: v.boolean(),
-    assetId: v.string(),
-    label: v.string(),
-    checkedOffCount: v.number(),
-    addedCount: v.number(),
-    skippedAlreadyCount: v.number(),
-  }),
-  handler: async (ctx, args) => {
-    await requireCrew(ctx);
-    return await withReportableErrors("eventRentalFulfillment.scanOutboundAsset", async () => {
-    const event = await requireEvent(ctx, args.eventId);
-    const fulfillment = await getActiveFulfillment(ctx, args.eventId, "outbound");
-    if (!fulfillment) appError("OUTBOUND_NOT_STARTED", "Start outbound fulfillment first.");
+const packResultValidator = v.object({
+  unitId: v.id("eventRentalUnits"),
+  unitIds: v.array(v.id("eventRentalUnits")),
+  addedToRental: v.boolean(),
+  addedLabels: v.array(v.string()),
+  assetId: v.string(),
+  label: v.string(),
+  checkedOffCount: v.number(),
+  addedCount: v.number(),
+  skippedAlreadyCount: v.number(),
+});
 
-    const root = await resolveInventoryItemByScan(ctx, args.raw);
-    if (!root) {
-      const normalized = normalizeAssetScanInput(args.raw);
-      appError("ASSET_SCAN_UNRESOLVED",
-        normalized
-          ? `No inventory item matches “${normalized}”. Check the tag and try again.`
-          : "Couldn’t read that scan. Try typing the asset tag (for example ALE-0041).",
-      );
-    }
+function unresolvedScanError(raw: string): never {
+  const normalized = normalizeAssetScanInput(raw);
+  appError(
+    "ASSET_SCAN_UNRESOLVED",
+    normalized
+      ? `No inventory item matches “${normalized}”. Check the tag and try again.`
+      : "Couldn’t read that scan. Try typing the asset tag (for example ALE-0041).",
+  );
+}
 
-    if (root.lifecycle === "retired") {
-      appError("ASSET_RETIRED", `${root.assetId} is retired and can't go out. Reinstate it in Inventory first.`);
-    }
-    if (root.lifecycle === "in_repair") {
-      appError("ASSET_IN_REPAIR", `${root.assetId} is in repair and can't go out. Mark it back in service first.`);
-    }
+/**
+ * Pack a scanned asset (and everything nested inside it) onto an outbound
+ * fulfillment. Matches an open pull-list line when there is one; otherwise the
+ * unit is added as an extra, which `addedLabels` reports so the client can say
+ * so instead of confirming it like a normal check-off.
+ */
+async function packOutboundFromScan(
+  ctx: MutationCtx,
+  event: Doc<"events">,
+  fulfillment: Doc<"eventRentalFulfillments">,
+  raw: string,
+  opts: { afterCompletion?: boolean } = {},
+) {
+  const root = await resolveInventoryItemByScan(ctx, raw);
+  if (!root) unresolvedScanError(raw);
 
-    // Always expand packouts/containers: root + every nested contained asset
-    // that can go out (a case can hold units in repair, or retired with it).
-    const bundle = (await listItemWithDescendants(ctx, root._id)).filter(
-      (item) => item.lifecycle !== "retired" && item.lifecycle !== "in_repair",
+  if (root.lifecycle === "retired") {
+    appError("ASSET_RETIRED", `${root.assetId} is retired and can't go out. Reinstate it in Inventory first.`);
+  }
+  if (root.lifecycle === "in_repair") {
+    appError("ASSET_IN_REPAIR", `${root.assetId} is in repair and can't go out. Mark it back in service first.`);
+  }
+
+  // Always expand packouts/containers: root + every nested contained asset
+  // that can go out (a case can hold units in repair, or retired with it).
+  const bundle = (await listItemWithDescendants(ctx, root._id)).filter(
+    (item) => item.lifecycle !== "retired" && item.lifecycle !== "in_repair",
+  );
+  let units = await listUnitsForFulfillment(ctx, fulfillment._id);
+  const now = Date.now();
+  const scannedLabel = await formatScannedAssetLabel(ctx, root);
+  const subject = withContentsSuffix(scannedLabel, bundle.length > 1);
+
+  const touchedUnitIds: Id<"eventRentalUnits">[] = [];
+  const addedLabels: string[] = [];
+  let checkedOffCount = 0;
+  let addedCount = 0;
+  let skippedAlreadyCount = 0;
+  let alreadyUnitId: Id<"eventRentalUnits"> | null = null;
+
+  for (const item of bundle) {
+    const already = units.find(
+      (unit) =>
+        unit.inventoryItemId === item._id &&
+        unit.outboundStatus !== "removed" &&
+        unit.outboundStatus !== "pending",
     );
-    let units = await listUnitsForFulfillment(ctx, fulfillment._id);
-    const now = Date.now();
-    const scannedLabel = await formatScannedAssetLabel(ctx, root);
-    const subject = withContentsSuffix(scannedLabel, bundle.length > 1);
+    if (already) {
+      skippedAlreadyCount += 1;
+      alreadyUnitId ??= already._id;
+      continue;
+    }
 
-    let primaryUnitId: Id<"eventRentalUnits"> | null = null;
-    let checkedOffCount = 0;
-    let addedCount = 0;
-    let skippedAlreadyCount = 0;
-
-    for (const item of bundle) {
-      const already = units.find(
+    const pendingMatch =
+      units.find(
         (unit) =>
-          unit.inventoryItemId === item._id &&
-          unit.outboundStatus !== "removed" &&
-          unit.outboundStatus !== "pending",
+          unit.outboundStatus === "pending" &&
+          unit.typeId === item.typeId &&
+          !unit.inventoryItemId,
+      ) ??
+      units.find(
+        (unit) => unit.outboundStatus === "pending" && unit.typeId === item.typeId,
       );
-      if (already) {
-        skippedAlreadyCount += 1;
-        if (!primaryUnitId) primaryUnitId = already._id;
-        continue;
-      }
 
-      const pendingMatch =
-        units.find(
-          (unit) =>
-            unit.outboundStatus === "pending" &&
-            unit.typeId === item.typeId &&
-            !unit.inventoryItemId,
-        ) ??
-        units.find(
-          (unit) => unit.outboundStatus === "pending" && unit.typeId === item.typeId,
-        );
+    // Mid-pack, a unit already settled as sent-without-tag or removed is the same
+    // physical item being scanned late, so it takes the scan instead of doubling up.
+    const settledMatch =
+      pendingMatch ??
+      (fulfillment.status === "in_progress"
+        ? units.find(
+            (unit) =>
+              unit.pullListItemId &&
+              unit.typeId === item.typeId &&
+              !unit.inventoryItemId &&
+              (unit.outboundStatus === "no_tag" || unit.outboundStatus === "removed"),
+          )
+        : undefined);
 
-      const label = await typeLabel(ctx, item.typeId, item.assetId ?? "(no tag)");
+    const label = await typeLabel(ctx, item.typeId, item.assetId ?? "(no tag)");
 
-      if (pendingMatch) {
-        await ctx.db.patch(pendingMatch._id, {
-          inventoryItemId: item._id,
-          assetId: item.assetId,
-          typeId: item.typeId,
-          label,
-          outboundStatus: "scanned",
-          updatedAt: now,
-        });
-        checkedOffCount += 1;
-        if (!primaryUnitId) primaryUnitId = pendingMatch._id;
-        units = units.map((unit) =>
-          unit._id === pendingMatch._id
-            ? {
-                ...unit,
-                inventoryItemId: item._id,
-                assetId: item.assetId,
-                typeId: item.typeId,
-                label,
-                outboundStatus: "scanned" as const,
-                updatedAt: now,
-              }
-            : unit,
-        );
-        continue;
-      }
-
-      const unitId = await ctx.db.insert("eventRentalUnits", {
-        eventId: event._id,
-        fulfillmentId: fulfillment._id,
+    if (settledMatch) {
+      const matched = settledMatch;
+      await ctx.db.patch(matched._id, {
         inventoryItemId: item._id,
         assetId: item.assetId,
         typeId: item.typeId,
         label,
         outboundStatus: "scanned",
-        createdAt: now,
         updatedAt: now,
       });
-      addedCount += 1;
-      if (!primaryUnitId) primaryUnitId = unitId;
-      const created = await ctx.db.get(unitId);
-      if (created) units = [...units, created];
-    }
-
-    if (!primaryUnitId || checkedOffCount + addedCount === 0) {
-      appError("OUTBOUND_PACK_UNRESOLVED",
-        skippedAlreadyCount > 0
-          ? `${subject} ${bundle.length > 1 ? "are" : "is"} already packed.`
-          : `Couldn’t pack ${subject}. Try scanning again.`,
+      checkedOffCount += 1;
+      touchedUnitIds.push(matched._id);
+      units = units.map((unit) =>
+        unit._id === matched._id
+          ? {
+              ...unit,
+              inventoryItemId: item._id,
+              assetId: item.assetId,
+              typeId: item.typeId,
+              label,
+              outboundStatus: "scanned" as const,
+              updatedAt: now,
+            }
+          : unit,
       );
+      continue;
     }
 
-    await syncPullListProgressFromUnits(ctx, args.eventId, units);
+    const unitId = await ctx.db.insert("eventRentalUnits", {
+      eventId: event._id,
+      fulfillmentId: fulfillment._id,
+      inventoryItemId: item._id,
+      assetId: item.assetId,
+      typeId: item.typeId,
+      label,
+      outboundStatus: "scanned",
+      addedAfterCompletion: opts.afterCompletion ? true : undefined,
+      createdAt: now,
+      updatedAt: now,
+    });
+    addedCount += 1;
+    addedLabels.push(label);
+    touchedUnitIds.push(unitId);
+    const created = await ctx.db.get(unitId);
+    if (created) units = [...units, created];
+  }
 
-    const rootLabel = await typeLabel(ctx, root.typeId, root.assetId);
-    return {
-      unitId: primaryUnitId,
-      addedToRental: addedCount > 0 && checkedOffCount === 0,
-      assetId: root.assetId,
-      label: rootLabel,
-      checkedOffCount,
-      addedCount,
-      skippedAlreadyCount,
-    };
+  if (checkedOffCount + addedCount === 0) {
+    appError("OUTBOUND_PACK_UNRESOLVED",
+      skippedAlreadyCount > 0
+        ? `${subject} ${bundle.length > 1 ? "are" : "is"} already packed.`
+        : `Couldn’t pack ${subject}. Try scanning again.`,
+    );
+  }
+
+  await syncPullListProgressFromUnits(ctx, event._id, units);
+
+  const rootLabel = await typeLabel(ctx, root.typeId, root.assetId);
+  return {
+    unitId: touchedUnitIds[0] ?? alreadyUnitId!,
+    unitIds: touchedUnitIds,
+    addedToRental: addedCount > 0,
+    addedLabels,
+    assetId: root.assetId,
+    label: rootLabel,
+    checkedOffCount,
+    addedCount,
+    skippedAlreadyCount,
+  };
+}
+
+export const scanOutboundAsset = mutation({
+  args: {
+    eventId: v.id("events"),
+    raw: v.string(),
+  },
+  returns: packResultValidator,
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.scanOutboundAsset", async () => {
+      const event = await requireEvent(ctx, args.eventId);
+      const fulfillment = await getActiveFulfillment(ctx, args.eventId, "outbound");
+      if (!fulfillment) appError("OUTBOUND_NOT_STARTED", "Start outbound fulfillment first.");
+      return await packOutboundFromScan(ctx, event, fulfillment, args.raw);
+    });
+  },
+});
+
+/** A forgotten item scanned onto a delivery that was already completed, until the return closes. */
+export const addToCompletedOutbound = mutation({
+  args: {
+    eventId: v.id("events"),
+    raw: v.string(),
+  },
+  returns: packResultValidator,
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.addToCompletedOutbound", async () => {
+      const event = await requireEvent(ctx, args.eventId);
+      const fulfillment = await getLatestCompletedOutbound(ctx, args.eventId);
+      if (!fulfillment) appError("OUTBOUND_NONE_COMPLETED", "No completed delivery to add to.");
+      if (await findCompletedReturn(ctx, args.eventId)) {
+        appError("RETURN_ALREADY_COMPLETED", "The return is already completed, so this delivery can't change.");
+      }
+      return await packOutboundFromScan(ctx, event, fulfillment, args.raw, { afterCompletion: true });
     });
   },
 });
@@ -612,6 +731,8 @@ export const scanOutboundAsset = mutation({
 export const setOutboundDisposition = mutation({
   args: {
     unitId: v.id("eventRentalUnits"),
+    // "replace" stays accepted for tabs opened before `replaceOutboundUnit` shipped:
+    // it records an untagged replacement, as it always did.
     status: v.union(v.literal("replace"), v.literal("no_tag"), v.literal("removed")),
   },
   returns: v.null(),
@@ -624,16 +745,16 @@ export const setOutboundDisposition = mutation({
     if (!fulfillment || fulfillment.direction !== "outbound" || fulfillment.status !== "in_progress") {
       appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
     }
-    if (unit.outboundStatus !== "pending" && unit.outboundStatus !== args.status) {
-      if (unit.outboundStatus === "scanned") {
-        appError("OUTBOUND_SCANNED_IMMUTABLE", "Scanned units cannot be reassigned with a disposition.");
-      }
+    if (unit.outboundStatus === "scanned") {
+      appError("OUTBOUND_SCANNED_IMMUTABLE", "Scanned units cannot be reassigned with a disposition.");
     }
     const now = Date.now();
+    const clearsTag = args.status === "no_tag" || args.status === "replace" || unit.outboundStatus === "replace";
     await ctx.db.patch(unit._id, {
       outboundStatus: args.status,
-      inventoryItemId: args.status === "no_tag" || args.status === "replace" ? undefined : unit.inventoryItemId,
-      assetId: args.status === "no_tag" || args.status === "replace" ? undefined : unit.assetId,
+      inventoryItemId: clearsTag ? undefined : unit.inventoryItemId,
+      assetId: clearsTag ? undefined : unit.assetId,
+      label: unit.outboundStatus === "replace" ? await pullListLabelForUnit(ctx, unit) : unit.label,
       updatedAt: now,
     });
     await syncPullListProgressFromUnits(
@@ -642,6 +763,108 @@ export const setOutboundDisposition = mutation({
       await listUnitsForFulfillment(ctx, unit.fulfillmentId),
     );
     return null;
+    });
+  },
+});
+
+/**
+ * "Replace" for a unit that went out as a substitute. Scanning the substitute's
+ * tag is optional: without `raw` it behaves like the plain disposition.
+ */
+export const replaceOutboundUnit = mutation({
+  args: {
+    unitId: v.id("eventRentalUnits"),
+    raw: v.optional(v.string()),
+  },
+  returns: v.object({ assetId: v.union(v.string(), v.null()) }),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.replaceOutboundUnit", async () => {
+      const unit = await ctx.db.get(args.unitId);
+      if (!unit) appError("RENTAL_UNIT_NOT_FOUND", "Rental unit not found.");
+      const fulfillment = await ctx.db.get(unit.fulfillmentId);
+      if (!fulfillment || fulfillment.direction !== "outbound" || fulfillment.status !== "in_progress") {
+        appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
+      }
+      if (unit.outboundStatus !== "pending") {
+        appError("OUTBOUND_UNIT_NOT_PENDING", "Undo this item first to change what happened to it.");
+      }
+
+      const raw = args.raw?.trim();
+      let substitute: Doc<"inventoryItems"> | null = null;
+      if (raw) {
+        substitute = await resolveInventoryItemByScan(ctx, raw);
+        if (!substitute) unresolvedScanError(raw);
+        if (substitute.lifecycle === "retired") {
+          appError("ASSET_RETIRED", `${substitute.assetId} is retired and can't go out. Reinstate it in Inventory first.`);
+        }
+        if (substitute.lifecycle === "in_repair") {
+          appError("ASSET_IN_REPAIR", `${substitute.assetId} is in repair and can't go out. Mark it back in service first.`);
+        }
+        const siblings = await listUnitsForFulfillment(ctx, fulfillment._id);
+        const taken = siblings.find(
+          (row) =>
+            row._id !== unit._id &&
+            row.inventoryItemId === substitute!._id &&
+            row.outboundStatus !== "pending" &&
+            row.outboundStatus !== "removed",
+        );
+        if (taken) {
+          appError("OUTBOUND_PACK_UNRESOLVED", `${substitute.assetId} is already packed on this delivery.`);
+        }
+      }
+
+      // The line keeps its type so pull-list counts hold; the label names what actually went.
+      const label = substitute
+        ? await typeLabel(ctx, substitute.typeId, substitute.assetId ?? unit.label)
+        : unit.label;
+      await ctx.db.patch(unit._id, {
+        outboundStatus: "replace",
+        inventoryItemId: substitute?._id,
+        assetId: substitute?.assetId,
+        label,
+        updatedAt: Date.now(),
+      });
+      await syncPullListProgressFromUnits(
+        ctx,
+        unit.eventId,
+        await listUnitsForFulfillment(ctx, unit.fulfillmentId),
+      );
+      return { assetId: substitute?.assetId ?? null };
+    });
+  },
+});
+
+/** One tap for the common case: everything left on the list went out, or stayed behind, unscanned. */
+export const resolveRemainingOutbound = mutation({
+  args: {
+    eventId: v.id("events"),
+    status: v.union(v.literal("no_tag"), v.literal("removed")),
+  },
+  returns: v.object({ resolvedCount: v.number() }),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.resolveRemainingOutbound", async () => {
+      await requireEvent(ctx, args.eventId);
+      const fulfillment = await getActiveFulfillment(ctx, args.eventId, "outbound");
+      if (!fulfillment) appError("OUTBOUND_NOT_IN_PROGRESS", "No outbound fulfillment in progress.");
+      const units = await listUnitsForFulfillment(ctx, fulfillment._id);
+      const pending = units.filter((unit) => unit.outboundStatus === "pending");
+      const now = Date.now();
+      for (const unit of pending) {
+        await ctx.db.patch(unit._id, {
+          outboundStatus: args.status,
+          inventoryItemId: undefined,
+          assetId: undefined,
+          updatedAt: now,
+        });
+      }
+      await syncPullListProgressFromUnits(
+        ctx,
+        args.eventId,
+        await listUnitsForFulfillment(ctx, fulfillment._id),
+      );
+      return { resolvedCount: pending.length };
     });
   },
 });
@@ -656,8 +879,27 @@ export const undoOutboundUnit = mutation({
     const unit = await ctx.db.get(args.unitId);
     if (!unit) appError("RENTAL_UNIT_NOT_FOUND", "Rental unit not found.");
     const fulfillment = await ctx.db.get(unit.fulfillmentId);
-    if (!fulfillment || fulfillment.direction !== "outbound" || fulfillment.status !== "in_progress") {
+    if (!fulfillment || fulfillment.direction !== "outbound") {
       appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
+    }
+    if (fulfillment.status !== "in_progress") {
+      // After the delivery closes, only an extra added through `addToCompletedOutbound` can
+      // come back off, and only while nothing has happened to it on the return.
+      if (unit.pullListItemId || (await findCompletedReturn(ctx, unit.eventId))) {
+        appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
+      }
+      if (!unit.addedAfterCompletion) {
+        appError(
+          "OUTBOUND_NOT_IN_PROGRESS",
+          "This item went out with the delivery, so it can't be undone here.",
+        );
+      }
+      if ((unit.returnStatus ?? "pending") !== "pending" || unit.damageReportId) {
+        appError(
+          "OUTBOUND_UNIT_HAS_RETURN",
+          "This item already has a return status. Undo that on the return first.",
+        );
+      }
     }
     if (unit.outboundStatus === "pending") {
       return null;
@@ -679,6 +921,7 @@ export const undoOutboundUnit = mutation({
       outboundStatus: "pending",
       inventoryItemId: undefined,
       assetId: undefined,
+      label: await pullListLabelForUnit(ctx, unit),
       updatedAt: now,
     });
     await syncPullListProgressFromUnits(
@@ -710,7 +953,7 @@ export const completeOutbound = mutation({
     const pending = units.filter((unit) => unit.outboundStatus === "pending");
     if (pending.length > 0) {
       appError("OUTBOUND_ITEMS_PENDING",
-        `Resolve ${pending.length} unchecked item${pending.length === 1 ? "" : "s"} with replace, no tag, or removed before completing.`,
+        `Resolve ${pending.length} unchecked item${pending.length === 1 ? "" : "s"} (sent without scanning, replaced or not sent) before completing.`,
       );
     }
 
@@ -857,7 +1100,8 @@ export const scanReturnAsset = mutation({
         skippedNotOnListCount += 1;
         continue;
       }
-      if ((match.returnStatus ?? "pending") !== "pending") {
+      const matchStatus = match.returnStatus ?? "pending";
+      if (matchStatus !== "pending" && matchStatus !== "missing") {
         skippedAlreadyCount += 1;
         if (!primaryUnitId) {
           primaryUnitId = match._id;
@@ -968,11 +1212,174 @@ export const undoReturnUnit = mutation({
   },
 });
 
+/** Bulk close-out for a return: everything left either came back or didn't. */
+export const resolveRemainingReturn = mutation({
+  args: {
+    eventId: v.id("events"),
+    outcome: v.union(v.literal("came_back"), v.literal("missing")),
+    /** Limit to units that went out without a tag (nothing to scan). */
+    onlyUntagged: v.optional(v.boolean()),
+  },
+  returns: v.object({ resolvedCount: v.number() }),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.resolveRemainingReturn", async () => {
+      await requireEvent(ctx, args.eventId);
+      const returnSession = await getActiveFulfillment(ctx, args.eventId, "return");
+      if (!returnSession) appError("RETURN_NOT_IN_PROGRESS", "Return fulfillment is not in progress.");
+      const outbound = await getLatestCompletedOutbound(ctx, args.eventId);
+      if (!outbound) appError("OUTBOUND_NONE_COMPLETED", "No completed outbound found.");
+      const pending = (await listUnitsForFulfillment(ctx, outbound._id)).filter(
+        (unit) =>
+          isActiveRentedOutbound(unit.outboundStatus) &&
+          (unit.returnStatus ?? "pending") === "pending" &&
+          (!args.onlyUntagged || !unit.inventoryItemId),
+      );
+      const now = Date.now();
+      for (const unit of pending) {
+        await ctx.db.patch(unit._id, {
+          returnStatus:
+            args.outcome === "missing" ? "missing" : unit.inventoryItemId ? "manual" : "no_tag",
+          updatedAt: now,
+        });
+      }
+      return { resolvedCount: pending.length };
+    });
+  },
+});
+
+async function requireMissingAfterReturn(ctx: MutationCtx, unit: Doc<"eventRentalUnits">) {
+  if (!isMissingUnit(unit)) appError("RETURN_UNIT_NOT_MISSING", "That unit isn't marked missing.");
+  if (!(await findCompletedReturn(ctx, unit.eventId))) {
+    appError("RETURN_NOT_COMPLETED", "The return hasn't been completed yet.");
+  }
+}
+
+/** A unit marked missing at return turned up, with or without its tag. */
+export const markMissingFound = mutation({
+  args: { unitId: v.id("eventRentalUnits") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.markMissingFound", async () => {
+      const unit = await ctx.db.get(args.unitId);
+      if (!unit) appError("RENTAL_UNIT_NOT_FOUND", "Rental unit not found.");
+      await requireMissingAfterReturn(ctx, unit);
+      const item = unit.inventoryItemId ? await ctx.db.get(unit.inventoryItemId) : null;
+      if (item?.lifecycle === "retired") {
+        appError("ASSET_RETIRED", `${unit.assetId ?? unit.label} was retired. Reinstate it in Inventory first.`);
+      }
+      await ctx.db.patch(unit._id, { returnStatus: "manual", updatedAt: Date.now() });
+      return null;
+    });
+  },
+});
+
+/** Scan a unit that was marked missing when the return closed. A case brings its contents. */
+export const lateCheckInReturnAsset = mutation({
+  args: {
+    eventId: v.id("events"),
+    raw: v.string(),
+  },
+  returns: v.object({
+    assetId: v.string(),
+    label: v.string(),
+    checkedInCount: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    return await withReportableErrors("eventRentalFulfillment.lateCheckInReturnAsset", async () => {
+      await requireEvent(ctx, args.eventId);
+      if (!(await findCompletedReturn(ctx, args.eventId))) {
+        appError("RETURN_NOT_COMPLETED", "The return hasn't been completed yet.");
+      }
+      const outbound = await getLatestCompletedOutbound(ctx, args.eventId);
+      if (!outbound) appError("OUTBOUND_NONE_COMPLETED", "No completed outbound found.");
+
+      const root = await resolveInventoryItemByScan(ctx, args.raw);
+      if (!root) unresolvedScanError(args.raw);
+      if (root.lifecycle === "retired") {
+        appError("ASSET_RETIRED", `${root.assetId} was retired. Reinstate it in Inventory first.`);
+      }
+      const bundle = (await listItemWithDescendants(ctx, root._id)).filter(
+        (item) => item.lifecycle !== "retired",
+      );
+      const units = (await listUnitsForFulfillment(ctx, outbound._id)).filter(
+        (unit) => isActiveRentedOutbound(unit.outboundStatus) && unit.inventoryItemId,
+      );
+      const now = Date.now();
+      let checkedInCount = 0;
+      let label = root.assetId;
+      let alreadyIn = false;
+      for (const item of bundle) {
+        const match = units.find((unit) => unit.inventoryItemId === item._id);
+        if (!match) continue;
+        if (!isMissingUnit(match)) {
+          alreadyIn = true;
+          continue;
+        }
+        await ctx.db.patch(match._id, { returnStatus: "scanned", updatedAt: now });
+        if (checkedInCount === 0) label = match.label;
+        checkedInCount += 1;
+      }
+      if (checkedInCount === 0) {
+        const subject = await formatScannedAssetLabel(ctx, root);
+        appError(
+          "RETURN_NOT_MISSING",
+          alreadyIn
+            ? `${subject} was already checked in.`
+            : `${subject} wasn’t marked missing on this return.`,
+        );
+      }
+      return { assetId: root.assetId, label, checkedInCount };
+    });
+  },
+});
+
+/** The "missing from <event>" chip on an item: its latest rental ended with it unreturned. */
+export const getMissingForItem = query({
+  args: { inventoryItemId: v.id("inventoryItems") },
+  returns: v.union(
+    v.null(),
+    v.object({
+      unitId: v.id("eventRentalUnits"),
+      eventId: v.id("events"),
+      eventTitle: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    await requireCrew(ctx);
+    const item = await ctx.db.get(args.inventoryItemId);
+    if (!item || item.lifecycle === "retired") return null;
+    const rows = await ctx.db
+      .query("eventRentalUnits")
+      .withIndex("by_inventoryItemId", (q) => q.eq("inventoryItemId", args.inventoryItemId))
+      .order("desc")
+      .take(50);
+    const rented = rows.filter((unit) => isActiveRentedOutbound(unit.outboundStatus));
+    const wentOutAt = new Map<Id<"eventRentalFulfillments">, number>();
+    for (const unit of rented) {
+      if (wentOutAt.has(unit.fulfillmentId)) continue;
+      const fulfillment = await ctx.db.get(unit.fulfillmentId);
+      wentOutAt.set(unit.fulfillmentId, fulfillment?.completedAt ?? fulfillment?.startedAt ?? 0);
+    }
+    const latest = rented.sort(
+      (a, b) => (wentOutAt.get(b.fulfillmentId) ?? 0) - (wentOutAt.get(a.fulfillmentId) ?? 0),
+    )[0];
+    if (!latest || !isMissingUnit(latest)) return null;
+    if (!(await findCompletedReturn(ctx, latest.eventId))) return null;
+    const event = await ctx.db.get(latest.eventId);
+    if (!event) return null;
+    return { unitId: latest._id, eventId: event._id, eventTitle: event.title };
+  },
+});
+
 export const completeReturn = mutation({
   args: { eventId: v.id("events") },
   returns: v.object({
     emailSent: v.boolean(),
     emailWarning: v.optional(v.string()),
+    missingCount: v.number(),
   }),
   handler: async (ctx, args) => {
     const user = await requireAuth(ctx);
@@ -1008,6 +1415,7 @@ export const completeReturn = mutation({
       emailWarning: emailResult.emailSent
         ? undefined
         : `Return completed, but the client was not emailed. ${emailResult.emailWarning ?? ""}`.trim(),
+      missingCount: units.filter(isMissingUnit).length,
     };
     });
   },

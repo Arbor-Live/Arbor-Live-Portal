@@ -40,6 +40,11 @@ const TAG_OPTIONS = [
   { value: "serial_only", label: "Serial only" },
 ];
 
+const OUT_OPTIONS = [
+  { value: "out", label: "Out on a rental" },
+  { value: "in", label: "Not out" },
+];
+
 const DAMAGE_OPTIONS = [
   { value: "open", label: "Has open damage" },
   { value: "none", label: "No open damage" },
@@ -93,6 +98,8 @@ export function ItemsManager() {
     { search: search || undefined, ...activeFilters(filters) },
     { initialNumItems: 100 },
   );
+  const outList = useQuery(api.inventoryItems.listOut, {});
+  const outOnById = useMemo(() => new Map((outList?.rows ?? []).map((row) => [row.itemId, row])), [outList]);
   const itemSummaries = useQuery(api.inventoryItems.listSummaries, {});
   const types = useQuery(api.inventoryTypes.listOptions, {});
   const locations = useQuery(api.storageLocations.list, {});
@@ -141,6 +148,7 @@ export function ItemsManager() {
         ],
       },
       { id: "lifecycle", label: "Status", options: LIFECYCLE_OPTIONS },
+      { id: "out", label: "Out", options: OUT_OPTIONS, single: true },
       { id: "damage", label: "Damage", options: DAMAGE_OPTIONS, single: true },
       { id: "container", label: "Container", options: CONTAINER_OPTIONS, single: true },
       { id: "tag", label: "Asset tag", options: TAG_OPTIONS, single: true },
@@ -342,6 +350,11 @@ export function ItemsManager() {
               </>
             ) : null}
           </ListSummary>
+          {outList?.truncated ? (
+            <p className="text-xs text-status-amber-700 dark:text-status-amber-200" data-testid="items-out-truncated">
+              Some gear that&apos;s out on a rental may still show as in.
+            </p>
+          ) : null}
 
           {selectedIds.length ? (
             <div
@@ -503,6 +516,11 @@ export function ItemsManager() {
                           .filter(Boolean)
                           .join(" · ")}
                       />
+                      {lifecycle !== "retired" && outOnById.has(item._id) ? (
+                        <RowFlag tone="sky" className="inline-block max-w-40 truncate md:hidden">
+                          Out on {outOnById.get(item._id)!.eventTitle}
+                        </RowFlag>
+                      ) : null}
                       {lifecycle !== "active" ? (
                         <RowFlag tone={lifecycle === "in_repair" ? "amber" : "neutral"}>
                           {lifecycleSummary(lifecycle, item.retirement?.reason)}
@@ -512,7 +530,11 @@ export function ItemsManager() {
                         <RowFlag tone="rose">{openDamage === 1 ? "Open damage" : `${openDamage} open damage`}</RowFlag>
                       ) : null}
                       <RowCell className="w-48 truncate" align="left" hideBelow="md" muted>
-                        {lifecycle === "retired" ? "—" : (item.location?.path ?? "No location")}
+                        {lifecycle === "retired"
+                          ? "—"
+                          : outOnById.has(item._id)
+                            ? `Out on ${outOnById.get(item._id)!.eventTitle}`
+                            : (item.location?.path ?? "No location")}
                       </RowCell>
                       <RowCell className="w-36 truncate" align="left" hideBelow="lg" muted>
                         {item.containedInAsset
@@ -569,11 +591,17 @@ export function ItemsManager() {
         busy={bulk.pending}
         onOpenChange={(open) => !open && setPlaceKind(null)}
         onConfirm={async (option) => {
+          const stillOut = selectedIds.filter((id) => outOnById.has(id)).length;
           const done =
             placeKind === "container"
               ? await bulk.putInContainer(selectedIds, option.value as Id<"inventoryItems">, option.label)
               : await bulk.moveToLocation(selectedIds, option.value as Id<"storageLocations">, option.label);
           if (done) {
+            if (stillOut) {
+              notify.warning(
+                `${plural(stillOut, "unit")} still ${stillOut === 1 ? "shows" : "show"} out on a rental. Only the home changed; process the return on the event to bring ${stillOut === 1 ? "it" : "them"} back.`,
+              );
+            }
             setPlaceKind(null);
             setSelected(new Set());
           }

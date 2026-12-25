@@ -94,7 +94,7 @@ export function InvoiceLineItems({ draft }: { draft: InvoiceDraft }) {
       : {
           label: "Crew",
           icon: UsersThreeIcon,
-          add: () => draft.setCrewRows((rows) => [...rows, emptyCrewRow(draft)]),
+          add: () => draft.setCrewRows((rows) => [...rows, emptyCrewRow(draft, "typed")]),
         },
     {
       label: "Fee",

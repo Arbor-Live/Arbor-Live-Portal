@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DateTimeRangePicker } from "@/components/ui/date-time-picker";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
+import { SearchableSelect } from "@/components/inventory/searchable-select";
 import { UserHoverCard } from "@/components/users/user-hover-card";
 import { CartEligibleIcon, UserSelect, type UserSelectOption } from "@/components/users/user-select";
 import { AssignTraineeDialog } from "@/components/events/crew-staffing/assign-trainee-dialog";
@@ -275,6 +276,34 @@ function CrewStaffingBoardImpl<S extends ShiftDraftForAssign>({
     setShifts((prev) => prev.filter((_, i) => i !== index));
   }
 
+  const sectionOptions = useMemo(
+    () =>
+      sectionBlocks.flatMap((block, blockIndex) => {
+        const value = getBlockRef(block) ?? block.id;
+        if (!value) return [];
+        const label = block.label || `Section ${blockIndex + 1}`;
+        return [{ value, label: `${label} · ${inputRangeLabel(block.startsAt, block.endsAt)}` }];
+      }),
+    [sectionBlocks, getBlockRef],
+  );
+
+  function moveShiftToSection(index: number, sectionKey: string) {
+    const block = sectionBlocks.find(
+      (candidate) => (getBlockRef(candidate) ?? candidate.id) === sectionKey,
+    );
+    if (!block) return;
+    updateShift(index, {
+      scheduleBlockId: block.id as Id<"eventScheduleBlocks"> | undefined,
+      scheduleBlockRef: getBlockRef(block),
+      startsAt: block.startsAt,
+      endsAt: block.endsAt,
+      timesOverridden: false,
+    });
+  }
+
+  const unlinkedAssigned = unlinked.filter(({ shift }) => !isOpenSlot(shift)).length;
+  const unlinkedEmpty = unlinked.length - unlinkedAssigned;
+
   function fillOpenSlots() {
     const result = fillOpenSlotsFromAvailability({
       shifts,
@@ -495,15 +524,18 @@ function CrewStaffingBoardImpl<S extends ShiftDraftForAssign>({
           <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-status-amber-800">
             <LinkBreakIcon className="size-4 shrink-0" aria-hidden />
             <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-1.5 text-left">
-              <span>
+              <span data-testid="crew-unlinked-summary">
                 {unlinked.length} shift{unlinked.length === 1 ? " is" : "s are"} not linked to a
-                section. Move {unlinked.length === 1 ? "it" : "them"} onto a section or delete.
+                section.{" "}
+                {unlinkedAssigned > 0
+                  ? `${unlinkedAssigned} ${unlinkedAssigned === 1 ? "has" : "have"} someone assigned and ${unlinkedAssigned === 1 ? "is" : "are"} kept. Move ${unlinkedAssigned === 1 ? "it" : "them"} onto a section.`
+                  : `Move ${unlinked.length === 1 ? "it" : "them"} onto a section or delete.`}
               </span>
               <CaretDownIcon className="size-3.5 shrink-0 transition-transform group-data-[state=closed]:-rotate-90" />
             </CollapsibleTrigger>
-            {onDeleteUnlinked && !readOnly ? (
+            {onDeleteUnlinked && !readOnly && unlinkedEmpty > 0 ? (
               <Button type="button" variant="outline" size="sm" onClick={onDeleteUnlinked}>
-                Delete unlinked shifts
+                Delete {unlinkedEmpty} empty slot{unlinkedEmpty === 1 ? "" : "s"}
               </Button>
             ) : null}
           </div>
@@ -521,6 +553,8 @@ function CrewStaffingBoardImpl<S extends ShiftDraftForAssign>({
                 readOnly={readOnly}
                 isHash={isHash}
                 openSlotNote={openSlotNote}
+                sectionOptions={sectionOptions}
+                onMoveToSection={(sectionKey) => moveShiftToSection(index, sectionKey)}
                 onChange={(patch) => updateShift(index, patch)}
                 onRemove={() => removeShift(index)}
               />
@@ -947,6 +981,8 @@ function ShiftRow<S extends ShiftDraftForAssign>({
   readOnly,
   isHash,
   openSlotNote,
+  sectionOptions,
+  onMoveToSection,
   onChange,
   onRemove,
 }: {
@@ -962,6 +998,9 @@ function ShiftRow<S extends ShiftDraftForAssign>({
   readOnly: boolean;
   isHash: boolean;
   openSlotNote?: string;
+  /** Sections an unlinked shift can move onto. */
+  sectionOptions?: Array<{ value: string; label: string }>;
+  onMoveToSection?: (sectionKey: string) => void;
   onChange: (patch: Partial<ShiftDraftForAssign>) => void;
   onRemove: () => void;
 }) {
@@ -1091,6 +1130,18 @@ function ShiftRow<S extends ShiftDraftForAssign>({
           <span className="shrink-0 self-center text-xs text-status-amber-800 tabular-nums">
             {inputRangeLabel(shift.startsAt, shift.endsAt)}
           </span>
+        ) : null}
+        {!block && !readOnly && onMoveToSection && sectionOptions && sectionOptions.length > 0 ? (
+          <div className="min-w-0 flex-1 basis-40" data-testid="crew-move-to-section">
+            <SearchableSelect
+              value=""
+              onChange={onMoveToSection}
+              options={sectionOptions}
+              placeholder="Move to section…"
+              emptyLabel="Move to section…"
+              contentClassName="w-96 max-w-[calc(100vw-2rem)]"
+            />
+          </div>
         ) : null}
         {!readOnly ? (
           <Button

@@ -170,6 +170,9 @@ export const getForEvent = query({
   },
 });
 
+/** Quote lines read per position when listing the invoices that bill it. */
+const POSITION_LINES_READ = 10;
+
 /** Open slot counts per event, for annotating invoice artist rows. */
 /**
  * The bill on each day, in bill order, for the quote editor: every position
@@ -193,7 +196,7 @@ export const listNeedStatusForEvents = query({
       actName?: string;
       /** Filled by an act that isn't on the platform. */
       external: boolean;
-      /** Invoices with an artist line standing for this position. */
+      /** Invoices, void ones left out, with an artist line standing for this position. */
       invoiceIds: Id<"invoices">[];
       /** The booking's price, which a new quote line starts from. */
       price: Doc<"eventArtistNeeds">["price"] | null;
@@ -209,7 +212,17 @@ export const listNeedStatusForEvents = query({
         const lines = await ctx.db
           .query("invoiceLineItems")
           .withIndex("by_needId", (q) => q.eq("needId", slot._id))
-          .take(10);
+          .take(POSITION_LINES_READ);
+        // A void quote keeps its lines but bills nothing, so its replacement
+        // can price the position (as in `quoteLinesForPosition`). When the
+        // read is cut off a live invoice may be past the end, so every
+        // invoice counts: the position reads as billed, never as open.
+        const cutOff = lines.length === POSITION_LINES_READ;
+        const invoiceIds: Id<"invoices">[] = [];
+        for (const invoiceId of new Set(lines.map((line) => line.invoiceId))) {
+          const invoice = await ctx.db.get(invoiceId);
+          if (invoice && (cutOff || invoice.status !== "void")) invoiceIds.push(invoiceId);
+        }
         out.push({
           eventId,
           needId: slot._id,
@@ -220,7 +233,7 @@ export const listNeedStatusForEvents = query({
           actOrganizationId: act?.organizationId,
           actName: act ? await nameFor(ctx, act.organizationId) : external,
           external: Boolean(external),
-          invoiceIds: [...new Set(lines.map((line) => line.invoiceId))],
+          invoiceIds,
           price: slot.price ?? null,
         });
       }
