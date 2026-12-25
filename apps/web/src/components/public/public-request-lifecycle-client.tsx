@@ -534,11 +534,12 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
 
                 <PublicQuoteChangeRequestSection
                   disabled={quoteLocked}
-                  onRequestChanges={async (note) => {
+                  shown={shown}
+                  onRequestChanges={async (note, writtenFor) => {
                     await requestChanges({
                       token,
                       note,
-                      ...(shown ? { seenVersion: shown.version, seenTotalUsd: shown.totalUsd } : {}),
+                      ...(writtenFor ? { seenVersion: writtenFor.version, seenTotalUsd: writtenFor.totalUsd } : {}),
                     });
                   }}
                 />

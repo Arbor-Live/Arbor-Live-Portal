@@ -174,3 +174,37 @@ export async function swapPositionsOnSentCopy(
     ),
   );
 }
+
+/**
+ * A save gave a live artist line its lineup position after the quote was
+ * sent: the event was linked later, or an act was removed and added back.
+ * The sent line that stands for the same thing takes the position too, so a
+ * booking on it is found. That is an artist line with the same name and
+ * amounts whose own position is empty or no longer on any live line; when
+ * several match they are interchangeable, and the first is taken. With no
+ * match the line was really edited, and nothing is recorded.
+ */
+export async function recordPositionOnSentCopy(
+  ctx: MutationCtx,
+  line: Pick<Doc<"invoiceLineItems">, "invoiceId" | "label" | "quantity" | "rateUsd" | "amountUsd">,
+  needId: Id<"eventArtistNeeds">,
+) {
+  const liveLines = await ctx.db
+    .query("invoiceLineItems")
+    .withIndex("by_invoiceId", (q) => q.eq("invoiceId", line.invoiceId))
+    .take(500);
+  const livePositions = new Set(liveLines.map((live) => live.needId));
+  await applyLineupChange(ctx, line.invoiceId, (lines) => {
+    if (lines.some((sent) => sent.needId === needId)) return lines;
+    const match = lines.findIndex(
+      (sent) =>
+        sent.section === "artist" &&
+        sent.label === line.label &&
+        sent.quantity === line.quantity &&
+        sent.rateUsd === line.rateUsd &&
+        sent.amountUsd === line.amountUsd &&
+        (!sent.needId || !livePositions.has(sent.needId)),
+    );
+    return match < 0 ? lines : lines.map((sent, index) => (index === match ? { ...sent, needId } : sent));
+  });
+}

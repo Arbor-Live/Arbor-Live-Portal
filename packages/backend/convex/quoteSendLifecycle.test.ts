@@ -5,7 +5,6 @@ import type { Id } from "./_generated/dataModel";
 import { createDraftInvoiceFromBookingRequest } from "./lib/bookingRequestQuote";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { syncInvoiceLineForSlot } from "./lib/artistLineSync";
-import { swapPositionsOnSentCopy } from "./lib/quoteClientCopy";
 import { quoteSentAt } from "./lib/quoteSendState";
 import { REQUEST_PUBLIC_TOKEN_TTL_MS } from "./lib/requestToken";
 import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
@@ -1045,36 +1044,21 @@ test("a first send goes to the client email the editor shows, even when it could
   expect((await emailsOf(t, "quote_updated")).map((email) => email.to)).toEqual(["new@client.test"]);
 });
 
-/** What moving acts on the lineup does to their invoice lines: each line goes with its act to the other position. */
-async function swapOnLineup(
-  t: Test,
-  invoiceId: Id<"invoices">,
-  a: { needId: Id<"eventArtistNeeds">; lineId?: Id<"invoiceLineItems"> },
-  b: { needId: Id<"eventArtistNeeds">; lineId?: Id<"invoiceLineItems"> },
-) {
-  await t.run(async (ctx) => {
-    if (a.lineId) await ctx.db.patch(a.lineId, { needId: b.needId });
-    if (b.lineId) await ctx.db.patch(b.lineId, { needId: a.needId });
-    await swapPositionsOnSentCopy(ctx, invoiceId, a.needId, b.needId);
-  });
-}
-
 test("moving acts on the lineup changes neither what the client was sent nor whether they can approve", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
-  const { invoiceId, openerNeedId, headlinerNeedId, openerLineId, headlinerLineId } =
-    await seedSentQuoteWithOpenArtistLines(t, staff);
+  const { invoiceId, eventId, openerNeedId, headlinerNeedId } = await seedSentQuoteWithOpenArtistLines(t, staff);
   await bookAct(t, openerNeedId, "Early Birds");
   await bookAct(t, headlinerNeedId, "The Night Owls");
   const sent = { updatePending: false, labels: ["Photographer", "Early Birds", "The Night Owls"] };
   expect(await clientLabels(t)).toEqual(sent);
 
-  await swapOnLineup(
-    t,
-    invoiceId,
-    { needId: openerNeedId, lineId: openerLineId },
-    { needId: headlinerNeedId, lineId: headlinerLineId },
-  );
+  // The Lineup's own swap: the acts trade positions and their invoice lines go with them.
+  await staff.mutation(api.eventArtistNeeds.swapPositions, {
+    eventId,
+    needIdA: openerNeedId,
+    needIdB: headlinerNeedId,
+  });
   expect(await clientLabels(t)).toEqual(sent);
 
   // A later booking on a position lands on the line that stands for it now:
@@ -1093,26 +1077,89 @@ test("moving acts on the lineup changes neither what the client was sent nor whe
   expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("approved");
 });
 
-test("a line moved to a position with no line of its own is still found by a later booking", async () => {
+test("an act moved to a position with no line of its own is still found by a later booking", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
-  const { invoiceId, eventId, headlinerNeedId, headlinerLineId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+  const { eventId, headlinerNeedId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+  await bookAct(t, headlinerNeedId, "The Night Owls");
   const emptyNeedId = await t.run(async (ctx) => {
     const now = Date.now();
     return await ctx.db.insert("eventArtistNeeds", { eventId, status: "open", createdAt: now, updatedAt: now });
   });
+  const sent = { updatePending: false, labels: ["Photographer", "Artist TBD", "The Night Owls"] };
 
-  await swapOnLineup(t, invoiceId, { needId: headlinerNeedId, lineId: headlinerLineId }, { needId: emptyNeedId });
+  await staff.mutation(api.eventArtistNeeds.swapPositions, {
+    eventId,
+    needIdA: headlinerNeedId,
+    needIdB: emptyNeedId,
+  });
+  expect(await clientLabels(t)).toEqual(sent);
+
+  await bookAct(t, emptyNeedId, "Late Larks");
   expect(await clientLabels(t)).toEqual({
     updatePending: false,
-    labels: ["Photographer", "Artist TBD", "Artist TBD"],
+    labels: ["Photographer", "Artist TBD", "Late Larks"],
   });
+});
 
-  await bookAct(t, emptyNeedId, "The Night Owls");
-  expect(await clientLabels(t)).toEqual({
-    updatePending: false,
-    labels: ["Photographer", "Artist TBD", "The Night Owls"],
+test("a line that gets its lineup position after the send doesn't block approval once an act is booked", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  // Sent before any event was linked: the artist line stands for no position yet.
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "artist",
+      order: 1,
+      label: "Artist TBD",
+      quantity: 1,
+      rateUsd: 400,
+      amountUsd: 400,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  // Staff link the event and save: the same lines, and the artist line now gets a position on the bill.
+  const eventId = await seedEvent(t);
+  await staff.mutation(api.invoices.updateDraft, {
+    id: invoiceId,
+    issueDate: "2026-11-03",
+    managerUserId: "manager",
+    managerName: "Alex Manager",
+    clientContactName: "Jordan Client",
+    clientEmail: "jordan@client.test",
+    equipmentPricingMode: "subsidized",
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    lineItems: [
+      { section: "fee", order: 0, label: "Photographer", quantity: 1, rateUsd: 500 },
+      { section: "artist", order: 1, label: "Artist TBD", quantity: 1, rateUsd: 400, eventId },
+    ],
+  });
+  const needId = await t.run(async (ctx) => {
+    const lines = await ctx.db
+      .query("invoiceLineItems")
+      .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+      .take(10);
+    return lines.find((line) => line.section === "artist")?.needId;
+  });
+  expect(needId).toBeDefined();
+  expect(await clientLabels(t)).toEqual({ updatePending: false, labels: ["Photographer", "Artist TBD"] });
+
+  await bookAct(t, needId!, "The Night Owls");
+
+  expect(await clientLabels(t)).toEqual({ updatePending: false, labels: ["Photographer", "The Night Owls"] });
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("approved");
 });
 
 test("the editor is told when resetting an approval would leave unsent changes", async () => {

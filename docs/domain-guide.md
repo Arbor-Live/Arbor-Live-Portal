@@ -828,7 +828,9 @@ Update `YEARS` there when the Registrar publishes new dates.
     served as it stands. Booking an act renames its artist line from the
     lineup (`syncInvoiceLineForSlot`); the client's copy takes the new name
     too (`recordLineupNameOnSentCopy`), and moving acts between positions
-    exchanges the positions there as well (`swapPositionsOnSentCopy`). Both
+    exchanges the positions there as well (`swapPositionsOnSentCopy`); a line
+    that only gets its position after the send (the event was linked later)
+    has it recorded too (`recordPositionOnSentCopy`). All of these
     are kept beside the version in `lineupChanges`, by the line's place, so
     the recorded lines never change. Lineup changes show right away and never
     block approval, while a staff edit to the same line still waits for a send. The

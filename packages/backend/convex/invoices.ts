@@ -61,7 +61,7 @@ import {
   snapshotFromRows,
   snapshotInvoice,
 } from "./lib/invoiceRevisions";
-import { loadClientQuoteCopy, loadSentQuoteCopy } from "./lib/quoteClientCopy";
+import { loadClientQuoteCopy, loadSentQuoteCopy, recordPositionOnSentCopy } from "./lib/quoteClientCopy";
 import { isQuoteSent, quoteSentAt } from "./lib/quoteSendState";
 import { defaultTermsIds } from "./lib/invoiceTermsDefaults";
 import { asManagerUserIdValidator, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
@@ -673,6 +673,8 @@ async function syncArtistSlotsForInvoice(
       const next: Doc<"invoiceLineItems"> = { ...line, needId: slotId, updatedAt: now };
       delete next.positionRemoved;
       await ctx.db.replace(line._id, next);
+      // The version a client was sent learns the position too, so a booking on it finds its line there.
+      await recordPositionOnSentCopy(ctx, line, slotId);
     }
     const slot = await ctx.db.get(slotId);
     if (!slot) continue;

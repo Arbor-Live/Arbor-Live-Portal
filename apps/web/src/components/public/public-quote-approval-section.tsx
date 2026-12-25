@@ -158,6 +158,7 @@ export function PublicQuoteApprovalSection({
                 size="sm"
                 onClick={() => {
                   form.reset();
+                  form.resetSaveState();
                   setSigningFor(shown);
                 }}
               >

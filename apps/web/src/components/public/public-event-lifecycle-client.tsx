@@ -375,8 +375,13 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
 
               <PublicQuoteChangeRequestSection
                 disabled={quoteLocked}
-                onRequestChanges={async (note) => {
-                  await requestChanges({ token, note, seenVersion: shown.version, seenTotalUsd: shown.totalUsd });
+                shown={shown}
+                onRequestChanges={async (note, writtenFor) => {
+                  await requestChanges({
+                    token,
+                    note,
+                    ...(writtenFor ? { seenVersion: writtenFor.version, seenTotalUsd: writtenFor.totalUsd } : {}),
+                  });
                 }}
               />
 
