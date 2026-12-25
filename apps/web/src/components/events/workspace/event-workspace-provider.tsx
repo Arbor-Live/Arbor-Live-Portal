@@ -133,6 +133,9 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const [scheduleBaseline, setScheduleBaseline] = useState("");
   // State (not a ref) so effects in the hydrating render still see the old key.
   const [hydratedScheduleKey, setHydratedScheduleKey] = useState<string | null>(null);
+  // Whether the loaded schedule is an editor's. The read-only copy has no shift
+  // notes, so it is never saved, nor merged into an editor's copy.
+  const [scheduleLoadedToEdit, setScheduleLoadedToEdit] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   // `fields` outlives `resolve` so the list stays put while the dialog closes.
@@ -149,12 +152,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   // Hashing switching on or off rewrites the schedule in one write: it deletes
   // every booking, or takes over the section. Nothing in the draft survives that,
   // so the flip reloads the schedule rather than trying to merge it.
-  // Gaining edit access reloads it too: the read-only copy has no shift notes, and
-  // saving that copy would erase them.
+  const scheduleKey = eventData?.event ? `${eventData.event._id}:${hydrationToken}:${isHash}` : null;
   const canEdit = eventData?.canEdit ?? false;
-  const scheduleKey = eventData?.event
-    ? `${eventData.event._id}:${hydrationToken}:${isHash}:${canEdit}`
-    : null;
 
   const linkedInvoiceIdForLookup = (draft.invoiceId || eventData?.event.invoiceId) as
     | Id<"invoices">
@@ -191,7 +190,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   }, [eventData, hydrationToken]);
 
   useEffect(() => {
-    if (!eventData?.event || hydratedScheduleKey === scheduleKey || saveStatus === "saving") return;
+    if (!eventData?.event || saveStatus === "saving") return;
+    if (hydratedScheduleKey === scheduleKey && (scheduleLoadedToEdit || !canEdit)) return;
     const nextBlocks = sortScheduleBlocksByTime(eventData.blocks.map((row) => blockDraftFromRow(row)));
     const nextShifts = applyShiftTimesOverrideFlags(eventData.shifts.map(shiftDraftFromRow), nextBlocks);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time hydration per schedule key
@@ -199,7 +199,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setShifts(nextShifts);
     setScheduleBaseline(JSON.stringify({ blocks: nextBlocks, shifts: nextShifts }));
     setHydratedScheduleKey(scheduleKey);
-  }, [eventData, scheduleKey, hydratedScheduleKey, saveStatus]);
+    setScheduleLoadedToEdit(canEdit);
+  }, [eventData, canEdit, scheduleKey, hydratedScheduleKey, scheduleLoadedToEdit, saveStatus]);
 
   useEffect(() => {
     if (!eventData?.event || !baseline || hydratedEventIdRef.current !== eventData.event._id) return;
@@ -226,7 +227,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   useEffect(() => {
     // Only rebase a draft hydrated for this event: in the render that hydrates,
     // `blocks` still holds the previous (or empty) draft.
-    if (!eventData?.event || hydratedScheduleKey !== scheduleKey) return;
+    if (!eventData?.event || hydratedScheduleKey !== scheduleKey || scheduleLoadedToEdit !== canEdit) return;
     // Act soundcheck/set blocks change on the server too (another editor, or a
     // platform act taking over a lineup position); merge those in without
     // overwriting this user's unsaved Run of Show edits.
@@ -246,10 +247,10 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setBlocks(merged.state.blocks);
     setShifts(merged.state.shifts);
     setScheduleBaseline(JSON.stringify(merged.baseline));
-  }, [eventData, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
+  }, [eventData, canEdit, scheduleLoadedToEdit, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
 
   useEffect(() => {
-    if (!eventData?.event || hydratedScheduleKey !== scheduleKey) return;
+    if (!eventData?.event || hydratedScheduleKey !== scheduleKey || scheduleLoadedToEdit !== canEdit) return;
     // Trainees are assigned from this page (or Crew applications), and a hash's
     // schedule from Hashing, by mutations that write straight to the server. Pull
     // them into the draft, or the next schedule save would undo them or be refused.
@@ -274,7 +275,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setBlocks(merged.state.blocks);
     setShifts(merged.state.shifts);
     setScheduleBaseline(JSON.stringify(merged.baseline));
-  }, [eventData, isHash, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
+  }, [eventData, canEdit, scheduleLoadedToEdit, isHash, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
 
   const updateDraft = useCallback((patch: Partial<EventDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));

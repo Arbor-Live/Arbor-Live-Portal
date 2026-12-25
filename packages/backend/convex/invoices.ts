@@ -1647,6 +1647,11 @@ export const updateDraft = mutation({
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.updateDraft", async () => {
+    // Without pay rates (`listManagers`) the editor reprices crew at the default
+    // rate, so a save from anyone who doesn't get them would change the total.
+    if (!(await hasOperationsAccess(ctx, viewer))) {
+      appError("INVOICE_EDIT_FORBIDDEN", "Only Operations and admins can edit invoices.");
+    }
     const existing = await ctx.db.get(args.id);
     if (!existing) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     const publicApprovalToken = existing.sourceEventRequestId

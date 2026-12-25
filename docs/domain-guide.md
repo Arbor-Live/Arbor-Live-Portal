@@ -51,7 +51,10 @@ canonical description of the domain itself.
   A group (series or booking) is open in full to anyone who can edit one of its
   days; everyone else sees it read-only, without the Budget tab. `invoices.get`
   answers only for people who can edit an event the invoice bills, and
-  `invoices.listManagers` sends pay rates only to admins and Operations.
+  `invoices.listManagers` sends pay rates only to admins and Operations, who are
+  also the only ones who can save a quote (`invoices.updateDraft`). A crew
+  member's availability note ("Note for the scheduler") reaches people who can't
+  edit the event only once its writer is on a shift.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.

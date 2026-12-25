@@ -24,6 +24,7 @@ import { MetaItem, PageHeader, PageTabs, StatusPill, type Tone } from "@/compone
 import { EventSeriesScheduleEditor } from "@/components/events/event-series-schedule-editor";
 import { EventSeriesShiftEditor } from "@/components/events/event-series-shift-editor";
 import { EventSeriesPositionEditor } from "@/components/events/event-series-position-editor";
+import { useSessionViewer } from "@/components/session-shell-provider";
 import { EventGroupContext, useEventGroup } from "@/components/events/group/event-group-context";
 import { EventGroupDaysTab } from "@/components/events/group/event-group-days-tab";
 import { ReadOnlyNotice } from "@/components/events/workspace/read-only-notice";
@@ -73,6 +74,8 @@ function EventGroupHeader() {
   const { groupId, data, kind } = useEventGroup();
   const { confirm } = useAppDialog();
   const endSeries = useMutation(api.eventSeries.endSeries);
+  const viewer = useSessionViewer();
+  const canOpenInvoices = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
   if (!data) return null;
   const { series, occurrences } = data;
   const multiDay = kind === "multi_day";
@@ -100,7 +103,7 @@ function EventGroupHeader() {
     <PageHeader
       back={{ href: "/dashboard/events", label: "Events" }}
       actions={
-        data.canEdit && series.invoiceId ? (
+        canOpenInvoices && series.invoiceId ? (
           <Button type="button" size="sm" variant="outline" asChild>
             <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
           </Button>
@@ -227,6 +230,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
         seriesId={groupId}
         kind={kind}
         positionTemplates={series.positionTemplates}
+        readOnly={!canEdit}
         occurrences={occurrences}
         onMessage={notify.success}
         onDirtyChange={dirtyHandlers.positions}

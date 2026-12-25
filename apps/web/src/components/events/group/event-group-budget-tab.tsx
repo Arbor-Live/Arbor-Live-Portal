@@ -173,9 +173,11 @@ export function EventGroupBudgetTab({
               <p className="text-sm">
                 Linked invoice: <span className="font-medium">{linkedInvoiceNumber}</span>
               </p>
-              <Button type="button" variant="outline" size="sm" asChild>
-                <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
-              </Button>
+              {canCreateQuote ? (
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
+                </Button>
+              ) : null}
               {!multiDay ? (
                 <>
                   <Button
@@ -245,26 +247,28 @@ export function EventGroupBudgetTab({
             </div>
           ) : (
             <div className="flex flex-wrap items-end gap-2">
-              <Button
-                type="button"
-                disabled={!canCreateQuote}
-                onClick={() => {
-                  const userId = viewer?.userId;
-                  if (!userId) return;
-                  void createDraftForSeries({
-                    seriesId: groupId,
-                    managerUserId: userId,
-                    managerName: shell?.account?.name ?? "Manager",
-                    managerEmail: shell?.account?.email ?? undefined,
-                  })
-                    .then((result) => router.push(`/dashboard/ops-center/invoices/${result.id}`))
-                    .catch((error) =>
-                      notify.error(getConvexErrorMessage(error, "Failed to create invoice.")),
-                    );
-                }}
-              >
-                Create invoice for series
-              </Button>
+              {canCreateQuote ? (
+                <Button
+                  type="button"
+                  disabled={!viewer?.userId}
+                  onClick={() => {
+                    const userId = viewer?.userId;
+                    if (!userId) return;
+                    void createDraftForSeries({
+                      seriesId: groupId,
+                      managerUserId: userId,
+                      managerName: shell?.account?.name ?? "Manager",
+                      managerEmail: shell?.account?.email ?? undefined,
+                    })
+                      .then((result) => router.push(`/dashboard/ops-center/invoices/${result.id}`))
+                      .catch((error) =>
+                        notify.error(getConvexErrorMessage(error, "Failed to create invoice.")),
+                      );
+                  }}
+                >
+                  Create invoice for series
+                </Button>
+              ) : null}
               <div
                 className="min-w-64 flex-1 space-y-2"
                 role="group"

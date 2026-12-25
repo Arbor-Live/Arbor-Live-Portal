@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { nightKeyForEvent } from "./lib/crewNights";
 import { seedInvoice } from "./test/bookingSeeds.helpers";
 import {
   addMembership,
@@ -220,6 +221,10 @@ const MONEY_KEY = /Usd$|cost|budget|rate(?!d)|expense|linkedInvoices|invoiceNumb
 function expectNothingPrivate(result: unknown) {
   expect([...deepKeys(result)].filter((key) => MONEY_KEY.test(key))).toEqual([]);
   expect(JSON.stringify(result)).not.toContain(SECRET);
+}
+
+function expectNoNotes(result: unknown) {
+  expect([...deepKeys(result)]).not.toContain("notes");
 }
 
 describe("events.get for someone who can't edit the event", () => {
@@ -492,5 +497,65 @@ describe("the other queries the event pages call", () => {
     }
     const cost = await asUser(t, manager).query(api.eventCrew.getComputedCrewCost, { eventId });
     expect(cost.byUser.length).toBeGreaterThan(0);
+  });
+
+  test("a note to the scheduler reaches crew only once its writer is on the shift", async () => {
+    const { t, eventId, crew, teammate, otherManager, manager, operations } = await world();
+    await t.run(async (ctx) => {
+      const event = (await ctx.db.get(eventId))!;
+      for (const [userId, notes] of [
+        [teammate._id, "Leaving by 11"],
+        [otherManager._id, SECRET],
+      ] as const) {
+        await ctx.db.insert("crewAvailabilityNights", {
+          userId,
+          nightKey: nightKeyForEvent(event),
+          status: "no",
+          windows: [],
+          notes,
+          respondedAt: START,
+          createdAt: START,
+          updatedAt: START,
+        });
+      }
+    });
+    const notesSeenBy = async (user: typeof crew) => {
+      const summary = await asUser(t, user).query(api.eventCrewAvailability.getSummaryForEvent, {
+        eventId,
+      });
+      return new Map(summary?.responders.map((person) => [person.userId, person.notes]));
+    };
+    const crewSees = await notesSeenBy(crew);
+    expect(crewSees.has(otherManager._id)).toBe(true);
+    expect(crewSees.get(otherManager._id)).toBeUndefined();
+    expect(crewSees.get(teammate._id)).toBe("Leaving by 11");
+    for (const user of [manager, operations]) {
+      expect((await notesSeenBy(user)).get(otherManager._id)).toBe(SECRET);
+    }
+
+    const overview = await asUser(t, crew).query(api.eventCrewAvailability.listForAdminOverview, {
+      rangeStart: START - HOUR,
+      rangeEnd: START + HOUR,
+      unconfirmedOnly: false,
+    });
+    expect(overview).toHaveLength(1);
+    expectNoNotes(overview);
+  });
+
+  test("a quote can't be saved by someone who isn't sent the pay rates it bills from", async () => {
+    const { t, invoiceId, manager } = await world();
+    await expect(
+      asUser(t, manager).mutation(api.invoices.updateDraft, {
+        id: invoiceId,
+        issueDate: "2026-11-03",
+        managerUserId: manager._id,
+        managerName: manager.name,
+        equipmentPricingMode: "subsidized",
+        crewRateMode: "normal",
+        discountType: "amount",
+        discountValue: 0,
+        lineItems: [],
+      }),
+    ).rejects.toThrow("Only Operations and admins");
   });
 });
