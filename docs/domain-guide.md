@@ -1408,8 +1408,9 @@ Update `YEARS` there when the Registrar publishes new dates.
 - A self-hosted Immich instance stores event/band photo albums. Convex
   creates albums and upload share links (`immichEnsure.ts`,
   `lib/immichClient.ts`); access is scoped by event/band participation
-  (`lib/immichAccess.ts`). Marketing can browse/import from a library
-  (`marketingImmich*.ts`). Event album share URLs surface for crew/artist
+  (`lib/immichAccess.ts`), and a photo is recorded in an album only when it was
+  uploaded there or the person adding it can already see it. Marketing can
+  browse/import from a library (`marketingImmich*.ts`). Event album share URLs surface for crew/artist
   media UIs, public booking-request / quote feedback, and artist payout
   signature-request emails (`resolveEventAlbumShareUrl`). The post-event album
   reminder points internal recipients (lead/crew, who have dashboard accounts)

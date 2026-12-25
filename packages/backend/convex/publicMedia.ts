@@ -75,10 +75,8 @@ export const getMediaUploadConfigByToken = query({
 
 /**
  * Register a file that a public portal client uploaded straight to Immich via
- * the album share key. This only rate-limits and schedules the album-add; the
- * asset row is written by `addUploadedAssetToAlbum` *after* Immich confirms the
- * asset belongs in the album, so an unverified client-supplied ID can never
- * become a gallery record.
+ * the album share key. This only rate-limits and schedules; the action records
+ * the asset once Immich confirms it reached this album.
  */
 export const recordMediaUploadByToken = mutation({
   args: {
@@ -102,8 +100,7 @@ export const recordMediaUploadByToken = mutation({
       windowMs: HOUR_MS,
     });
 
-    // The action re-checks for an existing row and verifies the asset against
-    // Immich before recording it, so no idempotency check is needed here.
+    // Recording is idempotent, so no check for an existing row is needed here.
     await ctx.scheduler.runAfter(0, internal.immichActions.addUploadedAssetToAlbum, {
       albumLinkId: albumLink._id,
       immichAssetId: args.immichAssetId,

@@ -10,6 +10,7 @@ import {
   createImmichAlbum,
   createImmichAlbumSharedLink,
   immichAlbumExists,
+  isAssetInImmichAlbum,
   isImmichConfigured,
   listImmichAlbumAssets,
 } from "./lib/immichClient";
@@ -453,20 +454,55 @@ async function mirrorAssetIntoAlbums(
   return failed;
 }
 
+/** Waits between tries when Immich can't be reached; scheduled actions don't retry themselves. */
+const IMMICH_RETRY_DELAYS_MS = [5_000, 60_000, 10 * 60_000];
+
+/**
+ * Record an asset in its album and mirror it to the lineup's artist albums.
+ *
+ * Uploading through an album's share link makes Immich put the file in that
+ * album itself, before it answers the browser, and it does the same when the
+ * file is one it already has. So an asset missing from the album was not
+ * uploaded to it, and is ignored unless the caller could already see it.
+ */
 export const addUploadedAssetToAlbum = internalAction({
   args: {
     albumLinkId: v.id("immichAlbumLinks"),
     immichAssetId: v.string(),
     originalFileName: v.string(),
     type: v.union(v.literal("IMAGE"), v.literal("VIDEO")),
+    callerCanSeeAsset: v.optional(v.boolean()),
+    attempt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<null> => {
     const link = await ctx.runQuery(internal.immichDb.getAlbumLinkByIdInternal, {
       albumLinkId: args.albumLinkId,
     });
     if (!link) throw new Error("Album link not found.");
-    await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
+    let inAlbum = true;
+    try {
+      if (args.callerCanSeeAsset) {
+        await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
+      } else {
+        inAlbum = await isAssetInImmichAlbum(link.immichAlbumId, args.immichAssetId);
+      }
+    } catch (error) {
+      const attempt = args.attempt ?? 0;
+      const retryDelay = IMMICH_RETRY_DELAYS_MS[attempt];
+      if (retryDelay === undefined) throw error;
+      await ctx.scheduler.runAfter(retryDelay, internal.immichActions.addUploadedAssetToAlbum, {
+        ...args,
+        attempt: attempt + 1,
+      });
+      return null;
+    }
+    if (!inAlbum) {
+      console.error(
+        `Ignored asset ${args.immichAssetId} for album ${args.albumLinkId}: Immich does not have it in that album.`,
+      );
+      return null;
+    }
     await ctx.runMutation(internal.immichDb.recordAssetInternal, {
       albumLinkId: args.albumLinkId,
       immichAssetId: args.immichAssetId,

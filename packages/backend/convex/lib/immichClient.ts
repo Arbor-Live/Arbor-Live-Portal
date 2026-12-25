@@ -151,6 +151,18 @@ export async function addAssetsToImmichAlbum(albumId: string, assetIds: string[]
   }
 }
 
+/** Whether Immich itself has the asset in this album. */
+export async function isAssetInImmichAlbum(albumId: string, assetId: string) {
+  const { baseUrl, apiKey } = getImmichConfig();
+  const response = await fetch(`${baseUrl}/albums?assetId=${encodeURIComponent(assetId)}`, {
+    headers: immichHeaders(apiKey),
+  });
+  // Immich answers 400 to an id that isn't a UUID, which no upload returns.
+  if (response.status === 400) return false;
+  const albums = await parseImmichJson<ImmichAlbum[]>(response);
+  return albums.some((album) => normalizeImmichAlbumId(album) === albumId);
+}
+
 export async function uploadImmichAsset(file: Blob, fileName: string) {
   const { baseUrl, apiKey } = getImmichConfig();
   const formData = new FormData();

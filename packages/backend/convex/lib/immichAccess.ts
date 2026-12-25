@@ -8,6 +8,7 @@ import {
 } from "./immichAlbumLinks";
 import {
   getActiveOrganizationContextOrNull,
+  hasVerticalOrAdmin,
   requireArborInternalContext,
   requireAuth,
   type ActiveOrganizationContext,
@@ -81,52 +82,42 @@ export async function getAlbumLinkIdsForEntity(
   return rows.map((row) => row._id);
 }
 
-export async function requireAssetAccess(
+/** Whether the viewer can already see this photo somewhere in the portal. */
+export async function canSeeAsset(
   ctx: QueryCtx | MutationCtx,
   immichAssetId: string,
-): Promise<void> {
-  await requireAuth(ctx);
+): Promise<boolean> {
+  const user = await requireAuth(ctx);
+  // Marketing's library picker shows them every photo, in an album or not.
+  if (await hasVerticalOrAdmin(ctx, user, "Marketing")) return true;
+
   const context = await getActiveOrganizationContextOrNull(ctx);
-  if (!context) throw new Error("No active organization context.");
+  if (!context) return false;
 
   const assetRecords = await ctx.db
     .query("immichAssetRecords")
     .withIndex("by_immichAssetId", (q) => q.eq("immichAssetId", immichAssetId))
     .take(50);
-  if (!assetRecords.length) throw new Error("Asset not found.");
-
-  if (context.organizationType === "arbor_internal") return;
+  if (!assetRecords.length) return false;
+  if (context.organizationType === "arbor_internal") return true;
+  if (!isArtistOrganizationType(context.organizationType)) return false;
 
   // An asset can live in several albums (e.g. an event album and each linked
-  // artist album); grant access when any of them permits it.
+  // artist album); any album they can open is enough.
   for (const assetRecord of assetRecords) {
     const albumLink = await ctx.db.get(assetRecord.albumLinkId);
     if (!albumLink) continue;
-
-    if (albumLink.entityType === "band") {
-      if (
-        isArtistOrganizationType(context.organizationType) &&
-        context.organizationId === albumLink.entityId
-      ) {
-        return;
-      }
-      continue;
-    }
-
-    if (
-      albumLink.entityType === "event" &&
-      isArtistOrganizationType(context.organizationType)
-    ) {
-      const linked = await hasBandEventParticipation(
-        ctx,
-        albumLink.entityId as Id<"events">,
-        context.organizationId,
-      );
-      if (linked) return;
-    }
+    const visible =
+      albumLink.entityType === "band"
+        ? context.organizationId === albumLink.entityId
+        : await hasBandEventParticipation(
+            ctx,
+            albumLink.entityId as Id<"events">,
+            context.organizationId,
+          );
+    if (visible) return true;
   }
-
-  throw new Error("You do not have access to this asset.");
+  return false;
 }
 
 export async function canUploadToAlbum(
