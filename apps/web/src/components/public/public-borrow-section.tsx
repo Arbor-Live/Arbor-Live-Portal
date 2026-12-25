@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowLeftIcon } from "@phosphor-icons/react";
@@ -63,7 +63,7 @@ export function PublicBorrowSection({ token }: { token: string }) {
   return (
     <PublicSiteChrome>
       <PublicPageHero title="Borrow equipment" />
-      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6 lg:px-8">
+      <div className="mx-auto w-full max-w-2xl px-4 py-12 sm:px-6 lg:px-8">
         {link.request ? <SubmittedRequest request={link.request} /> : <BorrowLinkForm token={token} />}
       </div>
     </PublicSiteChrome>
@@ -120,6 +120,15 @@ function BorrowLinkForm({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const onDetails = draft.step === "details";
 
+  // Each step starts at its top; the button that switches steps sits at the bottom.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const shownStep = useRef(draft.step);
+  useEffect(() => {
+    if (shownStep.current === draft.step) return;
+    shownStep.current = draft.step;
+    cardRef.current?.scrollIntoView({ block: "start" });
+  }, [draft.step]);
+
   function contactProblem() {
     if (name.trim().length < 2) return "Enter your name.";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return "Enter a valid email address.";
@@ -141,7 +150,7 @@ function BorrowLinkForm({ token }: { token: string }) {
   }
 
   return (
-    <Card data-testid="borrow-link-form">
+    <Card ref={cardRef} className="scroll-mt-28" data-testid="borrow-link-form">
       <CardHeader>
         <CardTitle>{onDetails ? "What you need and when" : "Loan agreement"}</CardTitle>
         <CardDescription>{onDetails ? "Step 1 of 2" : "Step 2 of 2"}</CardDescription>
@@ -166,7 +175,10 @@ function BorrowLinkForm({ token }: { token: string }) {
                     autoComplete="name"
                     maxLength={120}
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      draft.setError(null);
+                    }}
                   />
                 </div>
                 <div className="space-y-2">
@@ -177,7 +189,10 @@ function BorrowLinkForm({ token }: { token: string }) {
                     autoComplete="email"
                     maxLength={254}
                     value={email}
-                    onChange={(event) => setEmail(event.target.value)}
+                    onChange={(event) => {
+                      setEmail(event.target.value);
+                      draft.setError(null);
+                    }}
                   />
                 </div>
               </div>

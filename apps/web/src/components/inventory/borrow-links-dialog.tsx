@@ -39,9 +39,9 @@ async function copyBorrowLink(token: string) {
 }
 
 function linkDetail(link: BorrowLink) {
-  const outcome =
-    link.requestNumber ?? (link.status === "open" ? `Expires ${formatDate(link.expiresAt)}` : null);
-  return [outcome, `${link.createdByUserName}, ${formatDate(link.createdAt)}`].filter(Boolean).join(" · ");
+  if (link.status === "open") return `Expires ${formatDate(link.expiresAt)} · ${link.createdByUserName}`;
+  const created = `${link.createdByUserName}, ${formatDate(link.createdAt)}`;
+  return link.requestNumber ? `${link.requestNumber} · ${created}` : created;
 }
 
 /** The Operations team's one-time borrow links: make one, copy it again, or revoke it. */
@@ -59,9 +59,12 @@ export function BorrowLinksDialog({
   const [label, setLabel] = useState("");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // Gone once the link is used or revoked, so nobody copies a dead one.
+  const createdStatus = links?.find((link) => link.token === createdToken)?.status ?? "open";
 
   async function handleCreate() {
     setCreating(true);
+    setCreatedToken(null);
     try {
       const { token } = await createLink({ label: label.trim() || undefined });
       setCreatedToken(token);
@@ -83,7 +86,6 @@ export function BorrowLinksDialog({
     if (!ok) return;
     try {
       await revokeLink({ id: link._id });
-      setCreatedToken((current) => (current === link.token ? null : current));
       notify.success("Borrow link revoked.");
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Unable to revoke the borrow link."));
@@ -128,7 +130,7 @@ export function BorrowLinksDialog({
           </div>
         </form>
 
-        {createdToken ? (
+        {createdToken && createdStatus === "open" ? (
           <div className="flex gap-2 rounded-md border border-primary/40 bg-primary/5 p-3">
             <Input
               readOnly
