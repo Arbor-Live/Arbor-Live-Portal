@@ -4,6 +4,7 @@ import {
   buildEventUpdatePatch,
   changedDraftKeys,
   EMPTY_EVENT_DRAFT,
+  patchForScopePrompt,
   type EventDraft,
 } from "@/components/events/workspace/event-draft";
 import { localDateTimeInputToMs } from "./crew-availability";
@@ -28,9 +29,10 @@ const BOOKING = { kind: "multi_day" as const, seriesDetached: false };
 /** The fields the scope prompt would list for a save of `edits`. Empty skips the prompt. */
 function promptFields(group: Parameters<typeof groupSpreadLabels>[0], edits: Partial<EventDraft>) {
   const draft = { ...SAVED, ...edits };
+  const keys = changedDraftKeys(draft, SAVED);
   return groupSpreadLabels(
     group,
-    buildEventUpdatePatch(draft, changedDraftKeys(draft, SAVED), OPTIONS),
+    patchForScopePrompt(buildEventUpdatePatch(draft, keys, OPTIONS), keys),
   );
 }
 
@@ -103,6 +105,25 @@ describe("groupSpreadLabels", () => {
       hostGroupId: "host-x",
       additionalHostGroupIds: ["host-y", "host-z"],
     });
+  });
+
+  it("an extra-invoice edit with no primary invoice says so and still skips the prompt", () => {
+    const saved: EventDraft = { ...SAVED, invoiceId: "" };
+    const draft: EventDraft = { ...saved, additionalInvoiceIds: ["invoice-2"] };
+    const keys = changedDraftKeys(draft, saved);
+    const patch = buildEventUpdatePatch(draft, keys, OPTIONS);
+    // Null keeps "no primary", or the server would promote the extra invoice.
+    expect(patch).toEqual({ invoiceId: null, additionalInvoiceIds: ["invoice-2"] });
+    expect(groupSpreadLabels(SERIES, patchForScopePrompt(patch, keys))).toEqual([]);
+  });
+
+  it("the booking choice goes with the invoice and is not listed as a field", () => {
+    const saved: EventDraft = { ...SAVED, invoiceId: "" };
+    const draft: EventDraft = { ...saved, invoiceId: "invoice-9", bookingInvoiceId: "invoice-9" };
+    const keys = changedDraftKeys(draft, saved);
+    const patch = buildEventUpdatePatch(draft, keys, OPTIONS);
+    expect(patch).toEqual({ invoiceId: "invoice-9", additionalInvoiceIds: [], joinBooking: true });
+    expect(groupSpreadLabels(SERIES, patchForScopePrompt(patch, keys))).toEqual(["Invoice"]);
   });
 
   it("asks on a booking only for what its days share", () => {

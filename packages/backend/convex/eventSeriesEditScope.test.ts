@@ -600,6 +600,7 @@ test("moving a whole booking onto another booking's invoice leaves that booking 
   await staff.mutation(api.events.update, {
     id: movedIds[0]!,
     invoiceId: second.invoiceId,
+    joinBooking: true,
     venueId,
     editScope: "all",
   });
@@ -694,4 +695,137 @@ test("clearing a booking's invoice for all days frees the days and still spreads
   expect(rows.map((row) => row.venueName)).toEqual(["Main hall", "Main hall", "Main hall"]);
   expect(rows.map((row) => row.notes)).toEqual(["Day 1 note", "Day 2 note", "Day 3 note"]);
   expect(await t.run(async (ctx) => await ctx.db.get(groupId))).toBeNull();
+});
+
+test("a series takes an invoice that bills another event only with the booking choice", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const invoice = await seedHostedInvoice(t, "ALINV-SER1", "Dorm council");
+  const [billedEventId] = await seedBooking(t, staff, 1, invoice, "Dorm council", 40);
+  const { seriesId, eventIds } = await seedWeeklySeries(staff);
+
+  await expect(
+    staff.mutation(api.events.update, {
+      id: eventIds[0]!,
+      invoiceId: invoice.invoiceId,
+      additionalInvoiceIds: [],
+      editScope: "all",
+    }),
+  ).rejects.toThrow(/already bills another event/);
+  expect((await occurrences(t, eventIds)).map((row) => row.invoiceId)).toEqual(Array(4).fill(undefined));
+
+  await staff.mutation(api.events.update, {
+    id: eventIds[0]!,
+    invoiceId: invoice.invoiceId,
+    additionalInvoiceIds: [],
+    joinBooking: true,
+    editScope: "all",
+  });
+
+  // The choice belongs to the save, not to the occurrences: they take the invoice and stay a series.
+  const rows = await occurrences(t, eventIds);
+  expect(rows.map((row) => row.invoiceId)).toEqual(Array(4).fill(invoice.invoiceId));
+  expect(rows.map((row) => row.host)).toEqual(Array(4).fill("Dorm council"));
+  expect(rows.map((row) => row.seriesId)).toEqual(Array(4).fill(seriesId));
+  expect(rows.map((row) => row.seriesDetached)).toEqual([false, false, false, false]);
+  const [billed] = await occurrences(t, [billedEventId!]);
+  expect(billed?.seriesId).toBeUndefined();
+});
+
+test("an extra-invoice save that repeats the primary invoice neither spreads it nor detaches", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const linked = await seedHostedInvoice(t, "ALINV-SER2", "Dorm council");
+  const other = await seedHostedInvoice(t, "ALINV-SER3", "Music club");
+  const extraInvoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-SER4" });
+  const { eventIds } = await seedWeeklySeries(staff);
+  await staff.mutation(api.events.update, {
+    id: eventIds[0]!,
+    invoiceId: linked.invoiceId,
+    editScope: "all",
+  });
+  // Occurrence 3 bills another invoice.
+  await t.run(async (ctx) => ctx.db.patch(eventIds[2]!, { invoiceId: other.invoiceId }));
+
+  await staff.mutation(api.events.update, {
+    id: eventIds[0]!,
+    invoiceId: linked.invoiceId,
+    additionalInvoiceIds: [extraInvoiceId],
+    editScope: "all",
+  });
+  await staff.mutation(api.events.update, {
+    id: eventIds[1]!,
+    invoiceId: linked.invoiceId,
+    additionalInvoiceIds: [extraInvoiceId],
+  });
+
+  const rows = await occurrences(t, eventIds);
+  expect(rows.map((row) => row.invoiceId)).toEqual([
+    linked.invoiceId,
+    linked.invoiceId,
+    other.invoiceId,
+    linked.invoiceId,
+  ]);
+  expect(rows.map((row) => row.seriesDetached)).toEqual([false, false, false, false]);
+  const extras = await t.run(async (ctx) => {
+    const perEvent = [];
+    for (const eventId of eventIds) {
+      const links = await ctx.db
+        .query("eventInvoiceLinks")
+        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+        .collect();
+      perEvent.push(links.map((link) => link.invoiceId));
+    }
+    return perEvent;
+  });
+  expect(extras).toEqual([[extraInvoiceId], [extraInvoiceId], [], []]);
+});
+
+test("a scoped series save leaves the other occurrences' sections and crew alone", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const { eventIds } = await seedWeeklySeries(staff);
+  const second = (await occurrences(t, eventIds))[1]!;
+  const { blockId, shiftId } = await t.run(async (ctx) => {
+    const blockId = await ctx.db.insert("eventScheduleBlocks", {
+      eventId: second._id,
+      blockType: "setup",
+      label: "Setup",
+      dayIndex: 0,
+      startsAt: second.startAt - 2 * HOUR,
+      endsAt: second.startAt,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const shiftId = await ctx.db.insert("eventCrewShifts", {
+      eventId: second._id,
+      scheduleBlockId: blockId,
+      role: "Setup",
+      personName: "Sam Crew",
+      userId: "crew-1",
+      startsAt: second.startAt - 2 * HOUR,
+      endsAt: second.startAt,
+      hours: 2,
+      postedToExpense: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    return { blockId, shiftId };
+  });
+  const before = await t.run(async (ctx) => [await ctx.db.get(blockId), await ctx.db.get(shiftId)]);
+  const first = (await occurrences(t, eventIds))[0]!;
+  const venueId = await seedVenue(t, "Main hall");
+
+  await staff.mutation(api.events.update, {
+    id: first._id,
+    venueId,
+    needsCart: true,
+    startAt: first.startAt + HOUR,
+    endAt: first.endAt + HOUR,
+    editScope: "all",
+  });
+
+  expect((await occurrences(t, eventIds))[1]?.startAt).toBe(second.startAt + HOUR);
+  const after = await t.run(async (ctx) => [await ctx.db.get(blockId), await ctx.db.get(shiftId)]);
+  expect(after).toEqual(before);
 });

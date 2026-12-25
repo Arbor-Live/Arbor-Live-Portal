@@ -137,7 +137,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: false,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: null, daysOverdue: 0 });
+    ).toEqual({ paymentStatus: null, daysPastDue: 0 });
   });
 
   it("returns paid once money landed", () => {
@@ -148,7 +148,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: true,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "paid", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "paid", daysPastDue: 0 });
   });
 
   it("stays an estimate before the event ends and finalizes after", () => {
@@ -161,7 +161,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: false,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "estimate", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "estimate", daysPastDue: 0 });
     expect(
       computeInvoiceListPaymentStatus({
         invoice: invoice(),
@@ -169,7 +169,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: false,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "ready_to_finalize", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "ready_to_finalize", daysPastDue: 0 });
   });
 
   it("is an estimate without a primary event until payment opens", () => {
@@ -180,10 +180,10 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: false,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "estimate", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "estimate", daysPastDue: 0 });
   });
 
-  it("counts days overdue past the due-day end", () => {
+  it("counts days past due after the due-day end, before late fees start", () => {
     // 2026-08-01 PDT: due day ends 2026-08-02T07:00Z (see invoiceDueEndMs).
     const result = computeInvoiceListPaymentStatus({
       invoice: invoice({
@@ -194,12 +194,29 @@ describe("computeInvoiceListPaymentStatus", () => {
       hasActiveSubmission: false,
       nowMs,
     });
-    // 2026-08-20T12:00Z is 18.2 days past the boundary -> 19 days overdue.
-    expect(result).toEqual({ paymentStatus: "overdue", daysOverdue: 19 });
+    // 2026-08-20T12:00Z is 18.2 days past the boundary -> day 19, still before late fees.
+    expect(result).toEqual({ paymentStatus: "past_due", daysPastDue: 19 });
+  });
+
+  it("turns overdue only when late fees start, 30 days after the due date", () => {
+    const base = invoice({ billingFinalizedAt: Date.UTC(2026, 6, 1), dueDate: "2026-08-01" });
+    const at = (ms: number) =>
+      computeInvoiceListPaymentStatus({
+        invoice: base,
+        primaryEvent: { endAt: 0, timezone: "America/Los_Angeles" },
+        hasActiveSubmission: false,
+        nowMs: ms,
+      });
+    // Due day 2026-08-01 (PDT). Day 1 is 08-02; fees start 08-31 9am PDT = 16:00Z.
+    expect(at(Date.UTC(2026, 7, 1, 20, 0, 0))).toEqual({ paymentStatus: "payment_pending", daysPastDue: 0 });
+    expect(at(Date.UTC(2026, 7, 2, 8, 0, 0))).toEqual({ paymentStatus: "past_due", daysPastDue: 1 });
+    expect(at(Date.UTC(2026, 7, 30, 12, 0, 0))).toEqual({ paymentStatus: "past_due", daysPastDue: 29 });
+    expect(at(Date.UTC(2026, 7, 31, 15, 59, 0))).toEqual({ paymentStatus: "past_due", daysPastDue: 30 });
+    expect(at(Date.UTC(2026, 7, 31, 16, 0, 0))).toEqual({ paymentStatus: "overdue", daysPastDue: 30 });
   });
 
   it("reports proof_received vs payment_pending after payment opens", () => {
-    const opened = invoice({ billingFinalizedAt: Date.UTC(2026, 6, 1) });
+    const opened = invoice({ billingFinalizedAt: Date.UTC(2026, 6, 1), dueDate: "2026-09-01" });
     expect(
       computeInvoiceListPaymentStatus({
         invoice: opened,
@@ -207,7 +224,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: true,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "proof_received", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "proof_received", daysPastDue: 0 });
     expect(
       computeInvoiceListPaymentStatus({
         invoice: opened,
@@ -215,7 +232,20 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: false,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "payment_pending", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "payment_pending", daysPastDue: 0 });
+  });
+
+  it("counts an invoice with no due date as overdue from 30 days after payment opened, like the Payments tab", () => {
+    const opened = invoice({ billingFinalizedAt: Date.UTC(2026, 6, 1) });
+    const at = (ms: number) =>
+      computeInvoiceListPaymentStatus({
+        invoice: opened,
+        primaryEvent: undefined,
+        hasActiveSubmission: false,
+        nowMs: ms,
+      }).paymentStatus;
+    expect(at(Date.UTC(2026, 6, 30))).toBe("payment_pending");
+    expect(at(Date.UTC(2026, 7, 1))).toBe("overdue");
   });
 
   it("accepts a submitted proof even when payment never opened", () => {
@@ -226,7 +256,7 @@ describe("computeInvoiceListPaymentStatus", () => {
         hasActiveSubmission: true,
         nowMs,
       }),
-    ).toEqual({ paymentStatus: "proof_received", daysOverdue: 0 });
+    ).toEqual({ paymentStatus: "proof_received", daysPastDue: 0 });
   });
 });
 

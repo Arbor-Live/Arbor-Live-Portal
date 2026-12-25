@@ -115,6 +115,12 @@ export type EventDraft = {
   visibility: EventVisibility;
   invoiceId: string;
   additionalInvoiceIds: string[];
+  /**
+   * The primary invoice the user chose to bill this event with as a day of its
+   * booking (it already bills another event). The server refuses to form a
+   * booking without that choice.
+   */
+  bookingInvoiceId: string;
   startAt: string;
   endAt: string;
   venueId: string;
@@ -145,6 +151,7 @@ export const EMPTY_EVENT_DRAFT: EventDraft = {
   visibility: DEFAULT_EVENT_VISIBILITY,
   invoiceId: "",
   additionalInvoiceIds: [],
+  bookingInvoiceId: "",
   startAt: "",
   endAt: "",
   venueId: "",
@@ -182,6 +189,7 @@ const DRAFT_FIELD_SECTIONS: Record<EventDraftKey, DraftSection> = {
   visibility: "promo",
   invoiceId: "billing",
   additionalInvoiceIds: "billing",
+  bookingInvoiceId: "billing",
   startAt: "details",
   endAt: "details",
   venueId: "details",
@@ -220,6 +228,7 @@ export function draftFromEvent(
     visibility: normalizeEventVisibility(event.visibility),
     invoiceId: event.invoiceId ?? "",
     additionalInvoiceIds: options.additionalInvoiceIds,
+    bookingInvoiceId: "",
     startAt: toLocalDateTimeInput(event.startAt),
     endAt: toLocalDateTimeInput(event.endAt),
     venueId: event.venueId ?? "",
@@ -254,6 +263,18 @@ export function changedDraftKeys(draft: EventDraft, baseline: EventDraft | null)
   return (Object.keys(draft) as EventDraftKey[]).filter(
     (key) => !sameValue(draft[key], baseline[key]),
   );
+}
+
+/**
+ * The patch as the scope prompt reads it. A primary invoice that is sent only
+ * to keep it as it is (with an extra-invoice edit, or a repeated booking
+ * choice) is not an invoice change, and the server does not spread it.
+ */
+export function patchForScopePrompt<T extends { invoiceId?: unknown }>(
+  patch: T,
+  changedKeys: readonly EventDraftKey[],
+): T {
+  return changedKeys.includes("invoiceId") ? patch : { ...patch, invoiceId: undefined };
 }
 
 /**
@@ -302,6 +323,7 @@ export function buildEventUpdatePatch(
     visibility?: EventVisibility;
     invoiceId?: Id<"invoices"> | null;
     additionalInvoiceIds?: Id<"invoices">[];
+    joinBooking?: boolean;
     startAt?: number;
     endAt?: number;
     venueId?: Id<"venues"> | null;
@@ -326,13 +348,16 @@ export function buildEventUpdatePatch(
   if (changed.has("title")) patch.title = draft.title.trim();
   if (changed.has("status")) patch.status = draft.status;
   if (changed.has("visibility")) patch.visibility = draft.visibility;
-  // Extra invoices are this day's own. The primary goes only when it changed,
-  // or a group would take an extra-invoice edit for a change to its invoice.
-  if (changed.has("invoiceId")) {
+  // Extra invoices are this day's own. The primary goes when it changed, or
+  // with the booking choice. With no primary, an extra-invoice edit says so
+  // (null), or the server would promote an extra.
+  const primaryChanged = changed.has("invoiceId") || changed.has("bookingInvoiceId");
+  if (primaryChanged || (changed.has("additionalInvoiceIds") && !draft.invoiceId)) {
     patch.invoiceId = draft.invoiceId ? (draft.invoiceId as Id<"invoices">) : null;
   }
-  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds")) {
+  if (primaryChanged || changed.has("additionalInvoiceIds")) {
     patch.additionalInvoiceIds = draft.additionalInvoiceIds.map((id) => id as Id<"invoices">);
+    if (draft.invoiceId && draft.bookingInvoiceId === draft.invoiceId) patch.joinBooking = true;
   }
   // Each time on its own: sending an unchanged start would undo a start that
   // someone else moved meanwhile, here and on every day the save spreads to.

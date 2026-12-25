@@ -23,6 +23,7 @@ import {
   detachInvoiceFromAdditionalLinks,
   listAdditionalInvoiceIds,
   loadLinkedInvoiceSummaries,
+  normalizeAdditionalInvoiceIds,
   replaceAdditionalInvoiceLinks,
   splitPrimaryAndAdditional,
 } from "./lib/eventInvoiceLinks";
@@ -577,6 +578,21 @@ export const getByInvoiceId = query({
         otPremium: row.otPremium === true,
       })),
       series: await resolveSeriesMetadataForInvoice(ctx, args.invoiceId),
+      // How many billed days have gear on their pull list. The quote editor
+      // says so while the quote bills no equipment; pull lists are never read
+      // into a quote.
+      daysWithPullListGear: (
+        await Promise.all(
+          linkedEvents
+            .filter((row) => normalizeEventStatus(row.status) !== "cancelled")
+            .map((row) =>
+              ctx.db
+                .query("eventPullListItems")
+                .withIndex("by_eventId", (q) => q.eq("eventId", row._id))
+                .first(),
+            ),
+        )
+      ).filter((item) => item !== null).length,
       // Summed across all linked occurrences — used for the net-profit surface
       // on non-series invoices (series invoices use eventSeries.get's
       // projected costSummary instead, which accounts for recurring costs).
@@ -730,6 +746,8 @@ export const update = mutation({
     visibility: v.optional(eventVisibilityValue),
     invoiceId: v.optional(v.union(v.id("invoices"), v.null())),
     additionalInvoiceIds: v.optional(v.array(v.id("invoices"))),
+    /** The user chose to bill this event as a day of the booking its new primary invoice already bills. */
+    joinBooking: v.optional(v.boolean()),
     startAt: v.optional(v.number()),
     endAt: v.optional(v.number()),
     requiresShowWindow: v.optional(v.boolean()),
@@ -778,7 +796,11 @@ export const update = mutation({
         : resolveRentalFulfillmentMode(nextEventType, existing.rentalFulfillmentMode);
     let nextInvoiceId = args.invoiceId === undefined ? existing.invoiceId : (args.invoiceId ?? undefined);
     let nextAdditionalInvoiceIds: Id<"invoices">[] | undefined;
-    if (args.additionalInvoiceIds !== undefined) {
+    if (args.additionalInvoiceIds !== undefined && args.invoiceId === null) {
+      // Cleared on purpose with extras kept: the event bills on those invoices
+      // without being a day of any of their bookings, so none is promoted.
+      nextAdditionalInvoiceIds = normalizeAdditionalInvoiceIds(args.additionalInvoiceIds, undefined);
+    } else if (args.additionalInvoiceIds !== undefined) {
       const split = splitPrimaryAndAdditional(nextInvoiceId, args.additionalInvoiceIds);
       nextInvoiceId = split.primary;
       nextAdditionalInvoiceIds = split.additional;
@@ -787,6 +809,22 @@ export const update = mutation({
       const split = splitPrimaryAndAdditional(undefined, await listAdditionalInvoiceIds(ctx, args.id));
       nextInvoiceId = split.primary;
       nextAdditionalInvoiceIds = split.additional;
+    }
+    // Taking an invoice that already bills other events makes this a day of
+    // their booking. That is the user's call (the Billing tab asks), so a save
+    // that doesn't carry it is refused rather than grouping the events unasked.
+    if (nextInvoiceId && nextInvoiceId !== existing.invoiceId && args.joinBooking !== true) {
+      const billed = await listEventsByInvoiceId(ctx, nextInvoiceId);
+      const formsBooking = billed.some(
+        (other) =>
+          other._id !== args.id && !(existing.seriesId && other.seriesId === existing.seriesId),
+      );
+      if (formsBooking) {
+        appError(
+          "EVENT_INVOICE_BILLS_ANOTHER_EVENT",
+          "This invoice already bills another event. Reload the page, then choose whether to bill them as days of one booking or keep this event separate.",
+        );
+      }
     }
     const nextStatus = normalizeEventStatus(args.status ?? existing.status);
     const prevStatus = normalizeEventStatus(existing.status);
@@ -896,12 +934,17 @@ export const update = mutation({
 
     const spreads = hasSeries && scope !== "this";
     let dissolvedInvoiceId: Id<"invoices"> | undefined;
+    // Only a primary invoice that moved is an invoice edit for the group. A
+    // caller may send the stored one again, or "no primary" again with a change
+    // to the extra invoices, which are this day's own.
+    const movesInvoice = args.invoiceId !== undefined && nextInvoiceId !== existing.invoiceId;
+    const groupEdit = movesInvoice ? args : { ...args, invoiceId: undefined };
     if (spreads && !group) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
     if (spreads && group) {
       // The edited day takes the whole edit now. The fields it shares with its
       // group reach the other days below, once explicit clears have landed on it.
       await ctx.db.patch(args.id, patch);
-      if (args.invoiceId !== undefined) {
+      if (movesInvoice) {
         if (!multiDayGroup) {
           await ctx.db.patch(group._id, { invoiceId: nextInvoiceId, updatedAt: now });
         } else if (scope === "all") {
@@ -931,7 +974,7 @@ export const update = mutation({
         // Only an edit to a field the series template holds overrides it.
         // Editing one day of a multi-day booking is normal, not an override.
         seriesDetached:
-          hasSeries && !multiDayGroup && overridesSeriesTemplate(args)
+          hasSeries && !multiDayGroup && overridesSeriesTemplate(groupEdit)
             ? true
             : existing.seriesDetached,
       });
@@ -971,10 +1014,10 @@ export const update = mutation({
               scope,
               now,
               overrides,
-              editedSharedDayFields(args),
+              editedSharedDayFields(groupEdit),
             )
           : await propagateSeriesTemplateFields(ctx, group._id, editedDay, scope, now, {
-              fields: editedGroupFields("recurring", args),
+              fields: editedGroupFields("recurring", groupEdit),
               // Only an edge that moved counts, whatever the caller sent.
               movesStart: args.startAt !== undefined && args.startAt !== existing.startAt,
               movesEnd: args.endAt !== undefined && args.endAt !== existing.endAt,

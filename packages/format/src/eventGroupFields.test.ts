@@ -17,6 +17,10 @@ describe("editedGroupFields", () => {
     };
     expect(editedGroupFields("recurring", ownFields)).toEqual([]);
     expect(overridesSeriesTemplate(ownFields)).toBe(false);
+    // The booking choice describes the save itself. It is not a field of the event.
+    expect(editedGroupFields("recurring", { joinBooking: true })).toEqual([]);
+    expect(editedGroupFields("multi_day", { joinBooking: true })).toEqual([]);
+    expect(overridesSeriesTemplate({ joinBooking: true })).toBe(false);
   });
 
   it("a series' occurrences take their settings together without detaching", () => {

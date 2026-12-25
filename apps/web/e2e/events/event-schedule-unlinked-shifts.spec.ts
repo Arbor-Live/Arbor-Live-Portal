@@ -24,8 +24,8 @@ test.describe("schedule unlinked shifts", () => {
       timeout: 30_000,
     });
 
-    await page.getByRole("button", { name: "Delete unlinked shifts" }).click();
-    await acceptAppDialog(page, "Delete shifts");
+    await page.getByRole("button", { name: /^Delete \d+ empty slots?$/ }).click();
+    await acceptAppDialog(page, "Delete empty slots");
 
     await expect(page.getByText(/not linked to a section/i)).toHaveCount(0, {
       timeout: 30_000,

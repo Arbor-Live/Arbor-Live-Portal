@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { setupApplyOutcome } from "@/lib/event-series";
 import { formatUsd } from "@/lib/format";
 import { notify } from "@/lib/notify";
 import { crewLineRateUsd, crewPersonHours, isBillableCrewRow, type CrewRow } from "./invoice-draft-model";
@@ -47,7 +48,7 @@ export function hasLinkedCrewSchedule(draft: InvoiceDraft) {
 }
 
 /** New hand-entered crew row: custom-rate quotes start at the custom rate. */
-export function emptyCrewRow(draft: InvoiceDraft, source?: "manual"): CrewRow {
+export function emptyCrewRow(draft: InvoiceDraft, source: "manual" | "typed"): CrewRow {
   const { crewRateMode, customCrewRateUsd } = draft.fields;
   return {
     label: "",
@@ -55,7 +56,7 @@ export function emptyCrewRow(draft: InvoiceDraft, source?: "manual"): CrewRow {
     hours: "1",
     people: "1",
     rateUsd: crewRateMode === "custom" ? customCrewRateUsd || "0" : undefined,
-    ...(source ? { source } : {}),
+    source,
   };
 }
 
@@ -169,6 +170,18 @@ export function CrewLines({ draft }: { draft: InvoiceDraft }) {
   const linked = hasLinkedCrewSchedule(draft);
   const rows = draft.lines.crewRows;
 
+  // On a quote with no event, a row staff edit is theirs: it is typed, and
+  // stays when an event is linked. Rows they leave alone keep their source.
+  const setTypedRows = (updater: (rows: CrewRow[]) => CrewRow[]) =>
+    draft.setCrewRows((prev) => {
+      const untouched = new Set(prev);
+      return updater(prev).map((row) =>
+        untouched.has(row) || row.source === "manual" || row.source === "typed"
+          ? row
+          : { ...row, source: "typed" as const },
+      );
+    });
+
   if (!linked) {
     if (rows.length === 0) return null;
     return (
@@ -180,7 +193,7 @@ export function CrewLines({ draft }: { draft: InvoiceDraft }) {
         subtotalTestId="invoice-total-crew"
         testId="invoice-group-crew"
       >
-        <ManualCrewRows draft={draft} rows={rows} setRows={draft.setCrewRows} kind="crew" />
+        <ManualCrewRows draft={draft} rows={rows} setRows={setTypedRows} kind="crew" />
       </LineGroup>
     );
   }
@@ -262,8 +275,9 @@ function CrewScheduleEditor({ draft }: { draft: InvoiceDraft }) {
     try {
       const result = await applyDaySetup({ eventId: selectedDayEventId, ...args });
       draft.invalidateCrewBuckets();
+      const applied = `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`;
       notify.success(
-        `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`,
+        result.scheduleApplied ? `${applied} ${setupApplyOutcome("multi_day", result)}` : applied,
       );
       return true;
     } catch (error) {

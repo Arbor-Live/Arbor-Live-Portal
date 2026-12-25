@@ -131,7 +131,7 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
       notes: row.notes,
       memberCount: row.memberCount,
       performanceHours: row.performanceHours,
-      crewSource: row.crewSource,
+      crewSource: row.crewSource === "manual" ? ("manual" as const) : undefined,
       detailNote: pendingArtistLineIds.has(row._id) ? ARTIST_ESTIMATE_NOTE : undefined,
       label: doc.label,
       quantity: doc.quantity,

@@ -150,6 +150,19 @@ export async function getActiveFulfillment(
   return rows.find((row) => row.status === "in_progress") ?? null;
 }
 
+export async function findCompletedReturn(
+  ctx: QueryCtx | MutationCtx,
+  eventId: Id<"events">,
+) {
+  const rows = await ctx.db
+    .query("eventRentalFulfillments")
+    .withIndex("by_eventId_and_direction", (q) =>
+      q.eq("eventId", eventId).eq("direction", "return"),
+    )
+    .take(20);
+  return rows.find((row) => row.status === "completed") ?? null;
+}
+
 export async function getLatestCompletedOutbound(
   ctx: QueryCtx | MutationCtx,
   eventId: Id<"events">,
@@ -311,10 +324,81 @@ export async function syncPullListProgressFromUnits(
     const quantityCheckedOut = lineUnits.filter((unit) =>
       isActiveRentedOutbound(unit.outboundStatus),
     ).length;
+    if (line.quantityPulled === quantityPulled && line.quantityCheckedOut === quantityCheckedOut) {
+      continue;
+    }
     await ctx.db.patch(line._id, {
       quantityPulled,
       quantityCheckedOut,
       updatedAt: now,
     });
   }
+}
+
+/** Units that went out and were never checked back in, once the return is closed. */
+export function isMissingUnit(unit: Doc<"eventRentalUnits">) {
+  return isActiveRentedOutbound(unit.outboundStatus) && unit.returnStatus === "missing";
+}
+
+export type PickHint = {
+  typeId: Id<"inventoryTypes">;
+  /** Where most of this type's candidates are shelved. */
+  locationPath: string | null;
+  /** Tags worth reaching for, usual shelf first. */
+  tags: string[];
+};
+
+/**
+ * Where to find each type on a pull list and which tags to reach for. Reads the
+ * catalog rather than the rental units, so a scan doesn't re-run it.
+ */
+export async function listPickHints(
+  ctx: QueryCtx,
+  typeIds: Id<"inventoryTypes">[],
+  perTypeLimit = 60,
+  tagsPerType = 8,
+): Promise<PickHint[]> {
+  const locationPaths = new Map<Id<"storageLocations">, string>();
+  const hints: PickHint[] = [];
+  for (const typeId of new Set(typeIds)) {
+    const items = (
+      await ctx.db
+        .query("inventoryItems")
+        .withIndex("by_typeId", (q) => q.eq("typeId", typeId))
+        .take(perTypeLimit)
+    ).filter(
+      (item) =>
+        item.assetId &&
+        item.lifecycle !== "retired" &&
+        item.lifecycle !== "in_repair" &&
+        !item.containedInAssetId,
+    );
+    const byLocation = new Map<string, string[]>();
+    for (const item of items) {
+      let path = "";
+      if (item.storageLocationId) {
+        let cached = locationPaths.get(item.storageLocationId);
+        if (cached === undefined) {
+          cached = (await ctx.db.get(item.storageLocationId))?.path ?? "";
+          locationPaths.set(item.storageLocationId, cached);
+        }
+        path = cached;
+      }
+      const list = byLocation.get(path) ?? [];
+      list.push(item.assetId!);
+      byLocation.set(path, list);
+    }
+    const ordered = [...byLocation.entries()].sort(
+      (a, b) => Number(a[0] === "") - Number(b[0] === "") || b[1].length - a[1].length || a[0].localeCompare(b[0]),
+    );
+    const usual = ordered[0]?.[0] || null;
+    hints.push({
+      typeId,
+      locationPath: usual,
+      tags: ordered
+        .flatMap(([, tags]) => tags.sort())
+        .slice(0, tagsPerType),
+    });
+  }
+  return hints;
 }

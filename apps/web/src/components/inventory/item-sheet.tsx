@@ -145,12 +145,29 @@ function ItemSheetBody({
         pill={<LifecyclePill lifecycle={lifecycle} reason={item.retirement?.reason} />}
         description={[
           formatTypeDisplay(item.type ?? { name: "Unknown type", model: "Unknown type" }),
-          item.location?.path ?? "No location",
-          item.containedInAsset ? `inside ${inventoryItemLabel(item.containedInAsset)}` : null,
+          item.outOnRental
+            ? `Out on ${item.outOnRental.eventTitle} since ${formatDate(item.outOnRental.since)}`
+            : (item.location?.path ?? "No location"),
+          item.containedInAsset
+            ? `inside ${inventoryItemLabel(item.containedInAsset)}${item.outInCase ? `, which is out on ${item.outInCase.eventTitle}` : ""}`
+            : null,
         ]
           .filter(Boolean)
           .join(" · ")}
       />
+      {item.outOnRental ? (
+        <SheetSection title="On rental">
+          <SheetFields>
+            <SheetField label="Out on">
+              <Link className="underline" href={`/dashboard/events/${item.outOnRental.eventId}`}>
+                {item.outOnRental.eventTitle}
+              </Link>
+            </SheetField>
+            <SheetField label="Since">{formatDate(item.outOnRental.since)}</SheetField>
+            <SheetField label="Home">{item.location?.path ?? "No location"}</SheetField>
+          </SheetFields>
+        </SheetSection>
+      ) : null}
       {item.retirement ? (
         <SheetSection title="Retired">
           <SheetFields>

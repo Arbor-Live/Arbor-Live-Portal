@@ -36,6 +36,7 @@ import { EventRainWarning } from "@/components/events/rain-forecast";
 import { useRainForecast } from "@/lib/rain-forecast";
 import { eventRainRisk } from "@arbor/format";
 import { EventWorkspaceNav } from "@/components/events/workspace/event-workspace-nav";
+import { ReadOnlyNotice } from "@/components/events/workspace/read-only-notice";
 import { OverviewTab } from "@/components/events/workspace/tabs/overview-tab";
 import { ScheduleCrewTab } from "@/components/events/workspace/tabs/schedule-crew-tab";
 import { EquipmentTab } from "@/components/events/workspace/tabs/equipment-tab";
@@ -182,7 +183,7 @@ function WorkspaceRainWarning() {
 }
 
 function WorkspaceBody() {
-  const { eventData, readOnly, activeTab } = useEventWorkspace();
+  const { eventData, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
 
   if (eventData === undefined) {
     return (
@@ -210,15 +211,7 @@ function WorkspaceBody() {
     <div className="space-y-4 pb-24" data-testid="event-workspace">
       <EventWorkspaceHeader />
       <WorkspaceRainWarning />
-      {readOnly ? (
-        <Alert>
-          <WarningCircleIcon className="size-4" />
-          <AlertTitle>Read-only view</AlertTitle>
-          <AlertDescription>
-            You can view this event but only crew leads and admins can make changes.
-          </AlertDescription>
-        </Alert>
-      ) : null}
+      {readOnly && !(activeTab === "overview" && (myShift || myShiftLoading)) ? <ReadOnlyNotice /> : null}
       <EventWorkspaceNav />
       <Panel />
       <WorkspaceSaveBar />
