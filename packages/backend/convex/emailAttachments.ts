@@ -16,6 +16,7 @@ import {
   RESEND_RECEIVING_URL,
   type ResendAttachment,
 } from "./lib/emailAttachments";
+import { mergeDestination } from "./lib/emailThreadMerge";
 import { findThreadForBooking, resolveBookingRefs } from "./lib/emailThreads";
 import { appError } from "./lib/errors";
 import { requireEventEditAccess } from "./lib/eventAccess";
@@ -94,7 +95,9 @@ async function isOnEventThread(ctx: QueryCtx, message: Doc<"emailMessages">, eve
   const thread = await findThreadForBooking(ctx, await resolveBookingRefs(ctx, { eventId }));
   if (!thread) return false;
   if (message.threadId === thread._id) return true;
-  return (await ctx.db.get(message.threadId))?.mergingIntoId === thread._id;
+  // Still on a thread emptying (perhaps by way of others) into the event's.
+  const own = await ctx.db.get(message.threadId);
+  return own !== null && (await mergeDestination(ctx, own))?._id === thread._id;
 }
 
 function unavailable(): never {

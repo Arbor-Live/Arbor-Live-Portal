@@ -350,7 +350,7 @@ export const getThreadSummary = query({
     const threadId = ctx.db.normalizeId("emailThreads", args.threadId);
     const found = threadId ? await ctx.db.get(threadId) : null;
     // Mid-merge: the row is the thread it merges into, which the inbox then follows.
-    const target = found?.mergingIntoId ? await ctx.db.get(found.mergingIntoId) : null;
+    const target = found?.mergingIntoId ? await mergeDestination(ctx, found) : null;
     const thread = target ?? found;
     if (!thread) return null;
     return await summarizeThread(ctx, thread, userId, await myFollowedIds(ctx, userId));

@@ -192,6 +192,11 @@ export function Inbox() {
   useEffect(() => {
     if (threadParam && list && !listed && fetched === null) setParams({ thread: null });
   }, [threadParam, list, listed, fetched, setParams]);
+  // A link to a thread still emptying into another opens that one: follow it in the URL too,
+  // so the pane stays open once the emptied thread is deleted.
+  useEffect(() => {
+    if (threadParam && fetched && fetched.threadId !== threadParam) setParams({ thread: fetched.threadId });
+  }, [threadParam, fetched, setParams]);
 
   const counts: Record<InboxView, number | undefined> = {
     needs_reply: threads.filter((thread) => thread.needsReply).length,

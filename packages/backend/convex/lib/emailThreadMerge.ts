@@ -1,7 +1,7 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { seenFrom } from "./emailInboxState";
+import { loadThreadDocs, seenFrom, teamMailCheck } from "./emailInboxState";
 import {
   type BookingDocCache,
   type BookingRef,
@@ -326,6 +326,30 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
 }
 
 /**
+ * The destination's late-mail mark after a batch: client mail that is no longer
+ * the newest email once the two threads are one (moved in behind a newer email,
+ * or the destination's own newest, now behind newer mail moved in) is new all
+ * the same, like mail delivered late. Without this a merge that puts our newer
+ * reply in front of an unread client email would show the thread as read to
+ * everyone. Undefined when nothing was buried.
+ */
+async function buriedClientMail(
+  ctx: MutationCtx,
+  target: Doc<"emailThreads">,
+  lastMessageAt: number,
+  candidates: Doc<"emailMessages">[],
+) {
+  const buried = candidates.filter((message) => message.direction === "inbound" && message.receivedAt < lastMessageAt);
+  if (buried.length === 0) return undefined;
+  const fromTeam = await teamMailCheck(ctx, (await loadThreadDocs(ctx, target)).invoice);
+  let mark: number | undefined;
+  for (const message of buried) {
+    if (!fromTeam(message)) mark = Math.max(mark ?? 0, seenFrom(message));
+  }
+  return mark === undefined ? undefined : Math.max(target.lateInboundAt ?? 0, mark);
+}
+
+/**
  * Move one thread's rows into another, as many as `budget` allows, keeping both
  * threads' counts true after every batch; deletes `from` once it is empty and
  * schedules the rest otherwise.
@@ -348,6 +372,12 @@ export async function moveThread(
   // range, so `first()` is always the next one. Once the budget is spent the rest is left to
   // the follow-up, which finds out what remains.
   const spent = () => budget.messages <= 0 || budget.bytes <= 0;
+  // The destination's newest email before this batch: newer mail moved in can bury it.
+  const intoNewest = await ctx.db
+    .query("emailMessages")
+    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", into._id))
+    .order("desc")
+    .first();
   const messages: Doc<"emailMessages">[] = [];
   while (!spent()) {
     const message = await ctx.db
@@ -386,9 +416,16 @@ export async function moveThread(
   const newestMoved = Math.max(0, ...messages.map((message) => message.receivedAt));
   const moved = messages.length;
   if (moved > 0) {
+    const lastMessageAt =
+      target.messageCount === 0 ? newestMoved : Math.max(target.lastMessageAt, newestMoved);
+    const lateInboundAt = await buriedClientMail(ctx, target, lastMessageAt, [
+      ...messages,
+      ...(intoNewest && intoNewest.receivedAt < newestMoved ? [intoNewest] : []),
+    ]);
     await ctx.db.patch(into._id, {
       messageCount: target.messageCount + moved,
-      lastMessageAt: target.messageCount === 0 ? newestMoved : Math.max(target.lastMessageAt, newestMoved),
+      lastMessageAt,
+      ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
     });
     await ctx.db.patch(from._id, { messageCount: Math.max(0, from.messageCount - moved) });
   }
@@ -539,7 +576,7 @@ export async function mergeThreadWithBooking(
   const primary = await mergeFoundThreads(ctx, await resolveBookingRefs(ctx, ref, cache), cache);
   const still = await ctx.db.get(threadId);
   // Still emptying into the booking's thread: that is where its messages now live.
-  if (still?.mergingIntoId) return (await ctx.db.get(still.mergingIntoId)) ?? primary ?? still;
+  if (still?.mergingIntoId) return (await mergeDestination(ctx, still)) ?? primary ?? still;
   // Still here: it was the primary, or another booking's thread it couldn't join.
   return still ?? primary;
 }

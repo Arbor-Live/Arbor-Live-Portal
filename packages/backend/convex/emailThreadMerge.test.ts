@@ -912,6 +912,56 @@ describe("merging a booking's email threads", () => {
     expect(reads).toEqual([expect.objectContaining({ readAt: quoteRead })]);
   });
 
+  it("keeps an unread client email unread when the merge puts our newer email in front of it", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    // The quote's thread ends with our email, newer than the client's email on the event's thread.
+    await t.run(async (ctx) => {
+      const thread = (await ctx.db.get(ids.quoteThreadId))!;
+      const existing = (await ctx.db.query("emailMessages").collect()).find(
+        (row) => row.threadId === ids.quoteThreadId,
+      )!;
+      const { _id, _creationTime, ...copy } = existing;
+      await ctx.db.insert("emailMessages", {
+        ...copy,
+        direction: "outbound",
+        fromEmail: "bookings@arbor.st",
+        resendEmailId: "re_ours",
+        messageId: "ours@arbor.st",
+        receivedAt: Date.UTC(2026, 11, 1),
+      });
+      await ctx.db.patch(ids.quoteThreadId, { messageCount: thread.messageCount + 1, lastMessageAt: Date.UTC(2026, 11, 1) });
+    });
+    const { as } = await opsViewer(t);
+    const eventRow = async () =>
+      (await as.query(api.emailInbox.listThreads, {})).threads.find((row) => row.unread);
+    expect(await eventRow()).toBeDefined();
+
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+    const rows = (await as.query(api.emailInbox.listThreads, {})).threads;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ unread: true });
+  });
+
+  it("follows a chain of unfinished merges to the conversation a deep link opens", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    const first = await t.run(async (ctx) => {
+      const middle = await ctx.db.insert("emailThreads", {
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+        mergingIntoId: ids.quoteThreadId,
+      });
+      return await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0, mergingIntoId: middle });
+    });
+    const { as } = await opsViewer(t);
+    expect(await as.query(api.emailInbox.getThreadSummary, { threadId: first })).toMatchObject({
+      threadId: ids.quoteThreadId,
+    });
+  });
+
   it("finds a series' conversation on an occurrence past the first look", async () => {
     vi.useFakeTimers();
     try {

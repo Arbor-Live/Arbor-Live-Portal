@@ -54,7 +54,6 @@ export function InboxThreadPane(props: {
 }) {
   const { summary, onMerged } = props;
   const data = useBookingThread(summary.record);
-  useMarkThreadRead(data);
   const markRead = useMutation(api.emailInbox.markRead);
   const markUnread = useMutation(api.emailInbox.markUnread);
 
@@ -62,6 +61,9 @@ export function InboxThreadPane(props: {
   // a split the booking hasn't merged yet. Opening it merges it (and marks it read).
   const shownThreadId = data?.thread?.id;
   const stale = shownThreadId !== undefined && shownThreadId !== summary.threadId;
+  // Only once the row is the booking's thread: marking that one first would merge the opened
+  // row away before its own markRead could say where it went, and the pane would close.
+  useMarkThreadRead(stale ? undefined : data);
   const mergeAsked = useRef(false);
   useEffect(() => {
     if (!stale || !data?.canReply || mergeAsked.current) return;
