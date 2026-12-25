@@ -9170,6 +9170,9 @@ export const seedEmailInbox = mutation({
   handler: async (ctx, args) => {
     assertE2eHelpersEnabled();
     const label = args.label?.trim() ? ` ${args.label.trim()}` : "";
+    // Lena's address is per label: a retried spec must not see the bookings of the run before.
+    const lenaSlug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const lenaEmail = lenaSlug ? `lena.park.${lenaSlug}@stanford.edu` : "lena.park@stanford.edu";
     if (args.reset) {
       const rows = await ctx.db.query("emailMessages").take(500);
       const threads = new Set<Id<"emailThreads">>();
@@ -9189,12 +9192,14 @@ export const seedEmailInbox = mutation({
             .take(50);
           for (const notification of notifications) await ctx.db.delete(notification._id);
         }
-        if (thread?.requestId) await ctx.db.delete(thread.requestId);
+        if (thread?.requestId && (await ctx.db.get(thread.requestId))) {
+          await ctx.db.delete(thread.requestId);
+        }
         if (thread) await ctx.db.delete(thread._id);
       }
       const lenas = await ctx.db
         .query("eventRequests")
-        .withIndex("by_email", (q) => q.eq("email", "lena.park@stanford.edu"))
+        .withIndex("by_email", (q) => q.eq("email", lenaEmail))
         .take(20);
       for (const request of lenas) await ctx.db.delete(request._id);
     }
@@ -9351,9 +9356,7 @@ export const seedEmailInbox = mutation({
     });
 
     // Lena has two bookings coming up, so that email is offered for both, not filed. The
-    // address is per label: a retried spec must not see the bookings of the run before.
-    const lenaSlug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    const lenaEmail = lenaSlug ? `lena.park.${lenaSlug}@stanford.edu` : "lena.park@stanford.edu";
+    // address is per label (see lenaEmail above).
     const lenaRequestIds: Id<"eventRequests">[] = [];
     for (const [name, date] of [
       [`A Cappella Showcase${label}`, "March 3"],

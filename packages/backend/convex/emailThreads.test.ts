@@ -186,7 +186,7 @@ describe("emailThreads.getForRecord", () => {
       internal.emailInbound.recordInboundEmail,
       received({
         to: ["alreq-aaaaaaa@arbor.st"],
-        cc: ["jordan@client.test", "arborlive@stanford.edu", "Not An Address"],
+        cc: ["jordan@client.test", "arborlive@stanford.edu", "Not An Address", "hello@arbor.st"],
       }),
     );
     await t.mutation(
@@ -211,13 +211,16 @@ describe("emailThreads.getForRecord", () => {
         { email: "jordan@client.test", role: "other" },
         { email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" },
         { email: "not an address", role: "other" },
+        // Our general inbox: Arbor Live's, not someone to copy.
+        { email: "hello@arbor.st", role: "team" },
       ],
     });
     expect(view.messages[1]).toMatchObject({
       to: [{ email: "maya@client.test", name: "Maya Rivera", role: "client" }],
       cc: [{ email: "alreq-aaaaaaa@arbor.st", role: "booking" }, { email: "jordan@client.test" }],
     });
-    // Newest first; never the client (they are the To), the booking address, the standing copy or junk.
+    // Newest first; never the client (they are the To), the booking address, the standing copy, our
+    // other addresses or junk.
     expect(view.threadPeople).toEqual([
       { email: "sam@venue.test", name: "Sam Venue", role: "other" },
       { email: "jordan@client.test", role: "other" },

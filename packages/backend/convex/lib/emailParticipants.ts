@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { BOOKING_CC_EMAIL } from "../email/constants";
 import { bookingsAddress } from "./bookingEmail";
-import { normalizePlainAddress, parseBookingAddress } from "./emailAddresses";
+import { inboundEmailDomain, normalizePlainAddress, parseBookingAddress } from "./emailAddresses";
 
 /**
  * Who an address on a booking thread is, so the portal can show a To/CC line
@@ -58,11 +58,14 @@ export function bookingDirectory(input: {
   // The other standing copy is the manager, possibly at their account address rather than the quote's.
   for (const address of standing) remember(address, invoice?.managerName);
   const sender = bookingsAddress();
+  const ourDomain = `@${inboundEmailDomain()}`;
 
   function roleOf(email: string): RecipientRole {
     if (email === sender || parseBookingAddress(email)) return "booking";
     if (input.clientEmails.has(email)) return "client";
-    if (standing.has(email)) return "team";
+    // Any other address on our inbound domain (hello@, info@) is ours: mail a client
+    // sent there can land on the booking by sender, but the address isn't a person.
+    if (standing.has(email) || email.endsWith(ourDomain)) return "team";
     return "other";
   }
 
@@ -78,7 +81,8 @@ export function bookingDirectory(input: {
 /**
  * Everyone who has been on the thread and could be copied on a reply, most
  * recently seen first. Leaves out the booking's own addresses, the reply's
- * recipient (`to`), and the standing copies, which every reply already has.
+ * recipient (`to`), the standing copies, which every reply already has, and
+ * Arbor Live's other addresses.
  */
 export function threadPeople(
   messages: readonly ThreadMessage[],
@@ -99,7 +103,7 @@ export function threadPeople(
       seen.add(email);
       if (email === to || directory.standing.has(email)) continue;
       const person = directory.describe(email);
-      if (person.role === "booking") continue;
+      if (person.role === "booking" || person.role === "team") continue;
       people.push(person);
       if (people.length === MAX_THREAD_PEOPLE) return people;
     }
