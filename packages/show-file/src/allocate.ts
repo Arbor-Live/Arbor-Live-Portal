@@ -103,7 +103,7 @@ export function allocateEventPatch(
   const nightRowList: NightRow[] = [];
   for (const row of sortByFamily([
     ...nightRows(orderedBands, byBand),
-    ...customNightRows(edits.custom ?? [], orderedBands),
+    ...customNightRows(edits.custom ?? [], orderedBands, warnings),
   ])) {
     const edit = rowEdits.get(row.key);
     if (edit?.removed) {
@@ -424,7 +424,11 @@ function sortByFamily(rows: NightRow[]): NightRow[] {
  * The crew's write-ins as night rows. Each is a synthetic rider channel, so it
  * classifies, groups and colours exactly like one a band wrote.
  */
-function customNightRows(custom: CustomInput[], orderedBands: ShowBandInput[]): NightRow[] {
+function customNightRows(
+  custom: CustomInput[],
+  orderedBands: ShowBandInput[],
+  warnings: string[],
+): NightRow[] {
   const known = new Set(orderedBands.map((band) => band.fileStem));
   return custom.map((entry) => {
     const name = entry.name.trim().slice(0, MAX_DESK_NAME) || "Write-in";
@@ -440,8 +444,13 @@ function customNightRows(custom: CustomInput[], orderedBands: ShowBandInput[]): 
       stereo: Boolean(entry.stereo),
     };
     const family = familyForInput(input);
-    const listed = (entry.bands ?? []).filter((stem) => known.has(stem));
-    const stems = listed.length > 0 ? listed : [...known];
+    // No list means every set. A list whose bands have all left the bill means
+    // none: an openers-only mic must not open up in the headliner's scene.
+    const listed = entry.bands?.length ? entry.bands.filter((stem) => known.has(stem)) : null;
+    const stems = listed ?? [...known];
+    if (stems.length === 0) {
+      warnings.push(`${name} was only for bands that are no longer on the bill, so it stays muted. Pick its sets again.`);
+    }
     return {
       name,
       family,

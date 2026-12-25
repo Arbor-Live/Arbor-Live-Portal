@@ -143,17 +143,30 @@ export function applyPatchEdit(
       return finish(plan, patchRow(edits, op.key, (edit) => ({ ...edit, name: name || undefined })));
     }
     case "setStereo": {
-      // A new width needs a new home: let the row find the next legal socket(s).
       const customId = customIdFromKey(op.key);
-      if (customId) {
-        return finish(plan, {
-          rows: edits.rows.map((edit) => (edit.key === op.key ? unpin(edit) : edit)),
-          custom: edits.custom.map((entry) =>
-            entry.id === customId ? { ...entry, stereo: op.stereo } : entry,
-          ),
-        });
-      }
-      return finish(plan, patchRow(edits, op.key, (edit) => ({ ...unpin(edit), stereo: op.stereo })));
+      const resized: Required<PatchEdits> = customId
+        ? {
+            ...edits,
+            custom: edits.custom.map((entry) =>
+              entry.id === customId ? { ...entry, stereo: op.stereo } : entry,
+            ),
+          }
+        : patchRow(edits, op.key, (edit) => ({ ...edit, stereo: op.stereo }));
+      const port = portForRow(allocation, op.key);
+      if (!port) return finish(plan, patchRow(resized, op.key, unpin));
+      if (port.stereo === op.stereo) return finish(plan, resized);
+      // Nothing else may move: the stage is already cabled to this layout. The
+      // row keeps its socket when it can — always when narrowing to mono, and
+      // when widening if it starts a pair and the socket beside it is free.
+      // Otherwise it alone finds a new home.
+      const stays =
+        !op.stereo ||
+        (port.port % 2 === 1 &&
+          !allocation.ports.some(
+            (live) => live.used && live.snake === port.snake && live.port === port.port + 1,
+          ));
+      const frozen = freezeLayout(resized, allocation);
+      return finish(plan, stays ? frozen : patchRow(frozen, op.key, unpin));
     }
     case "setPhantom":
       return finish(plan, patchRow(edits, op.key, (edit) => ({ ...edit, phantom: op.phantom })));
@@ -312,12 +325,19 @@ export function isLayoutPinned(plan: PatchPlan | null | undefined): boolean {
   return (plan?.edits?.rows ?? []).some((edit) => edit.snake !== undefined);
 }
 
+const isOverhead = (sourceKey: string | undefined) => Boolean(sourceKey?.startsWith("drum.oh"));
+
+const listNames = (names: string[]) =>
+  names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
 /** One line for the undo history and the assistant's preview ("Rename Vox 1 → Maya"). */
 export function describePatchEdit(op: PatchEditOp, allocation?: EventPatchAllocation): string {
   const name = (key: string) =>
     (allocation && portForRow(allocation, key)?.label) ||
     allocation?.removed.find((row) => row.key === key)?.name ||
     key.replace(/^custom:/, "").replace(/#\d+$/, "");
+  const bandName = (stem: string) =>
+    allocation?.bandOrder.find((band) => band.fileStem === stem)?.bandName ?? stem;
   switch (op.type) {
     case "rename":
       return `Rename ${name(op.key)} → ${op.name.trim() || "its rider name"}`;
@@ -338,9 +358,14 @@ export function describePatchEdit(op: PatchEditOp, allocation?: EventPatchAlloca
     case "reset":
       return `Reset ${name(op.key)} to the rider`;
     case "addCustom":
-      return `Add ${op.input.name.trim() || "a write-in"}${op.input.stereo ? " (stereo)" : ""}${
-        op.at ? ` on ${SNAKE_SHORT_LABEL[op.at.snake]} socket ${portLabel(op.at.snake, op.at.port)}` : ""
-      }`;
+      return [
+        `Add ${op.input.name.trim() || "a write-in"}`,
+        op.input.stereo ? " (stereo)" : "",
+        op.at ? ` on ${SNAKE_SHORT_LABEL[op.at.snake]} socket ${portLabel(op.at.snake, op.at.port)}` : "",
+        // Overheads take 48V unless told otherwise, so say it either way.
+        op.input.phantom ?? isOverhead(op.input.sourceKey) ? ", 48V on" : "",
+        op.input.bands?.length ? `, only for ${listNames(op.input.bands.map(bandName))}` : "",
+      ].join("");
     case "updateCustom":
       return `Edit ${name(customRowKey(op.id))}`;
     case "setSecondSnake":

@@ -150,6 +150,24 @@ describe("patch edits", () => {
     expect(gtr.port % 2).toBe(1);
   });
 
+  it("changes one channel's width without moving any other", () => {
+    const sockets = (plan: PatchPlan) =>
+      Object.fromEntries(
+        allocate(plan)
+          .ports.filter((p) => p.used && p.strip !== null && p.rowKey !== "keys#0")
+          .map((p) => [p.rowKey, p.port]),
+      );
+    const before = live(DEFAULT_PATCH_PLAN, "keys#0");
+    expect(before.stereo).toBe(true);
+    const mono = edit(DEFAULT_PATCH_PLAN, { type: "setStereo", key: "keys#0", stereo: false });
+    expect(live(mono, "keys#0").port).toBe(before.port);
+    expect(sockets(mono)).toEqual(sockets(DEFAULT_PATCH_PLAN));
+    // Its neighbour is still free, so it widens again where it stands.
+    const stereo = edit(mono, { type: "setStereo", key: "keys#0", stereo: true });
+    expect(live(stereo, "keys#0")).toMatchObject({ port: before.port, stereo: true });
+    expect(sockets(stereo)).toEqual(sockets(DEFAULT_PATCH_PLAN));
+  });
+
   it("switches 48V on a guitar but never on a kick", () => {
     let plan = edit(DEFAULT_PATCH_PLAN, { type: "setPhantom", key: "gtr#0", phantom: true });
     plan = edit(plan, { type: "setPhantom", key: "drum.kick#0", phantom: true });
@@ -223,6 +241,16 @@ describe("patch edits", () => {
     const sax = live(plan, "custom:sax");
     expect(Object.keys(sax.bandLabels)).toEqual([headliners.fileStem]);
     expect(sax.groupId).toBe("winds");
+  });
+
+  it("keeps a write-in muted when the only band it was for leaves the bill", () => {
+    const plan = edit(DEFAULT_PATCH_PLAN, {
+      type: "addCustom",
+      input: { id: "host", name: "Host mic", sourceKey: "vox.mc", bands: ["Cancelled"] },
+    });
+    const allocation = allocate(plan);
+    expect(portForRow(allocation, "custom:host")!.bandLabels).toEqual({});
+    expect(allocation.warnings.some((w) => w.startsWith("Host mic was only for bands"))).toBe(true);
   });
 
   it("deletes a write-in outright when removed", () => {
@@ -304,5 +332,16 @@ describe("patch edits", () => {
     expect(describePatchEdit({ type: "move", key: "gtr#0", snake: "B", port: 7 }, allocation)).toBe(
       "Move Gtr to Snake B socket 7 (23)",
     );
+    // An add says everything it switches on, and which sets it is for.
+    expect(
+      describePatchEdit(
+        {
+          type: "addCustom",
+          input: { id: "x", name: "Choir", phantom: true, bands: [openers.fileStem] },
+          at: { snake: "A", port: 16 },
+        },
+        allocation,
+      ),
+    ).toBe("Add Choir on Snake A socket 16, 48V on, only for Openers");
   });
 });
