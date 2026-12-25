@@ -12,14 +12,14 @@ import {
   setActiveOrg,
   setVerticals,
   type Test,
+  type TestOrg,
   type TestUser,
 } from "./test/setup.helpers";
 
 const HOUR = 3_600_000;
 
-async function staff(t: Test, vertical: "Operations" | "Crew"): Promise<TestUser> {
+async function staff(t: Test, arbor: TestOrg, vertical: "Operations" | "Crew"): Promise<TestUser> {
   const user = await createUser(t);
-  const arbor = await createOrg(t, { type: "arbor_internal" });
   await addMembership(t, user._id, arbor.organizationId, "member");
   await setActiveOrg(t, user._id, arbor.organizationId);
   await setVerticals(t, user._id, [vertical]);
@@ -64,18 +64,19 @@ function submission(token: string, typeId: Id<"inventoryTypes">) {
 }
 
 async function openLink(t: Test) {
-  const ops = await staff(t, "Operations");
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  const ops = await staff(t, arbor, "Operations");
   const { token } = await asUser(t, ops).mutation(api.borrowRequestLinks.create, { label: "Riley" });
-  return { ops, token };
+  return { arbor, ops, token };
 }
 
 test("only the Operations team creates, lists and revokes links", async () => {
   const t = makeTest();
-  const { ops, token } = await openLink(t);
+  const { arbor, ops, token } = await openLink(t);
   const [link] = await asUser(t, ops).query(api.borrowRequestLinks.list, {});
   expect(link).toMatchObject({ token, status: "open", label: "Riley" });
 
-  const crew = asUser(t, await staff(t, "Crew"));
+  const crew = asUser(t, await staff(t, arbor, "Crew"));
   for (const caller of [t, crew]) {
     await expect(caller.mutation(api.borrowRequestLinks.create, {})).rejects.toThrow();
     await expect(caller.query(api.borrowRequestLinks.list, {})).rejects.toThrow();
@@ -216,11 +217,10 @@ test("deactivated packages can't be found or requested", async () => {
 
 test("the decision email points a link borrower back to their link", async () => {
   const t = makeTest();
-  const { token } = await openLink(t);
+  const { arbor, token } = await openLink(t);
   await t.mutation(api.borrowRequestLinks.submit, submission(token, await seedType(t)));
 
   const admin = await createUser(t, { role: "admin" });
-  const arbor = await createOrg(t, { type: "arbor_internal" });
   await addMembership(t, admin._id, arbor.organizationId, "org_admin");
   await setActiveOrg(t, admin._id, arbor.organizationId);
   const request = await t.run(async (ctx) => ctx.db.query("equipmentBorrowRequests").first());
