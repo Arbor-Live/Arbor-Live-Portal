@@ -119,6 +119,15 @@ async function ensurePendingUnitsForOutbound(
   return created;
 }
 
+/** The label a unit was first built with from its pull-list line (see `expandPullListNeeds`). */
+async function pullListLabelForUnit(ctx: MutationCtx, unit: Doc<"eventRentalUnits">) {
+  const line = unit.pullListItemId ? await ctx.db.get(unit.pullListItemId) : null;
+  if (!line) return unit.label;
+  const lineKind = line.lineKind ?? (line.packageId ? "package" : "type");
+  if (lineKind === "type") return line.label;
+  return await typeLabel(ctx, unit.typeId, line.label);
+}
+
 function summarizeNeeds(
   needs: Awaited<ReturnType<typeof expandPullListNeeds>>,
   units: Doc<"eventRentalUnits">[],
@@ -719,7 +728,9 @@ export const addToCompletedOutbound = mutation({
 export const setOutboundDisposition = mutation({
   args: {
     unitId: v.id("eventRentalUnits"),
-    status: v.union(v.literal("no_tag"), v.literal("removed")),
+    // "replace" stays accepted for tabs opened before `replaceOutboundUnit` shipped:
+    // it records an untagged replacement, as it always did.
+    status: v.union(v.literal("replace"), v.literal("no_tag"), v.literal("removed")),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -731,16 +742,16 @@ export const setOutboundDisposition = mutation({
     if (!fulfillment || fulfillment.direction !== "outbound" || fulfillment.status !== "in_progress") {
       appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
     }
-    if (unit.outboundStatus !== "pending" && unit.outboundStatus !== args.status) {
-      if (unit.outboundStatus === "scanned") {
-        appError("OUTBOUND_SCANNED_IMMUTABLE", "Scanned units cannot be reassigned with a disposition.");
-      }
+    if (unit.outboundStatus === "scanned") {
+      appError("OUTBOUND_SCANNED_IMMUTABLE", "Scanned units cannot be reassigned with a disposition.");
     }
     const now = Date.now();
+    const clearsTag = args.status === "no_tag" || args.status === "replace" || unit.outboundStatus === "replace";
     await ctx.db.patch(unit._id, {
       outboundStatus: args.status,
-      inventoryItemId: args.status === "no_tag" ? undefined : unit.inventoryItemId,
-      assetId: args.status === "no_tag" ? undefined : unit.assetId,
+      inventoryItemId: clearsTag ? undefined : unit.inventoryItemId,
+      assetId: clearsTag ? undefined : unit.assetId,
+      label: unit.outboundStatus === "replace" ? await pullListLabelForUnit(ctx, unit) : unit.label,
       updatedAt: now,
     });
     await syncPullListProgressFromUnits(
@@ -869,9 +880,16 @@ export const undoOutboundUnit = mutation({
       appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
     }
     if (fulfillment.status !== "in_progress") {
-      // Only an extra added after the delivery closed can be taken back out.
+      // After the delivery closes, only an extra added late can come back off, and only
+      // while nothing has happened to it on the return.
       if (unit.pullListItemId || (await findCompletedReturn(ctx, unit.eventId))) {
         appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
+      }
+      if ((unit.returnStatus ?? "pending") !== "pending" || unit.damageReportId) {
+        appError(
+          "OUTBOUND_UNIT_HAS_RETURN",
+          "This item already has a return status. Undo that on the return first.",
+        );
       }
     }
     if (unit.outboundStatus === "pending") {
@@ -894,6 +912,7 @@ export const undoOutboundUnit = mutation({
       outboundStatus: "pending",
       inventoryItemId: undefined,
       assetId: undefined,
+      label: await pullListLabelForUnit(ctx, unit),
       updatedAt: now,
     });
     await syncPullListProgressFromUnits(
@@ -1351,6 +1370,7 @@ export const completeReturn = mutation({
   returns: v.object({
     emailSent: v.boolean(),
     emailWarning: v.optional(v.string()),
+    missingCount: v.number(),
   }),
   handler: async (ctx, args) => {
     const user = await requireAuth(ctx);
@@ -1386,6 +1406,7 @@ export const completeReturn = mutation({
       emailWarning: emailResult.emailSent
         ? undefined
         : `Return completed, but the client was not emailed. ${emailResult.emailWarning ?? ""}`.trim(),
+      missingCount: units.filter(isMissingUnit).length,
     };
     });
   },

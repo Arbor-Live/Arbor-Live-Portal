@@ -28,6 +28,14 @@ function recomputeNeeds(needs: NeedSummary[], units: OutboundUnit[]): NeedSummar
   });
 }
 
+/** The label the pull-list line gives a unit, which a substitute's name may have replaced. */
+function lineLabel(needs: NeedSummary[], unit: OutboundUnit) {
+  return (
+    needs.find((need) => need.pullListItemId === unit.pullListItemId && need.typeId === unit.typeId)
+      ?.label ?? unit.label
+  );
+}
+
 function patchOutboundWorkspace(
   localStore: OptimisticLocalStore,
   eventId: Id<"events">,
@@ -82,7 +90,7 @@ export function optimisticSetOutboundDisposition(
   localStore: OptimisticLocalStore,
   args: {
     unitId: Id<"eventRentalUnits">;
-    status: "no_tag" | "removed";
+    status: "replace" | "no_tag" | "removed";
   },
 ) {
   const eventId = findOutboundEventIdForUnit(localStore, args.unitId);
@@ -97,10 +105,11 @@ export function optimisticSetOutboundDisposition(
         outboundStatus: args.status,
         updatedAt: now,
       };
-      if (args.status === "no_tag") {
+      if (args.status === "no_tag" || args.status === "replace" || unit.outboundStatus === "replace") {
         delete next.inventoryItemId;
         delete next.assetId;
       }
+      if (unit.outboundStatus === "replace") next.label = lineLabel(current.needs, unit);
       return next;
     });
     return {
@@ -161,6 +170,7 @@ export function optimisticUndoOutboundUnit(
           if (unit._id !== args.unitId) return unit;
           const next: OutboundUnit = {
             ...unit,
+            label: lineLabel(current.needs, unit),
             outboundStatus: "pending",
             updatedAt: now,
           };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CameraIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,8 @@ type AssetScannerProps = {
   /** Focuses the text box on open, except on touch screens where the keyboard would cover the camera. */
   autoFocus?: boolean;
   label?: string;
+  /** Shrinks the camera to a strip while true, so a list below keeps its room. The user can still expand it. */
+  collapseCamera?: boolean;
 };
 
 function hasCoarsePointer() {
@@ -28,11 +30,18 @@ export function AssetScanner({
   placeholder = "Scan or type ALE-0041 / arbor.st/e/…",
   autoFocus,
   label = "Scan asset",
+  collapseCamera = false,
 }: AssetScannerProps) {
   const [value, setValue] = useState("");
-  const [cameraCollapsed, setCameraCollapsed] = useState(false);
-  const [focusOnMount] = useState(() => Boolean(autoFocus) && !hasCoarsePointer());
   const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [cameraCollapsed, setCameraCollapsed] = useState(collapseCamera);
+  const [seenCollapseCamera, setSeenCollapseCamera] = useState(collapseCamera);
+  if (seenCollapseCamera !== collapseCamera) {
+    setSeenCollapseCamera(collapseCamera);
+    if (collapseCamera) setCameraCollapsed(true);
+  }
+  const [focusOnMount] = useState(() => Boolean(autoFocus) && !hasCoarsePointer());
   // The camera stays open between reads, so a run of assets scans back to back.
   const camera = useBarcodeCamera(handleSubmit);
   const { cameraOn, toggleCamera, supported } = camera;
@@ -49,6 +58,9 @@ export function AssetScanner({
       return "accepted";
     } finally {
       setBusy(false);
+      // The field is disabled while a read resolves, which drops focus; a hardware scanner needs it back.
+      // Touch screens skip it: the keyboard would cover the camera.
+      if (focusOnMount) requestAnimationFrame(() => inputRef.current?.focus());
     }
   }
 
@@ -69,6 +81,7 @@ export function AssetScanner({
             onChange={(event) => setValue(event.target.value)}
             placeholder={placeholder}
             disabled={disabled || busy}
+            ref={inputRef}
             autoFocus={focusOnMount}
             autoComplete="off"
           />

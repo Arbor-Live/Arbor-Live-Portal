@@ -188,7 +188,7 @@ export function RentalFulfillmentSheet({
   const [completeWarning, setCompleteWarning] = useState<string | null>(null);
   const [listFilter, setListFilter] = useState<ListFilter>("remaining");
   const [phase, setPhase] = useState<Phase>("pack");
-  const [replaceTarget, setReplacingUnit] = useState<OutboundUnit | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<OutboundUnit | null>(null);
 
   const rented = useQuery(
     api.eventRentalFulfillment.listRentedEquipment,
@@ -237,18 +237,6 @@ export function RentalFulfillmentSheet({
     () => returnUnits.filter((unit) => (unit.returnStatus ?? "pending") !== "pending"),
     [returnUnits],
   );
-  const missingCount = useMemo(
-    () => returnUnits.filter((unit) => unit.returnStatus === "missing").length,
-    [returnUnits],
-  );
-
-  const replacingUnit = useMemo(
-    () =>
-      replaceTarget && pendingOutbound.some((unit) => unit._id === replaceTarget._id)
-        ? replaceTarget
-        : null,
-    [replaceTarget, pendingOutbound],
-  );
 
   const pendingCount = direction === "outbound" ? pendingOutbound.length : pendingReturn.length;
   const doneCount = direction === "outbound" ? doneOutbound.length : doneReturn.length;
@@ -278,9 +266,20 @@ export function RentalFulfillmentSheet({
     direction === "outbound" && (showReceipt || outbound?.status === "completed");
   const showCompletedReturn = direction === "return" && returnWs?.status === "completed";
   const isExceptions = phase === "exceptions" && inProgress && pendingCount > 0;
+  const isLoading =
+    open && (direction === "outbound" ? outbound === undefined : returnWs === undefined);
   const canLateAdd = showCompletedOutbound && !summary?.returnCompleted;
   const canLateCheckIn =
     showCompletedReturn && Boolean(returnWs?.missingUnits.some((missing) => !missing.retired));
+
+  // A unit settled another way (here or by a teammate) must not keep Replace armed for the next scan.
+  if (replaceTarget && outbound && !pendingOutbound.some((unit) => unit._id === replaceTarget._id)) {
+    setReplaceTarget(null);
+  }
+  // Nothing left to settle: back to the normal view, so a later Undo doesn't reopen leftovers.
+  if (phase === "exceptions" && inProgress && (direction === "outbound" ? outbound : returnWs) && pendingCount === 0) {
+    setPhase("pack");
+  }
 
   const visibleOutbound = useMemo(() => {
     if (listFilter === "remaining" || isExceptions) return pendingOutbound;
@@ -305,7 +304,12 @@ export function RentalFulfillmentSheet({
     setListFilter("remaining");
     setPhase("pack");
     setLocalError(null);
-    setReplacingUnit(null);
+    setReplaceTarget(null);
+  }
+
+  function closeSheet() {
+    resetUiState();
+    onOpenChange(false);
   }
 
   function reportError(err: unknown) {
@@ -315,6 +319,8 @@ export function RentalFulfillmentSheet({
   }
 
   async function ensureStarted() {
+    if (busy) return;
+    setBusy(true);
     setLocalError(null);
     try {
       if (direction === "outbound") {
@@ -326,6 +332,8 @@ export function RentalFulfillmentSheet({
       setListFilter("remaining");
     } catch (err) {
       reportError(err);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -339,10 +347,10 @@ export function RentalFulfillmentSheet({
   }
 
   async function scanForOutbound(raw: string) {
-    if (replacingUnit) {
-      const target = replacingUnit;
+    if (replaceTarget) {
+      const target = replaceTarget;
       const result = await replaceOutboundUnit({ unitId: target._id, raw });
-      setReplacingUnit(null);
+      setReplaceTarget(null);
       onMessage?.(`${target.label} replaced with ${result.assetId}.`);
       return;
     }
@@ -373,7 +381,11 @@ export function RentalFulfillmentSheet({
   async function scanForReturn(raw: string) {
     if (returnWs?.status === "completed") {
       const result = await lateCheckIn({ eventId, raw });
-      onMessage?.(`${result.label} found and checked in.`);
+      onMessage?.(
+        result.checkedInCount > 1
+          ? `${result.assetId}: found and checked in ${result.checkedInCount} (incl. contents)`
+          : `${result.label} found and checked in.`,
+      );
       return;
     }
     const result = await scanReturn({ eventId, raw });
@@ -404,7 +416,7 @@ export function RentalFulfillmentSheet({
   }
 
   async function handleComplete() {
-    setReplacingUnit(null);
+    setReplaceTarget(null);
     setBusy(true);
     setLocalError(null);
     setCompleteWarning(null);
@@ -424,7 +436,6 @@ export function RentalFulfillmentSheet({
           );
         }
       } else {
-        const stillMissing = missingCount;
         const result = await completeReturn({ eventId });
         setPhase("pack");
         if (result.emailWarning) {
@@ -433,12 +444,12 @@ export function RentalFulfillmentSheet({
         } else {
           onMessage?.("Return complete. Client notified.");
         }
-        if (stillMissing > 0) {
+        if (result.missingCount > 0) {
           notify.warning(
-            `${stillMissing} item${stillMissing === 1 ? "" : "s"} missing. Scan or mark them found here if they turn up.`,
+            `${result.missingCount} item${result.missingCount === 1 ? "" : "s"} missing. Scan or mark them found here if they turn up.`,
           );
-        } else {
-          onOpenChange(false);
+        } else if (!result.emailWarning) {
+          closeSheet();
         }
       }
     } catch (err) {
@@ -483,7 +494,7 @@ export function RentalFulfillmentSheet({
   }
 
   async function resolveAllRemaining() {
-    setReplacingUnit(null);
+    setReplaceTarget(null);
     setBusy(true);
     setLocalError(null);
     try {
@@ -503,28 +514,35 @@ export function RentalFulfillmentSheet({
   }
 
   async function skipSubstituteScan() {
-    if (!replacingUnit) return;
-    const target = replacingUnit;
-    setReplacingUnit(null);
+    if (!replaceTarget || busy) return;
+    const target = replaceTarget;
+    setBusy(true);
     try {
       await replaceOutboundUnit({ unitId: target._id });
+      setReplaceTarget(null);
       onMessage?.(`${target.label} marked replaced.`);
     } catch (err) {
       reportError(err);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function markFound(unitId: Id<"eventRentalUnits">, label: string) {
+    if (busy) return;
+    setBusy(true);
     try {
       await markMissingFound({ unitId });
       onMessage?.(`${label} marked found.`);
     } catch (err) {
       reportError(err);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function retireAsLost(missing: { inventoryItemId?: Id<"inventoryItems">; label: string; assetId?: string }) {
-    if (!missing.inventoryItemId) return;
+    if (!missing.inventoryItemId || busy) return;
     const name = missing.assetId ? `${missing.label} (${missing.assetId})` : missing.label;
     const confirmed = await dialog.confirm({
       title: `Retire ${name} as lost?`,
@@ -533,17 +551,20 @@ export function RentalFulfillmentSheet({
       destructive: true,
     });
     if (!confirmed) return;
+    setBusy(true);
     try {
       await retireItem({ id: missing.inventoryItemId, reason: "lost", includeContents: false });
       onMessage?.(`${name} retired as lost.`);
     } catch (err) {
       reportError(err);
+    } finally {
+      setBusy(false);
     }
   }
 
   function setOutbound(unit: OutboundUnit, status: "replace" | "no_tag" | "removed") {
     if (status === "replace") {
-      setReplacingUnit(unit);
+      setReplaceTarget(unit);
       return;
     }
     void setOutboundDisposition({ unitId: unit._id, status }).catch((err) =>
@@ -565,8 +586,8 @@ export function RentalFulfillmentSheet({
 
   const title = direction === "outbound" ? "Process delivery" : "Process return";
   const completeLabel = direction === "outbound" ? "Complete delivery" : "Complete return";
-  const scannerLabel = replacingUnit
-    ? `Scan what went instead of ${replacingUnit.label}`
+  const scannerLabel = replaceTarget
+    ? `Scan what went instead of ${replaceTarget.label}`
     : canLateAdd
       ? "Add a forgotten item"
       : canLateCheckIn
@@ -596,7 +617,11 @@ export function RentalFulfillmentSheet({
           </SheetHeader>
 
           <div className="flex min-h-0 flex-1 flex-col">
-            {!inProgress && !showReceipt && !showCompletedReturn ? (
+            {isLoading ? (
+              <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+            ) : null}
+
+            {!isLoading && !inProgress && !showReceipt && !showCompletedReturn ? (
               <div className="space-y-3 p-4">
                 {summary?.returnCompleted && direction === "return" ? (
                   <p className="text-sm text-muted-foreground">
@@ -680,14 +705,14 @@ export function RentalFulfillmentSheet({
                     </>
                   ) : null}
 
-                  {replacingUnit ? (
+                  {replaceTarget ? (
                     <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/50 px-3 py-2 text-sm">
                       <span className="min-w-0 truncate">Scan the substitute, or skip it.</span>
                       <div className="flex shrink-0 gap-1">
                         <Button type="button" size="sm" variant="outline" onClick={() => void skipSubstituteScan()}>
                           Skip scan
                         </Button>
-                        <Button type="button" size="sm" variant="ghost" onClick={() => setReplacingUnit(null)}>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setReplaceTarget(null)}>
                           Cancel
                         </Button>
                       </div>
@@ -701,6 +726,7 @@ export function RentalFulfillmentSheet({
                       disabled={busy}
                       autoFocus
                       label={scannerLabel}
+                      collapseCamera={isExceptions}
                     />
                   ) : null}
 
@@ -797,7 +823,7 @@ export function RentalFulfillmentSheet({
                                                 <DotsThreeIcon />
                                               </Button>
                                             </DropdownMenuTrigger>
-                                            <DropdownMenuContent align="end">
+                                            <DropdownMenuContent align="end" className="w-64">
                                               {OUTBOUND_OPTIONS.map((option) => (
                                                 <DropdownMenuItem
                                                   key={option.status}
@@ -909,7 +935,7 @@ export function RentalFulfillmentSheet({
                                     <DotsThreeIcon />
                                   </Button>
                                 </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
+                                <DropdownMenuContent align="end" className="w-64">
                                   {RETURN_OPTIONS.map((option) => (
                                     <DropdownMenuItem
                                       key={option.status}
@@ -1050,7 +1076,10 @@ export function RentalFulfillmentSheet({
                                 </span>
                               )}
                             </span>
-                            {canLateAdd && !unit.pullListItemId ? (
+                            {canLateAdd &&
+                            !unit.pullListItemId &&
+                            (unit.returnStatus ?? "pending") === "pending" &&
+                            !unit.damageReportId ? (
                               <Button
                                 type="button"
                                 size="sm"
@@ -1075,11 +1104,6 @@ export function RentalFulfillmentSheet({
                 <SheetFooter className="shrink-0 border-t bg-popover">
                   {inProgress ? (
                     <div className="flex w-full flex-col gap-2">
-                      {isExceptions && pendingCount === 0 ? (
-                        <p className="text-xs text-muted-foreground">
-                          Leftovers resolved. You can complete now.
-                        </p>
-                      ) : null}
                       {isExceptions && pendingCount > 0 ? (
                         <Button
                           type="button"

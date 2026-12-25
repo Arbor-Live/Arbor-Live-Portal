@@ -234,6 +234,40 @@ describe("leftovers", () => {
     expect(bare?.assetId).toBeUndefined();
   });
 
+  test("undoing a replace gives back the pull-list label, and so does switching it to removed", async () => {
+    const { staff, eventId } = await startedDelivery();
+    const stand = (await workspaceUnits(staff, eventId)).find((unit) => unit.label === "Mic stand")!;
+    await staff.mutation(api.eventRentalFulfillment.replaceOutboundUnit, { unitId: stand._id, raw: "99" });
+    expect((await workspaceUnits(staff, eventId)).find((unit) => unit._id === stand._id)?.label).toBe("SM57");
+
+    await staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: stand._id });
+    const undone = (await workspaceUnits(staff, eventId)).find((unit) => unit._id === stand._id)!;
+    expect(undone).toMatchObject({ label: "Mic stand", outboundStatus: "pending" });
+    expect(undone.assetId).toBeUndefined();
+
+    await staff.mutation(api.eventRentalFulfillment.replaceOutboundUnit, { unitId: stand._id, raw: "99" });
+    await staff.mutation(api.eventRentalFulfillment.setOutboundDisposition, {
+      unitId: stand._id,
+      status: "removed",
+    });
+    const removed = (await workspaceUnits(staff, eventId)).find((unit) => unit._id === stand._id)!;
+    expect(removed).toMatchObject({ label: "Mic stand", outboundStatus: "removed" });
+    expect(removed.assetId).toBeUndefined();
+  });
+
+  test("setOutboundDisposition still accepts replace as an untagged replacement", async () => {
+    const { staff, eventId } = await startedDelivery();
+    const unit = (await workspaceUnits(staff, eventId))[0]!;
+    await staff.mutation(api.eventRentalFulfillment.setOutboundDisposition, {
+      unitId: unit._id,
+      status: "replace",
+    });
+    const after = (await workspaceUnits(staff, eventId)).find((row) => row._id === unit._id)!;
+    expect(after.outboundStatus).toBe("replace");
+    expect(after.assetId).toBeUndefined();
+    expect(after.inventoryItemId).toBeUndefined();
+  });
+
   test("replace only applies to a unit that is still pending", async () => {
     const { staff, eventId } = await startedDelivery();
     await staff.mutation(api.eventRentalFulfillment.resolveRemainingOutbound, {
@@ -292,6 +326,46 @@ describe("late delivery add", () => {
     ).rejects.toThrow(/not in progress/);
   });
 
+  test("a late extra can't be undone once the return has touched it", async () => {
+    const { staff, t, eventId } = await deliveredWithTags();
+    const added = await staff.mutation(api.eventRentalFulfillment.addToCompletedOutbound, {
+      eventId,
+      raw: "99",
+    });
+    await staff.mutation(api.eventRentalFulfillment.startReturn, { eventId });
+
+    await staff.mutation(api.eventRentalFulfillment.scanReturnAsset, { eventId, raw: "99" });
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: added.unitId }),
+    ).rejects.toThrow(/return status/);
+
+    await staff.mutation(api.eventRentalFulfillment.undoReturnUnit, { unitId: added.unitId });
+    const reportId = await t.run(async (ctx) => {
+      const unit = await ctx.db.get(added.unitId);
+      const now = Date.now();
+      return await ctx.db.insert("damageReports", {
+        inventoryItemId: unit!.inventoryItemId!,
+        scope: "this_only",
+        scopedItemIds: [],
+        operability: "functional",
+        severity: 1,
+        status: "open",
+        reportedByUserId: "test",
+        reportedAt: now,
+        updatedAt: now,
+      });
+    });
+    await t.run((ctx) => ctx.db.patch(added.unitId, { damageReportId: reportId }));
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: added.unitId }),
+    ).rejects.toThrow(/return status/);
+
+    await t.run((ctx) => ctx.db.patch(added.unitId, { damageReportId: undefined }));
+    await staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: added.unitId });
+    const rented = await staff.query(api.eventRentalFulfillment.listRentedEquipment, { eventId });
+    expect(rented).toHaveLength(3);
+  });
+
   test("is refused once the return is completed", async () => {
     const { staff, eventId } = await deliveredWithTags();
     await staff.mutation(api.eventRentalFulfillment.startReturn, { eventId });
@@ -322,11 +396,12 @@ describe("return", () => {
       onlyUntagged: true,
     });
     expect(resolvedCount).toBe(3);
-    await staff.mutation(api.eventRentalFulfillment.completeReturn, { eventId });
+    const completedReturn = await staff.mutation(api.eventRentalFulfillment.completeReturn, { eventId });
 
     const ws = await staff.query(api.eventRentalFulfillment.getReturnWorkspace, { eventId });
     expect(ws?.status).toBe("completed");
     expect(ws?.units.every((unit) => unit.returnStatus === "no_tag")).toBe(true);
+    expect(completedReturn.missingCount).toBe(0);
     expect(ws?.missingUnits).toEqual([]);
   });
 
@@ -399,12 +474,13 @@ describe("missing units", () => {
       unitId: lost._id,
       status: "missing",
     });
-    await staff.mutation(api.eventRentalFulfillment.completeReturn, { eventId });
-    return { ...ctx, lost };
+    const completed = await staff.mutation(api.eventRentalFulfillment.completeReturn, { eventId });
+    return { ...ctx, lost, completed };
   }
 
   test("a completed return lists its missing units and flags the item", async () => {
-    const { staff, eventId, mic2, lost } = await returnedWithOneMissing();
+    const { staff, eventId, mic2, lost, completed } = await returnedWithOneMissing();
+    expect(completed.missingCount).toBe(1);
     const ws = await staff.query(api.eventRentalFulfillment.getReturnWorkspace, { eventId });
     expect(ws?.missingUnits).toEqual([
       expect.objectContaining({ unitId: lost._id, assetId: "2", retired: false }),
