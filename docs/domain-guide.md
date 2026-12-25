@@ -522,10 +522,9 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   included, so a cancelled day never claims a live day's share. Margin uses
   booked (finalized + approved) invoices only.
 - Insights receivables (`collectOpenReceivableRows`) are every approved,
-  unpaid invoice however old its event. They are classified the same way as
-  the Payments tab's rows (`collectPaymentRows`). The Payments tab only lists
-  events from the last 90 days (its reminder window), so Insights can show
-  older debt that the Payments tab doesn't.
+  unpaid invoice however old its event. The Payments tab (`collectPaymentRows`)
+  builds on the same rows, so the two agree on what is owed; it adds invoices
+  paid in the last 90 days.
 - **Event groups** (`eventSeries` table, `eventSeries.ts`): dated events that
   share setup and billing. `kind` is `recurring` (a series generated from a
   rule) or `multi_day` (a booking whose days share

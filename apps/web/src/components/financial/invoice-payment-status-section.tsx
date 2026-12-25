@@ -223,7 +223,12 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
 
         <div className="flex flex-wrap gap-2">
           {!details.paymentReceivedAt ? (
-            <Button type="button" size="sm" disabled={busy} onClick={() => payments.markReceived(invoiceId)}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || payments.busyInvoiceId === invoiceId}
+              onClick={() => payments.markReceived(invoiceId)}
+            >
               {details.paymentOpen ? "Mark payment received" : "Record payment anyway"}
             </Button>
           ) : payments.canUndo ? (
@@ -231,7 +236,7 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
               type="button"
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={busy || payments.busyInvoiceId === invoiceId}
               onClick={() => void payments.undoReceived(invoiceId, details.invoiceNumber)}
             >
               Undo received

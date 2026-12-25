@@ -72,7 +72,7 @@ function MarkReceivedForm({
   const [amountEdit, setAmountEdit] = useState<string | null>(null);
   const [reference, setReference] = useState("");
 
-  const amountText = amountEdit ?? (details ? String(details.amountDueUsd) : "");
+  const amountText = amountEdit ?? (details ? details.amountDueUsd.toFixed(2) : "");
   const amount = amountText.trim() === "" ? undefined : Number(amountText);
   const amountInvalid = amount !== undefined && (!Number.isFinite(amount) || amount < 0);
   const dateInvalid = !date || date > today;

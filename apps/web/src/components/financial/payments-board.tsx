@@ -239,6 +239,7 @@ export function PaymentsBoard() {
                             key={row.invoiceId}
                             data-testid={`payment-row-${row.invoiceId}`}
                             onOpen={() => setSelectedId(row.invoiceId)}
+                            stackActionsOnMobile
                             actions={
                               <>
                                 <div className="flex shrink-0 justify-end md:w-36">{primaryAction(item)}</div>
@@ -277,6 +278,7 @@ export function PaymentsBoard() {
                             }
                           >
                             <RowText
+                              wrapOnMobile
                               eyebrow={`Due ${formatDate(row.dueAt)} · ${row.clientContactName ?? row.clientEmail ?? "No contact"}`}
                               title={`${row.invoiceNumber} · ${row.eventTitle}`}
                               detail={

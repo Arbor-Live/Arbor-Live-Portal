@@ -25,6 +25,11 @@ function receivedAtFor(receivedDate: string | undefined, nowMs: number) {
   return Number.isFinite(midday) ? midday : nowMs;
 }
 
+/** What the server returns for a paid invoice: nothing left to be late on. */
+function paidFields(totalUsd: number) {
+  return { isOverdue: false, lateFeeUsd: 0, daysPastDue: 0, amountDueUsd: totalUsd };
+}
+
 export function optimisticMarkPaymentReceived(
   localStore: OptimisticLocalStore,
   args: { invoiceId: Id<"invoices">; receivedDate?: string; amountUsd?: number; reference?: string },
@@ -36,7 +41,7 @@ export function optimisticMarkPaymentReceived(
     const received: PaymentQueueRow = {
       ...existing,
       paymentReceivedAt: now,
-      isOverdue: false,
+      ...paidFields(existing.totalUsd),
     };
 
     for (const entry of localStore.getAllQueries(api.paymentProof.listByQueue)) {
@@ -59,7 +64,7 @@ export function optimisticMarkPaymentReceived(
       ...entry.value,
       items: entry.value.items.map((item) =>
         item.row.invoiceId === args.invoiceId
-          ? { group: "received" as const, row: { ...item.row, paymentReceivedAt: now, isOverdue: false } }
+          ? { group: "received" as const, row: { ...item.row, paymentReceivedAt: now, ...paidFields(item.row.totalUsd) } }
           : item,
       ),
     });
@@ -81,7 +86,7 @@ export function optimisticMarkPaymentReceived(
         paymentReceivedAt: now,
         paymentReceivedAmountUsd: args.amountUsd,
         paymentReceivedReference: args.reference,
-        isOverdue: false,
+        ...paidFields(details.totalUsd),
         canRecordProof: false,
       },
     );

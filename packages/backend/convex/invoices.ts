@@ -1213,6 +1213,8 @@ export const listEnriched = query({
         billingFinalizedAt: invoice.billingFinalizedAt,
         paymentStatus,
         daysPastDue,
+        // The previous frontend bundle reads this name; remove with `paymentProof.listBoard`.
+        daysOverdue: daysPastDue,
         managerName: invoice.managerName,
         issueDate: invoice.issueDate,
         totalUsd: invoice.totalUsd,

@@ -44,7 +44,7 @@ test.describe("payment tracking clarity", () => {
 
     const dialog = page.getByTestId("mark-received-dialog");
     await expect(dialog.getByLabel("Received on")).not.toHaveValue("");
-    await expect(dialog.getByLabel("Amount received (USD)")).toHaveValue("525");
+    await expect(dialog.getByLabel("Amount received (USD)")).toHaveValue("525.00");
     await dialog.getByLabel("Method or reference").fill("ASSU ePay 24278");
     await dialog.getByTestId("mark-received-confirm").click();
 

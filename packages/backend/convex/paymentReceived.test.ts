@@ -229,6 +229,9 @@ describe("undoPaymentReceived", () => {
 describe("Payments tab membership", () => {
   async function boardGroups(t: Test, user: TestUser) {
     const { items: board } = await asUser(t, user).query(api.paymentProof.listPaymentsBoard, {});
+    const numbers = board.map((item) => item.row.invoiceNumber);
+    // A duplicated row would collapse in the lookup below, so count them first.
+    expect(new Set(numbers).size).toBe(numbers.length);
     return Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]));
   }
 
@@ -246,7 +249,9 @@ describe("Payments tab membership", () => {
     await seedInvoice(t, { number: "UNAPPROVED", approval: "pending", status: "draft" });
     await seedInvoice(t, { number: "VOID", status: "void", dueDaysAgo: 10 });
 
-    expect(await boardGroups(t, staff)).toEqual({
+    const groups = await boardGroups(t, staff);
+    expect(Object.keys(groups)).toHaveLength(7);
+    expect(groups).toEqual({
       WAITING: "pending",
       "PAST-DUE": "pending",
       OVERDUE: "overdue",
@@ -270,5 +275,59 @@ describe("Payments tab membership", () => {
     expect(row("PAST-DUE")).toMatchObject({ daysPastDue: 10, amountDueUsd: 500, isOverdue: false });
     expect(row("OVERDUE")).toMatchObject({ daysPastDue: 40, amountDueUsd: 525, lateFeeUsd: 25, isOverdue: true });
     expect(row("NOT-OPEN")).toMatchObject({ paymentOpen: false, amountDueUsd: 500 });
+  });
+});
+
+describe("amounts and paid invoices on the board", () => {
+  async function row(t: Test, user: TestUser, number: string) {
+    const { items } = await asUser(t, user).query(api.paymentProof.listPaymentsBoard, {});
+    return items.find((item) => item.row.invoiceNumber === number)!.row;
+  }
+
+  test("rounds the amount due to whole cents, so the prefill has no float drift", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    // 100.02 + 50 is 150.01999999999998 in floating point.
+    await seedInvoice(t, { number: "DRIFT", dueDaysAgo: 65, totalUsd: 100.02 });
+    const drift = await row(t, staff, "DRIFT");
+    expect(drift.lateFeeUsd).toBe(50);
+    expect(drift.amountDueUsd).toBe(150.02);
+    expect(String(drift.amountDueUsd)).toBe("150.02");
+  });
+
+  test("a paid invoice shows no late fee, no days past due and no overdue state", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    // Due 100 days ago and paid 10 days ago: three late fees would otherwise be showing.
+    await seedInvoice(t, { number: "PAID-LATE", dueDaysAgo: 100, paidDaysAgo: 10, totalUsd: 400 });
+    const paid = await row(t, staff, "PAID-LATE");
+    expect(paid).toMatchObject({
+      lateFeeUsd: 0,
+      daysPastDue: 0,
+      isOverdue: false,
+      amountDueUsd: 400,
+    });
+    const details = await asUser(t, staff).query(api.paymentProof.getByInvoiceId, {
+      invoiceId: (await t.run((ctx) => ctx.db.query("invoices").collect())).find((i) => i.invoiceNumber === "PAID-LATE")!._id,
+    });
+    expect(details).toMatchObject({ lateFeeUsd: 0, daysPastDue: 0, isOverdue: false, status: "payment_received" });
+    expect(await asUser(t, staff).query(api.paymentProof.listByQueue, { queue: "overdue" })).toEqual([]);
+  });
+});
+
+describe("listBoard for the previous frontend bundle", () => {
+  test("is a bare array that files not-open estimates as waiting", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    await seedInvoice(t, { number: "WAITING", dueDaysAgo: -10, eventStartsInDays: -5 });
+    await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: -30, eventStartsInDays: 20 });
+
+    const board = await asUser(t, staff).query(api.paymentProof.listBoard, {});
+    expect(Array.isArray(board)).toBe(true);
+    expect(board).toHaveLength(2);
+    expect(Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]))).toEqual({
+      WAITING: "pending",
+      "NOT-OPEN": "pending",
+    });
   });
 });

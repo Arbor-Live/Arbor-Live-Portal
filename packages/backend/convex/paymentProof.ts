@@ -282,6 +282,9 @@ async function buildInvoicePaymentDetails(
   const late = dueAt ? computeLateFeeSummary(dueAt, nowMs) : { lateFeeUsd: 0, isOverdue: false };
   const standing = computeDueStanding(invoice, event, nowMs);
   const paymentOpen = isPaymentOpen(invoice, activeSubmission);
+  // Once paid there is nothing left to be late on, however long ago it was due.
+  const paid = Boolean(invoice.paymentReceivedAt);
+  const lateFeeUsd = paid ? 0 : late.lateFeeUsd;
 
   let status: "payment_received" | "proof_submitted" | "payment_pending" | "overdue";
   if (invoice.paymentReceivedAt) {
@@ -308,11 +311,12 @@ async function buildInvoicePaymentDetails(
     status,
     totalUsd: invoice.totalUsd,
     dueAt,
-    lateFeeUsd: late.lateFeeUsd,
-    isOverdue: late.isOverdue,
-    daysPastDue: standing.daysPastDue,
+    lateFeeUsd,
+    isOverdue: !paid && late.isOverdue,
+    daysPastDue: paid ? 0 : standing.daysPastDue,
     paymentOpen,
-    amountDueUsd: invoice.totalUsd + (paymentOpen ? late.lateFeeUsd : 0),
+    // Display and prefill only: whole cents so a sum like 100.02 + 50 doesn't print 150.01999999999998.
+    amountDueUsd: Math.round((invoice.totalUsd + (paymentOpen ? lateFeeUsd : 0)) * 100) / 100,
     paymentReceivedAt: invoice.paymentReceivedAt,
     paymentReceivedAmountUsd: invoice.paymentReceivedAmountUsd,
     paymentReceivedReference: invoice.paymentReceivedReference,
@@ -477,7 +481,10 @@ export const listBoard = query({
   returns: v.array(paymentBoardItemValidator),
   handler: async (ctx) => {
     await requireArborInternalContext(ctx);
-    return (await buildPaymentBoard(ctx)).items;
+    // That bundle has no "not open yet" group, so it would drop those invoices; it files them as waiting.
+    return (await buildPaymentBoard(ctx)).items.map((item) =>
+      item.group === "not_open" ? { ...item, group: "pending" as const } : item,
+    );
   },
 });
 
