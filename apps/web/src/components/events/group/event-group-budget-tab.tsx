@@ -77,7 +77,7 @@ export function EventGroupBudgetTab({
   /** Reports unsaved budget edits (the group page marks the tab). */
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { groupId, data, kind } = useEventGroup();
+  const { groupId, data, kind, dirtyTabs } = useEventGroup();
   const router = useRouter();
   const shell = useSessionShell();
   const viewer = useSessionViewer();
@@ -102,6 +102,8 @@ export function EventGroupBudgetTab({
   }, [series, costsForm]);
 
   const costsDirty = costsForm.formState.isDirty;
+  // Creating a quote leaves the page, which would drop edits on any tab.
+  const hasUnsavedEdits = costsDirty || dirtyTabs.size > 0;
   useEffect(() => {
     onDirtyChange?.(costsDirty);
   }, [costsDirty, onDirtyChange]);
@@ -221,19 +223,24 @@ export function EventGroupBudgetTab({
                     : `${linkedInvoiceNumber} is void.`}
               </p>
               {canCreateQuote && quoteStart?.kind === "request" ? (
-                <Button type="button" size="sm" asChild data-testid="create-quote-from-request">
-                  <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
+                hasUnsavedEdits ? (
+                  <Button type="button" size="sm" disabled data-testid="create-quote-from-request">
                     <ReceiptIcon />
                     Create quote from the booking request
-                  </Link>
-                </Button>
+                  </Button>
+                ) : (
+                  <Button type="button" size="sm" asChild data-testid="create-quote-from-request">
+                    <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
+                      <ReceiptIcon />
+                      Create quote from the booking request
+                    </Link>
+                  </Button>
+                )
               ) : canCreateQuote && quoteStart?.kind === "create" ? (
-                <>
-                  <CreateQuoteButton eventId={quoteStart.eventId as Id<"events">} disabled={costsDirty} />
-                  {costsDirty ? (
-                    <span className="text-xs text-muted-foreground">Save your changes first.</span>
-                  ) : null}
-                </>
+                <CreateQuoteButton eventId={quoteStart.eventId as Id<"events">} disabled={hasUnsavedEdits} />
+              ) : null}
+              {canCreateQuote && hasUnsavedEdits && quoteStart && quoteStart.kind !== "link" ? (
+                <span className="text-xs text-muted-foreground">Save your changes first.</span>
               ) : null}
             </div>
           ) : (

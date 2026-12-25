@@ -825,12 +825,15 @@ Update `YEARS` there when the Registrar publishes new dates.
   lines from the Run of Show and artist lines from the lineup. On a quote
   with no stored line items those lines are unsaved: an unsent draft
   autosaves them, and any other quote shows unsaved changes. So a quote just
-  created from an event, a series or a booking request lists and sends with
-  what the editor shows. A quote with stored lines opens clean, as before.
+  created from an event lists and sends with what the editor shows. A quote
+  with stored lines, or a void one, opens clean, as before. A booking
+  request's quote can name a client with no host group; saving keeps that
+  name until staff pick a host.
 - **Which acts the editor fills in.** For a quote with no artist line yet, an
   act on the lineup gets a line at its booking price when it holds a
   position, the position has a price, no other invoice has a line for that
-  position, and its payout (unless paid) is at that price. Every other act
+  position (void invoices don't count, so the quote replacing a void one gets
+  the act), and its payout (unless paid) is at that price. Every other act
   stays an open position on the bill, which staff price with a click. So a
   line nobody chose never sets a price, seats an act, clears a payout
   signature or bills an act twice.

@@ -207,10 +207,15 @@ export function pullListNotOnQuote(args: { daysWithPullListGear: number; equipme
  * The signature the editor treats as saved once its inputs have loaded, or
  * null while that can't be known. A quote stored with no line items has
  * nothing saved: whatever its link fills in, or staff type, is unsaved. A
- * quote with stored lines opens clean on what the editor rebuilt from them.
+ * quote with stored lines, or a void one, opens clean on what the editor
+ * rebuilt.
  */
-export function savedBaselineSignature(args: { storedLineCount: number; payloadSignature: string | null }) {
-  return args.storedLineCount === 0 ? "" : args.payloadSignature;
+export function savedBaselineSignature(args: {
+  storedLineCount: number;
+  isVoid: boolean;
+  payloadSignature: string | null;
+}) {
+  return args.storedLineCount === 0 && !args.isVoid ? "" : args.payloadSignature;
 }
 
 /** An act on a linked event's lineup, as the quote editor reads it. */
@@ -603,6 +608,8 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
 
 type HostGroup = { _id: string; name: string; type: "vso" | "house" | "department" | "individual" };
 type HostContact = { _id: string; firstName: string; lastName: string };
+/** The client the stored quote names. A booking request's quote can name one with no host group. */
+type StoredClient = { groupId?: string; clientGroupName?: string; clientGroupType?: HostGroup["type"] };
 
 /**
  * The full `createDraft` / `updateDraft` payload, or null when the quote can't
@@ -614,10 +621,13 @@ export function buildInvoicePayload(
   lineItems: InvoiceLineItemInput[],
   groups: HostGroup[] | undefined,
   contacts: HostContact[] | undefined,
+  stored?: StoredClient,
 ) {
   if (!fields.managerUserId || !fields.managerName.trim()) return null;
   if (!lineItems.length) return null;
   const hostGroup = (groups ?? []).find((group) => group._id === fields.groupId);
+  // A client named without a host group keeps its name until staff pick a host.
+  const namedClient = !fields.groupId && !stored?.groupId ? stored : undefined;
   const hostContact = (contacts ?? []).find((contact) => contact._id === fields.contactId);
   return {
     issueDate: fields.issueDate,
@@ -627,8 +637,8 @@ export function buildInvoicePayload(
     managerEmail: fields.managerEmail || undefined,
     groupId: fields.groupId ? (fields.groupId as Id<"invoiceGroups">) : undefined,
     contactId: fields.contactId ? (fields.contactId as Id<"invoiceContacts">) : undefined,
-    clientGroupName: hostGroup?.name,
-    clientGroupType: hostGroup?.type,
+    clientGroupName: hostGroup?.name ?? namedClient?.clientGroupName,
+    clientGroupType: hostGroup?.type ?? namedClient?.clientGroupType,
     clientContactName: hostContact
       ? formatContactFullName(hostContact.firstName, hostContact.lastName)
       : undefined,

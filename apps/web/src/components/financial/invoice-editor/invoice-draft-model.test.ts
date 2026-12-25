@@ -5,7 +5,9 @@ import {
   adoptServerArtistChanges,
   artistRowsFromLineup,
   buildInvoiceLineItems,
+  buildInvoicePayload,
   crewLineRateUsd,
+  emptyDraftFields,
   emptyDraftLines,
   layoutArtistBill,
   pullListNotOnQuote,
@@ -98,6 +100,12 @@ describe("layoutArtistBill", () => {
     expect(layoutArtistBill([], [position("headliner", ["other"])], "inv")).toEqual([]);
   });
 
+  it("shows a void quote its own line, though the position no longer lists it", () => {
+    expect(layoutArtistBill([{ needId: "headliner" }], [position("headliner")], "void-quote")).toEqual([
+      { kind: "line", idx: 0 },
+    ]);
+  });
+
   it("shows a position this quote stopped pricing as open again", () => {
     expect(layoutArtistBill([], [position("headliner", ["inv"])], "inv")).toEqual([
       { kind: "open", position: expect.objectContaining({ needId: "headliner" }) },
@@ -148,23 +156,63 @@ describe("buildInvoiceLineItems", () => {
   });
 });
 
+describe("buildInvoicePayload client name", () => {
+  const fields = { ...emptyDraftFields("2026-12-25"), managerUserId: "manager", managerName: "Sam Staff" };
+  const lineItems = [{ section: "fee" as const, order: 0, label: "Load-in", quantity: 1, rateUsd: 50 }];
+  const groups = [{ _id: "g1", name: "Chess Club", type: "vso" as const }];
+  const individual = { clientGroupName: "Jane Doe", clientGroupType: "individual" as const };
+  const client = (payload: ReturnType<typeof buildInvoicePayload>) => [
+    payload?.groupId,
+    payload?.clientGroupName,
+    payload?.clientGroupType,
+  ];
+
+  it("keeps the client a booking request named when the quote has no host", () => {
+    expect(client(buildInvoicePayload(fields, lineItems, groups, [], individual))).toEqual([
+      undefined,
+      "Jane Doe",
+      "individual",
+    ]);
+  });
+
+  it("takes the host staff pick over the stored name", () => {
+    expect(client(buildInvoicePayload({ ...fields, groupId: "g1" }, lineItems, groups, [], individual))).toEqual([
+      "g1",
+      "Chess Club",
+      "vso",
+    ]);
+  });
+
+  it("sends no client when staff clear a stored host, or the quote never named one", () => {
+    const hosted = { groupId: "g1", clientGroupName: "Chess Club", clientGroupType: "vso" as const };
+    expect(client(buildInvoicePayload(fields, lineItems, groups, [], hosted))).toEqual([undefined, undefined, undefined]);
+    expect(client(buildInvoicePayload(fields, lineItems, groups, []))).toEqual([undefined, undefined, undefined]);
+  });
+});
+
 describe("savedBaselineSignature", () => {
   const payloadSignature = '{"lineItems":[1]}';
+  const live = { isVoid: false };
 
   it("is empty for a quote stored with no lines, so what the link fills in is unsaved", () => {
-    expect(savedBaselineSignature({ storedLineCount: 0, payloadSignature })).toBe("");
+    expect(savedBaselineSignature({ storedLineCount: 0, ...live, payloadSignature })).toBe("");
   });
 
   it("is empty and ready for a quote stored with no lines even when no payload can be built yet", () => {
-    expect(savedBaselineSignature({ storedLineCount: 0, payloadSignature: null })).toBe("");
+    expect(savedBaselineSignature({ storedLineCount: 0, ...live, payloadSignature: null })).toBe("");
   });
 
   it("is what the editor rebuilt for a quote with stored lines, as before", () => {
-    expect(savedBaselineSignature({ storedLineCount: 3, payloadSignature })).toBe(payloadSignature);
+    expect(savedBaselineSignature({ storedLineCount: 3, ...live, payloadSignature })).toBe(payloadSignature);
   });
 
   it("waits for a payload on a quote with stored lines, as before", () => {
-    expect(savedBaselineSignature({ storedLineCount: 3, payloadSignature: null })).toBeNull();
+    expect(savedBaselineSignature({ storedLineCount: 3, ...live, payloadSignature: null })).toBeNull();
+  });
+
+  it("is what the editor rebuilt for a void quote with no lines, so it never opens as unsaved", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature })).toBe(payloadSignature);
+    expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature: null })).toBeNull();
   });
 });
 

@@ -627,14 +627,14 @@ export function useInvoiceDraft({
   }
 
   function buildPayload() {
-    return buildInvoicePayload(fields, buildLineItems(), groups, contacts);
+    return buildInvoicePayload(fields, buildLineItems(), groups, contacts, invoiceData?.invoice);
   }
 
   const draftSignature = useMemo(() => {
     const payload = buildPayload();
     return payload ? JSON.stringify(payload) : "";
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately not on the catalog lookups; see the hook doc
-  }, [fields, lines, groups, contacts]);
+  }, [fields, lines, groups, contacts, invoiceData?.invoice]);
 
   const isDraftDirty =
     editorBaselineReady && invoiceFieldsHydrated && draftSignature !== "" && draftSignature !== lastSavedSignature;
@@ -730,6 +730,7 @@ export function useInvoiceDraft({
     const payload = buildPayload();
     const baseline = savedBaselineSignature({
       storedLineCount: invoiceData?.lineItems.length ?? 0,
+      isVoid: invoiceData?.invoice?.status === "void",
       payloadSignature: payload ? JSON.stringify(payload) : null,
     });
     if (baseline === null) return;

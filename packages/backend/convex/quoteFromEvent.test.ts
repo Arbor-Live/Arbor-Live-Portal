@@ -642,6 +642,81 @@ for (const payoutBefore of ["none", "signed at the agreed price"] as const) {
   });
 }
 
+test("a void quote's line doesn't keep the act off the quote that replaces it", async () => {
+  vi.useFakeTimers();
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const eventId = await seedEvent(t);
+  const needId = await t.run(async (ctx) =>
+    ctx.db.insert("eventArtistNeeds", {
+      eventId,
+      label: "Headliner",
+      status: "open",
+      price: { pricingMode: "fixed_total", totalUsd: 500 },
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  const band = await createOrg(t, { type: "band" });
+  await staff.mutation(api.eventBands.addParticipation, {
+    eventId,
+    organizationId: band.organizationId,
+    role: "headliner",
+    needId,
+  });
+  const saveActLine = async (id: Id<"invoices">) => {
+    const invoice = await invoiceOf(t, id);
+    await staff.mutation(api.invoices.updateDraft, {
+      id,
+      issueDate: invoice.issueDate,
+      dueDate: invoice.dueDate,
+      managerUserId: invoice.managerUserId,
+      managerName: invoice.managerName,
+      equipmentPricingMode: invoice.equipmentPricingMode,
+      crewRateMode: "normal",
+      discountType: "amount",
+      discountValue: 0,
+      lineItems: [
+        {
+          section: "artist",
+          order: 0,
+          label: band.name,
+          quantity: 1,
+          rateUsd: 500,
+          organizationId: band.organizationId,
+          eventId,
+          needId,
+        },
+      ],
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  };
+  const position = async () =>
+    (await staff.query(api.eventArtistNeeds.listNeedStatusForEvents, { eventIds: [eventId] })).find(
+      (row) => row.needId === needId,
+    );
+
+  const first = await staff.mutation(api.invoices.createDraftForEvent, { eventId, ...MANAGER });
+  await saveActLine(first.id);
+  expect((await position())?.invoiceIds).toEqual([first.id]);
+
+  await staff.mutation(api.invoices.voidInvoice, { id: first.id });
+  const replacement = await staff.mutation(api.invoices.createDraftForEvent, { eventId, ...MANAGER });
+
+  // The void quote keeps its line, and no longer counts as billing the position:
+  // the editor fills the act in at its price on the replacement.
+  expect((await linesOf(t, first.id)).map((line) => line.needId)).toEqual([needId]);
+  expect(await position()).toMatchObject({
+    invoiceIds: [],
+    actOrganizationId: band.organizationId,
+    price: { pricingMode: "fixed_total", totalUsd: 500 },
+  });
+
+  await saveActLine(replacement.id);
+  expect((await position())?.invoiceIds).toEqual([replacement.id]);
+});
+
 test("a booking's quote leaves cancelled days off, and no day is lost or left on a missing booking", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);

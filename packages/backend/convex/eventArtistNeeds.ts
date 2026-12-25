@@ -193,7 +193,7 @@ export const listNeedStatusForEvents = query({
       actName?: string;
       /** Filled by an act that isn't on the platform. */
       external: boolean;
-      /** Invoices with an artist line standing for this position. */
+      /** Invoices, void ones left out, with an artist line standing for this position. */
       invoiceIds: Id<"invoices">[];
       /** The booking's price, which a new quote line starts from. */
       price: Doc<"eventArtistNeeds">["price"] | null;
@@ -210,6 +210,13 @@ export const listNeedStatusForEvents = query({
           .query("invoiceLineItems")
           .withIndex("by_needId", (q) => q.eq("needId", slot._id))
           .take(10);
+        // A void quote keeps its lines but bills nothing, so its replacement
+        // can price the position (as in `quoteLinesForPosition`).
+        const invoiceIds: Id<"invoices">[] = [];
+        for (const invoiceId of new Set(lines.map((line) => line.invoiceId))) {
+          const invoice = await ctx.db.get(invoiceId);
+          if (invoice && invoice.status !== "void") invoiceIds.push(invoiceId);
+        }
         out.push({
           eventId,
           needId: slot._id,
@@ -220,7 +227,7 @@ export const listNeedStatusForEvents = query({
           actOrganizationId: act?.organizationId,
           actName: act ? await nameFor(ctx, act.organizationId) : external,
           external: Boolean(external),
-          invoiceIds: [...new Set(lines.map((line) => line.invoiceId))],
+          invoiceIds,
           price: slot.price ?? null,
         });
       }
