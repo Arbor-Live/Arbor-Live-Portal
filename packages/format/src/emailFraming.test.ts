@@ -142,7 +142,7 @@ describe("sign-offs the email already has", () => {
 });
 
 it("stays quick on long pastes", () => {
-  const started = performance.now();
+  const started = Date.now();
   for (const text of [
     `Thanks${" ".repeat(5000)}for that. And more.`,
     `Hi Alex${" ".repeat(5000)}x`,
@@ -151,7 +151,7 @@ it("stays quick on long pastes", () => {
   ]) {
     doubled(text);
   }
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(Date.now() - started).toBeLessThan(1000);
 });
 
 it("finds both ends of the message at once", () => {
