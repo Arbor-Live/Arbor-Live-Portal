@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -482,7 +482,8 @@ function InvoiceWorkflowStrip({
   const regeneratePublicApprovalToken = useMutation(api.invoices.regeneratePublicApprovalToken);
   const resetApprovalToPending = useMutation(api.invoices.resetApprovalToPending);
   const sendRevisedQuote = useMutation(api.invoices.sendRevisedQuote);
-  const [replySheet, setReplySheet] = useState({ open: false, key: 0 });
+  const wantsReply = useSearchParams().get("reply") === "1";
+  const [replySheet, setReplySheet] = useState({ open: wantsReply, key: 0 });
   const [sendingReply, setSendingReply] = useState(false);
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;

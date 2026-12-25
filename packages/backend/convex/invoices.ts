@@ -1402,6 +1402,36 @@ export const getPublicQuoteByToken = query({
   },
 });
 
+/**
+ * Why a quote link shows nothing: the quote was cancelled. Only a standalone
+ * quote's own live link answers, and only with who to contact.
+ */
+export const getVoidedQuoteNoticeByToken = query({
+  args: { token: v.string() },
+  returns: v.union(
+    v.object({
+      invoiceNumber: v.string(),
+      manager: v.object({ name: v.string(), email: v.optional(v.string()) }),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const invoice = await ctx.db
+      .query("invoices")
+      .withIndex("by_publicApprovalToken", (q) => q.eq("publicApprovalToken", args.token))
+      .unique();
+    if (!invoice || invoice.status !== "void" || invoice.sourceEventRequestId) return null;
+    if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) return null;
+    return {
+      invoiceNumber: invoice.invoiceNumber,
+      manager: {
+        name: invoice.managerName,
+        ...(invoice.managerEmail ? { email: invoice.managerEmail } : {}),
+      },
+    };
+  },
+});
+
 export const recordPublicQuoteView = mutation({
   args: { token: v.string() },
   returns: v.null(),

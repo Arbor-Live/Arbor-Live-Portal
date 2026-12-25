@@ -1,0 +1,144 @@
+import { describe, expect, test } from "vitest";
+import { derivePortalNextSteps } from "@/components/public/public-portal-next-steps";
+import {
+  deriveLifecycleSteps,
+  derivePortalPhase,
+  type PortalPhase,
+  type PortalProgressInput,
+} from "./portal-progress";
+
+const base: PortalProgressInput = {
+  declined: false,
+  finalized: false,
+  quoteReady: true,
+  approvalStatus: "approved",
+  payment: { canSubmit: false, submitted: false, received: false },
+  eventEnded: false,
+};
+
+const STATES: Array<{ phase: PortalPhase; input: PortalProgressInput }> = [
+  { phase: "declined", input: { ...base, declined: true } },
+  { phase: "finalized", input: { ...base, finalized: true } },
+  { phase: "quote_prep", input: { ...base, quoteReady: false, approvalStatus: "pending" } },
+  { phase: "quote_review", input: { ...base, approvalStatus: "pending" } },
+  { phase: "changes_requested", input: { ...base, approvalStatus: "changes_requested" } },
+  { phase: "payment_pending", input: base },
+  {
+    phase: "payment_after_event",
+    input: { ...base, payment: { ...base.payment, awaitingFinal: true } },
+  },
+  { phase: "payment_open", input: { ...base, payment: { ...base.payment, canSubmit: true } } },
+  {
+    phase: "payment_verifying",
+    input: { ...base, payment: { ...base.payment, canSubmit: true, submitted: true } },
+  },
+  { phase: "paid", input: { ...base, payment: { ...base.payment, received: true } } },
+];
+
+function summary(input: PortalProgressInput) {
+  return deriveLifecycleSteps(input).map(
+    (step) => `${step.key}:${step.complete ? "done" : step.active ? "active" : "todo"}`,
+  );
+}
+
+describe("derivePortalPhase", () => {
+  test.each(STATES)("$phase", ({ phase, input }) => {
+    expect(derivePortalPhase(input)).toBe(phase);
+  });
+});
+
+describe("deriveLifecycleSteps", () => {
+  test("a declined request ends on the declined step", () => {
+    expect(summary(STATES[0]!.input)).toEqual(["declined:done"]);
+  });
+
+  test("a voided quote finalizes the request", () => {
+    expect(summary(STATES[1]!.input)).toEqual(["submitted:done", "voided:done"]);
+  });
+
+  test("while the quote is prepared, preparing is the active step", () => {
+    expect(summary(STATES[2]!.input)).toEqual([
+      "submitted:done",
+      "quote:active",
+      "approved:todo",
+      "event:todo",
+      "payment:todo",
+    ]);
+  });
+
+  test("a quote waiting on the client is the active step", () => {
+    expect(summary(STATES[3]!.input)).toEqual([
+      "submitted:done",
+      "quote:active",
+      "approved:todo",
+      "event:todo",
+      "payment:todo",
+    ]);
+    expect(deriveLifecycleSteps(STATES[3]!.input)[1]!.label).toBe("Quote ready for your review");
+  });
+
+  test("requested changes make revising the active step and leave approval undone", () => {
+    const steps = deriveLifecycleSteps(STATES[4]!.input);
+    expect(summary(STATES[4]!.input)).toEqual([
+      "submitted:done",
+      "quote:done",
+      "changes:active",
+      "approved:todo",
+      "event:todo",
+      "payment:todo",
+    ]);
+    expect(steps.find((step) => step.key === "changes")?.label).toBe(
+      "Changes requested, we're revising",
+    );
+  });
+
+  test("an approved quote moves on to the event, with payment waiting", () => {
+    expect(summary(STATES[5]!.input)).toEqual([
+      "submitted:done",
+      "quote:done",
+      "approved:done",
+      "event:active",
+      "payment:todo",
+    ]);
+  });
+
+  test("an estimate keeps payment waiting until after the event", () => {
+    const steps = deriveLifecycleSteps(STATES[6]!.input);
+    expect(steps.at(-1)).toMatchObject({
+      label: "Payment opens after the event",
+      complete: false,
+      active: false,
+    });
+  });
+
+  test("open and verifying payment make payment active", () => {
+    expect(summary(STATES[7]!.input).at(-1)).toBe("payment:active");
+    expect(summary(STATES[8]!.input).at(-1)).toBe("payment:active");
+    expect(deriveLifecycleSteps(STATES[8]!.input).at(-1)?.label).toBe(
+      "Payment submitted, verifying",
+    );
+  });
+
+  test("a paid quote after the event completes every step", () => {
+    const input = { ...STATES[9]!.input, eventEnded: true };
+    expect(summary(input)).toEqual([
+      "submitted:done",
+      "quote:done",
+      "approved:done",
+      "event:done",
+      "payment:done",
+    ]);
+  });
+});
+
+describe("one source for the lifecycle card and the notifications", () => {
+  test.each(STATES)("$phase agrees on whether the client is waiting on us", ({ input }) => {
+    const waitingOnUs = derivePortalNextSteps({ ...input, feedbackSubmitted: false }).some(
+      (step) => step.key === "quote-changes" || step.key === "quote-prep",
+    );
+    const lifecycleSaysRevising = deriveLifecycleSteps(input).some(
+      (step) => (step.key === "changes" || step.key === "quote") && step.active && !step.label.includes("review"),
+    );
+    expect(lifecycleSaysRevising).toBe(waitingOnUs);
+  });
+});

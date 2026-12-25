@@ -32,65 +32,12 @@ import { PublicStaffDashboardLinks } from "@/components/public/public-staff-dash
 import { PublicEventPosterSection } from "@/components/public/public-event-poster-section";
 import { PublicEventArtists } from "@/components/public/public-artist-card";
 import { formatDateTime } from "@/lib/format";
+import { deriveLifecycleSteps, type PortalProgressInput } from "@/lib/portal-progress";
 import { ARBOR_CONTACT_EMAIL } from "@/lib/landing-content";
 import type {
   PublicPaymentContactsFormValues,
   PublicQuoteApprovalFormValues,
 } from "@/lib/validations/crew-availability";
-
-type LifecycleStep = {
-  key: string;
-  label: string;
-  complete: boolean;
-  active: boolean;
-};
-
-function buildLifecycleSteps(request: {
-  status: string;
-  quote?: {
-    status: "draft" | "finalized" | "void";
-    readyForClientReview: boolean;
-    clientApprovalStatus: "pending" | "approved" | "changes_requested";
-  };
-}): LifecycleStep[] {
-  if (request.status === "declined") {
-    return [{ key: "declined", label: "Request declined", complete: true, active: true }];
-  }
-
-  if (request.quote?.status === "void") {
-    return [
-      { key: "submitted", label: "Request received", complete: true, active: false },
-      { key: "voided", label: "Quote voided — request finalized", complete: true, active: true },
-    ];
-  }
-
-  const quoteReady = request.quote?.readyForClientReview ?? false;
-  const quoteApproved = request.quote?.clientApprovalStatus === "approved";
-
-  return [
-    {
-      key: "submitted",
-      label: "Request received",
-      complete: true,
-      active: request.status === "submitted",
-    },
-    {
-      key: "quote",
-      label: quoteReady ? "Quote ready for your review" : "Quote being prepared",
-      complete: quoteReady || quoteApproved,
-      active:
-        (request.status === "action_required" || request.status === "in_review") &&
-        !quoteReady &&
-        !quoteApproved,
-    },
-    {
-      key: "approved",
-      label: "Quote approved — logistics planning",
-      complete: quoteApproved,
-      active: (quoteReady || request.status === "pending_client") && !quoteApproved,
-    },
-  ];
-}
 
 export function PublicRequestLifecycleClient({ token }: { token: string }) {
   const request = useQuery(api.eventRequests.getPublicRequestByToken, { token });
@@ -151,7 +98,6 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     );
   }
 
-  const lifecycleSteps = buildLifecycleSteps(request);
   const isDeclined = request.status === "declined";
   const isQuoteVoided = request.quote?.status === "void";
   const isFinalized = isDeclined || isQuoteVoided;
@@ -176,7 +122,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
       ),
   );
 
-  const steps = derivePortalNextSteps({
+  const progress: PortalProgressInput = {
     declined: isDeclined,
     finalized: isQuoteVoided,
     quoteReady: Boolean(quoteData),
@@ -189,6 +135,10 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
       final: Boolean(quoteData?.invoice.billingFinalizedAt),
     },
     eventEnded,
+  };
+  const lifecycleSteps = deriveLifecycleSteps(progress);
+  const steps = derivePortalNextSteps({
+    ...progress,
     eventTitle: linkedEvent?.title ?? request.eventName ?? undefined,
     feedbackSubmitted,
     albumShareUrl: feedbackStatus?.albumShareUrl,

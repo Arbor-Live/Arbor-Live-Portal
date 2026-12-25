@@ -3,7 +3,13 @@ import { syncMultiDayGroupForInvoice, syncMultiDayGroupsForInvoices } from "./li
 import { pacificDateAndTimeToMs, pacificDayIndexFromAnchor } from "@arbor/format";
 import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import {
+  clientApprovalStatusValue,
+  clientChangeRequestValue,
+  openClientChangeRequest,
+  type ClientChangeRequest,
+} from "./lib/clientChangeRequest";
 import { getUserId, requireArborInternalContext, requireAuth, findAuthUsersByIds } from "./lib/auth";
 import { normalizeEventStatus } from "./lib/eventStatus";
 import { createDraftInvoiceFromBookingRequest, mapGroupTypeToSponsor, mapSponsorTypeToGroupType, NON_STANFORD_INDIVIDUAL_SPONSOR_TYPE, provisionBillingProfileFromRequest } from "./lib/bookingRequestQuote";
@@ -197,6 +203,27 @@ const publicRequestShape = {
     }),
   ),
 };
+
+/**
+ * Where the client stands on the linked quote, for staff lists and the detail
+ * page: the approval state, and what they asked for if they asked for changes.
+ */
+async function loadClientQuoteState(
+  ctx: QueryCtx,
+  row: Doc<"eventRequests">,
+): Promise<{
+  clientApprovalStatus?: "pending" | "approved" | "changes_requested";
+  changeRequest?: ClientChangeRequest;
+}> {
+  if (!row.linkedInvoiceId) return {};
+  const invoice = await ctx.db.get(row.linkedInvoiceId);
+  if (!invoice || invoice.status === "void") return {};
+  const changeRequest = await openClientChangeRequest(ctx, invoice);
+  return {
+    clientApprovalStatus: invoice.clientApprovalStatus ?? "pending",
+    ...(changeRequest ? { changeRequest } : {}),
+  };
+}
 
 function trimOptional(value: string | undefined) {
   const out = value?.trim();
@@ -974,6 +1001,8 @@ export const list = query({
       assigneeName: v.union(v.string(), v.null()),
       convertedEventId: v.optional(v.id("events")),
       convertedEventIds: v.optional(v.array(v.id("events"))),
+      clientApprovalStatus: v.optional(clientApprovalStatusValue),
+      changeRequest: v.optional(clientChangeRequestValue),
     }),
   ),
   handler: async (ctx, args) => {
@@ -1008,7 +1037,15 @@ export const list = query({
     }
     const assigneeIds = rows.map((row) => row.assigneeUserId).filter(Boolean) as string[];
     const userByKey = await findAuthUsersByIds(ctx, assigneeIds);
-    return rows.map((row) => ({
+    const quoteStates = await Promise.all(
+      rows.map((row) =>
+        row.status === "converted" || row.status === "declined"
+          ? Promise.resolve({})
+          : loadClientQuoteState(ctx, row),
+      ),
+    );
+    return rows.map((row, index) => ({
+      ...quoteStates[index],
       _id: row._id,
       _creationTime: row._creationTime,
       requestNumber: row.requestNumber ?? `LEGACY-${row._id}`,
@@ -1173,6 +1210,8 @@ export const get = query({
       convertedEventIds: v.optional(v.array(v.id("events"))),
       convertedEvents: v.array(convertedEventSummaryValue),
       linkedInvoiceId: v.optional(v.id("invoices")),
+      clientApprovalStatus: v.optional(clientApprovalStatusValue),
+      changeRequest: v.optional(clientChangeRequestValue),
       reviewedByUserId: v.optional(v.string()),
       staffNotes: v.optional(v.string()),
       reviewedAt: v.optional(v.number()),
@@ -1204,6 +1243,7 @@ export const get = query({
     );
     return {
       ...row,
+      ...(await loadClientQuoteState(ctx, row)),
       requestNumber: row.requestNumber ?? `LEGACY-${row._id}`,
       publicToken: row.publicToken ?? "",
       convertedEvents,
