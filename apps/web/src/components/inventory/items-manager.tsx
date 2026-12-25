@@ -141,8 +141,10 @@ export function ItemsManager() {
   );
 
   /**
-   * Scan to find: open the scanned item's panel. The scanner, the search and
-   * the filters stay as they were, so the next scan is one beep away.
+   * Scan to find: select the scanned row and open its panel. The scanner and
+   * the filters stay as they were, so the next scan is one beep away. Only a
+   * unit that isn't in the loaded page narrows the search to its tag, which
+   * the search box's clear button undoes.
    */
   useEffect(() => {
     if (!scanRaw.trim() || scanResolved === undefined) return;
@@ -153,9 +155,11 @@ export function ItemsManager() {
       return;
     }
     setScanError(null);
+    if (!items.some((item) => item._id === scanResolved._id)) setSearch(scanResolved.assetId);
+    setSelected((prev) => new Set(prev).add(scanResolved._id));
     setSelectedId(scanResolved._id);
     setScanRaw("");
-  }, [scanResolved, scanRaw, setSelectedId]);
+  }, [scanResolved, scanRaw, items, setSelectedId]);
 
   const locationOptions = useMemo(
     () => (locations ?? []).map((location) => ({ value: location._id, label: location.path })),
