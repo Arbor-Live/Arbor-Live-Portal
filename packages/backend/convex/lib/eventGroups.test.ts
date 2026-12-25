@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Doc, Id } from "../_generated/dataModel";
 import { groupTitleFromDayTitles, planMultiDayMembership } from "./eventGroups";
-import { planDaySetup, planUnlinkedShiftCopy, selectDaysInScope } from "./eventGroupTemplates";
+import {
+  planDaySetup,
+  planUnlinkedShiftCopy,
+  selectDaysForSetupApply,
+  selectDaysInScope,
+} from "./eventGroupTemplates";
 import {
   editedSharedDayFields,
   shiftsToTemplates,
@@ -69,6 +74,35 @@ describe("selectDaysInScope", () => {
   it("this day only reaches exactly that day, and never an overridden one", () => {
     expect(ids(selectDaysInScope(days, "this", 1, NOW))).toEqual([eventId("day-1")]);
     expect(ids(selectDaysInScope(days, "this", 2, NOW))).toEqual([]);
+  });
+});
+
+describe("selectDaysForSetupApply", () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const withEnd = (row: TestDay) => ({ ...row, endAt: row.startAt + 3 * HOUR_MS });
+  const days = [
+    withEnd(day(0, { startAt: NOW - DAY_MS })),
+    withEnd(day(1, { startAt: NOW - HOUR_MS })),
+    withEnd(day(2)),
+    withEnd(day(3, { status: "cancelled" })),
+  ];
+  const ids = (rows: TestDay[]) => rows.map((row) => row._id);
+
+  it("all days leaves out days that are over, and keeps the one in progress", () => {
+    expect(ids(selectDaysForSetupApply(days, "all", 0, NOW))).toEqual([
+      eventId("day-1"),
+      eventId("day-2"),
+    ]);
+  });
+
+  it("applies to a past day picked by hand", () => {
+    expect(ids(selectDaysForSetupApply(days, "this", 0, NOW))).toEqual([eventId("day-0")]);
+  });
+
+  it("from this day on matches the shared scope rule", () => {
+    expect(ids(selectDaysForSetupApply(days, "future", 0, NOW))).toEqual(
+      ids(selectDaysInScope(days, "future", 0, NOW)),
+    );
   });
 });
 

@@ -40,6 +40,7 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
+  setupApplyOutcome,
   type EventGroupKind,
 } from "@/lib/event-series";
 import { averageCrewHourlyRateUsd } from "@/lib/crew-rates";
@@ -117,7 +118,7 @@ export function EventSeriesShiftEditor({
   const cardTitle = title ?? (kind === "multi_day" ? "Booking crew template" : "Series crew shift template");
   const cardDescription =
     description ??
-    `Define open crew slots once for cost estimation. Applying syncs the Run of Show sections and replaces open slots on the selected ${groupDayNoun(kind, true)}; staffed shifts are kept.`;
+    `Define open crew slots once for cost estimation. Applying syncs the Run of Show sections and replaces open slots on the selected ${groupDayNoun(kind, true)}; staffed shifts stay on their sections.`;
   const invoiceSettings = useQuery(api.invoiceSettings.get, {});
   const regenerateShifts = useMutation(api.eventSeries.regenerateFutureShifts);
   const importShifts = useMutation(api.eventSeries.importShiftsFromOccurrence);
@@ -260,7 +261,9 @@ export function EventSeriesShiftEditor({
       shiftTemplates: templates,
     });
     onMessage(
-      `Saved crew template and applied open slots on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. Assigned crew were kept.`,
+      result.updatedCount === 0
+        ? `Saved crew template. ${setupApplyOutcome(kind, result)}`
+        : `Saved crew template and applied open slots on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. ${setupApplyOutcome(kind, result)}`,
     );
     setShiftsDirty(false);
     form.reset(values);
@@ -505,7 +508,7 @@ export function EventSeriesShiftEditor({
           </Form>
           <p className="text-xs text-muted-foreground">
             Applying syncs the Run of Show sections on each selected {groupDayNoun(kind)}, then
-            replaces its open crew slots from this template. Assigned crew are kept.
+            replaces its open crew slots from this template. Assigned crew stay on their sections.
           </p>
           {form.saveError ? (
             <p className="text-sm text-destructive">{form.saveError}</p>

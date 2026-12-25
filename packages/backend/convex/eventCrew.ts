@@ -18,7 +18,7 @@ import { getUserOtForecast } from "./lib/otForecast";
 import { scheduleCrewScheduledEmails } from "./email/triggers";
 import { bumpInviteSequence } from "./email/inviteSequence";
 import { isSectionBlockType } from "./lib/scheduleBlockTypes";
-import { isTraineeShift } from "./lib/crewShiftKinds";
+import { isShiftFilled, isTraineeShift } from "./lib/crewShiftKinds";
 import { normalizeEventStatus } from "./lib/eventStatus";
 import { loadNightRows } from "./lib/crewNightAnswers";
 import { nightKeyForEvent } from "./lib/crewNights";
@@ -296,9 +296,19 @@ export const upsertShifts = mutation({
   },
 });
 
+/**
+ * Delete the event's empty crew slots that sit on no section, among its first
+ * 500 shifts. A shift with someone on it is never deleted, linked or not: it
+ * stays for staff to move onto a section. Trainees stay too. Returns the ids
+ * deleted, so an open editor can drop them from its draft, and how many
+ * assigned shifts are still unlinked.
+ */
 export const deleteUnassignedShifts = mutation({
   args: { eventId: v.id("events") },
-  returns: v.object({ deletedCount: v.number() }),
+  returns: v.object({
+    deletedShiftIds: v.array(v.id("eventCrewShifts")),
+    keptAssignedCount: v.number(),
+  }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -323,7 +333,8 @@ export const deleteUnassignedShifts = mutation({
       (row) =>
         !isTraineeShift(row) && (!row.scheduleBlockId || !blockIds.has(row.scheduleBlockId)),
     );
-    for (const row of unlinked) {
+    const emptySlots = unlinked.filter((row) => !isShiftFilled(row));
+    for (const row of emptySlots) {
       await ctx.db.delete(row._id);
     }
 
@@ -346,7 +357,10 @@ export const deleteUnassignedShifts = mutation({
 
     await syncEventCrewCostUsd(ctx, args.eventId, now);
 
-    return { deletedCount: unlinked.length };
+    return {
+      deletedShiftIds: emptySlots.map((row) => row._id),
+      keptAssignedCount: unlinked.length - emptySlots.length,
+    };
     });
   },
 });

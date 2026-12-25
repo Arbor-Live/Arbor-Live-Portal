@@ -94,6 +94,32 @@ export function groupScopeLabels(kind: EventGroupKind): Record<SeriesEditScope, 
   return kind === "multi_day" ? MULTI_DAY_SCOPE_LABELS : SERIES_EDIT_SCOPE_LABELS;
 }
 
+/**
+ * Scope labels for an apply that rewrites each day's setup (templates, "apply
+ * this day's setup"). There, "all" leaves out days that are over
+ * (`selectDaysForSetupApply` on the backend), and the label says so.
+ */
+export function groupSetupScopeLabels(kind: EventGroupKind): Record<SeriesEditScope, string> {
+  return { ...groupScopeLabels(kind), all: `All upcoming ${groupDayNoun(kind, true)}` };
+}
+
+/**
+ * The end of a setup apply's success message: how many days it reached and
+ * where assigned crew ended up. `unplacedCrewCount` is the assigned shifts
+ * whose section had no counterpart in the new Run of Show.
+ */
+export function setupApplyOutcome(
+  kind: EventGroupKind,
+  result: { updatedCount: number; unplacedCrewCount: number },
+) {
+  if (result.updatedCount === 0) {
+    return `No ${groupDayNoun(kind, true)} were changed. Past, detached and cancelled ${groupDayNoun(kind, true)} are left alone.`;
+  }
+  const count = result.unplacedCrewCount;
+  if (count === 0) return "Assigned crew stayed on their sections.";
+  return `${count} assigned shift${count === 1 ? "" : "s"} had no matching section. ${count === 1 ? "It is" : "They are"} kept as unlinked on the crew board.`;
+}
+
 /** What one member is called: "occurrence" on a series, "day" on a booking. */
 export function groupDayNoun(kind: EventGroupKind, plural = false) {
   if (kind === "multi_day") return plural ? "days" : "day";

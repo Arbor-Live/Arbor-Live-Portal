@@ -40,7 +40,7 @@ import {
   copyUnlinkedShiftsBetweenDays,
   listGroupDays,
   planDaySetup,
-  selectDaysInScope,
+  selectDaysForSetupApply,
 } from "./lib/eventGroupTemplates";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
@@ -375,6 +375,12 @@ export const unlinkInvoice = mutation({
 
 const groupApplyScopeValue = v.union(v.literal("future"), v.literal("all"));
 
+/** Days an apply reached, and assigned crew its new sections left without one. */
+const groupApplyResultValue = v.object({
+  updatedCount: v.number(),
+  unplacedCrewCount: v.number(),
+});
+
 /** Pull-list rows copied per day; matches the pull list's own read cap. */
 const MAX_PULL_LIST_ROWS = 500;
 
@@ -399,7 +405,7 @@ export const regenerateFutureBlocks = mutation({
     fromOccurrenceIndex: v.number(),
     blockTemplates: v.optional(v.array(blockTemplateValue)),
   },
-  returns: v.object({ updatedCount: v.number() }),
+  returns: groupApplyResultValue,
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -414,13 +420,12 @@ export const regenerateFutureBlocks = mutation({
     if (args.blockTemplates) {
       await ctx.db.patch(args.id, { blockTemplates: args.blockTemplates, updatedAt: now });
     }
-    const updatedCount = await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
+    return await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { schedule: true },
       now,
     });
-    return { updatedCount };
     });
   },
 });
@@ -455,7 +460,7 @@ export const regenerateFutureShifts = mutation({
     fromOccurrenceIndex: v.number(),
     shiftTemplates: v.optional(v.array(shiftTemplateValue)),
   },
-  returns: v.object({ updatedCount: v.number() }),
+  returns: groupApplyResultValue,
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -477,13 +482,12 @@ export const regenerateFutureShifts = mutation({
       await ctx.db.patch(args.id, { shiftTemplates: args.shiftTemplates, updatedAt: now });
     }
     // Crew slots hang off Run of Show sections, so the sections are re-laid first.
-    const updatedCount = await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
+    return await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { schedule: true, crew: true },
       now,
     });
-    return { updatedCount };
     });
   },
 });
@@ -532,7 +536,7 @@ export const regenerateFuturePositions = mutation({
     fromOccurrenceIndex: v.number(),
     positionTemplates: v.optional(v.array(eventSeriesPositionTemplateValue)),
   },
-  returns: v.object({ updatedCount: v.number() }),
+  returns: groupApplyResultValue,
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -545,13 +549,12 @@ export const regenerateFuturePositions = mutation({
     if (args.positionTemplates !== undefined) {
       await ctx.db.patch(args.id, { positionTemplates: args.positionTemplates, updatedAt: now });
     }
-    const updatedCount = await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
+    return await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { positions: true },
       now,
     });
-    return { updatedCount };
     });
   },
 });
@@ -593,7 +596,10 @@ export const importPositionsFromOccurrence = mutation({
  * positions as group templates; copies pull lists with pull/checkout progress
  * reset. Detached, cancelled, source, and already-ended days are excluded;
  * `future` also excludes days before the source index or with starts before now.
- * Returns the target count and ids. Legacy invoice days may be grouped first.
+ * Assigned crew on a target day move with their section, and stay on the day
+ * unlinked when the new sections have no counterpart. Returns the target count
+ * and ids, and how many assigned shifts were left without a section. Legacy
+ * invoice days may be grouped first.
  *
  * Requires Arbor internal context and edit access to the source and targets.
  * Throws for missing records, recurring groups, no eligible targets, or no
@@ -608,7 +614,7 @@ export const applyDaySetup = mutation({
     positions: v.optional(v.boolean()),
     pullList: v.optional(v.boolean()),
   },
-  returns: v.object({ updatedCount: v.number(), eventIds: v.array(v.id("events")) }),
+  returns: groupApplyResultValue.extend({ eventIds: v.array(v.id("events")) }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -630,13 +636,12 @@ export const applyDaySetup = mutation({
       // would rewrite the series. Edit the templates on the series page.
       appError("DAY_SETUP_USE_SERIES_TEMPLATES", "Apply a series' setup from its templates on the series page.");
     }
-    // Days that already happened keep their record (pull progress, crew).
-    const targets = selectDaysInScope(
+    const targets = selectDaysForSetupApply(
       await listGroupDays(ctx, groupId),
       args.scope,
       sourceDay.occurrenceIndex ?? 0,
       now,
-    ).filter((day) => day._id !== sourceDay._id && day.endAt >= now);
+    ).filter((day) => day._id !== sourceDay._id);
     if (targets.length === 0) {
       appError(
         "DAY_SETUP_NO_TARGETS",
@@ -700,8 +705,13 @@ export const applyDaySetup = mutation({
     });
     const group = await requireGroup(ctx, groupId);
     const defaultHourlyRateUsd = parts.crew ? await resolveDefaultCrewHourlyRateUsd(ctx) : undefined;
+    let unplacedCrewCount = 0;
     for (const target of targets) {
-      await applyGroupTemplatesToDay(ctx, group, target, parts, { now, defaultHourlyRateUsd });
+      const applied = await applyGroupTemplatesToDay(ctx, group, target, parts, {
+        now,
+        defaultHourlyRateUsd,
+      });
+      unplacedCrewCount += applied.unplacedCrewCount;
       if (copyUnlinkedShifts) {
         await copyUnlinkedShiftsBetweenDays(ctx, sourceDay, target, now);
       }
@@ -713,7 +723,11 @@ export const applyDaySetup = mutation({
       }
       await ctx.db.patch(target._id, { updatedAt: now });
     }
-    return { updatedCount: targets.length, eventIds: targets.map((day) => day._id) };
+    return {
+      updatedCount: targets.length,
+      unplacedCrewCount,
+      eventIds: targets.map((day) => day._id),
+    };
     });
   },
 });

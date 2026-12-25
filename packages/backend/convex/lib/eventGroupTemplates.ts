@@ -20,16 +20,22 @@ import {
 } from "./eventSeriesPositions";
 import { isActBlock } from "./runOfShow";
 import { isTraineeShift } from "./crewShiftKinds";
-import { listGroupDays, selectDaysInScope, type GroupApplyScope } from "./eventGroupDays";
+import {
+  listGroupDays,
+  selectDaysForSetupApply,
+  selectDaysInScope,
+  type GroupApplyScope,
+} from "./eventGroupDays";
 
-export { listGroupDays, selectDaysInScope, type GroupApplyScope };
+export { listGroupDays, selectDaysForSetupApply, selectDaysInScope, type GroupApplyScope };
 
 /**
  * One apply engine for event groups (recurring series and multi-day bookings):
  * the group's templates (Run of Show sections, crew slots, positions) are
  * relative to each day's start, and applying them to a scope of days only adds,
- * moves or removes template content. Acts' soundcheck/set blocks, assigned crew
- * shifts and filled positions are never touched.
+ * moves or removes template content. Acts' soundcheck/set blocks and filled
+ * positions are never touched. Assigned crew are never removed: they move with
+ * their section when the sections are replaced.
  *
  * Which days a scope reaches is decided in `eventGroupDays.ts`.
  */
@@ -52,6 +58,7 @@ export function assertValidReferenceIndex(referenceIndex: number) {
  * Empty schedule templates leave blocks alone; empty crew templates clear open
  * non-trainee slots, and empty position templates remove unlocked template
  * positions. Crew application also recalculates the day's crew cost.
+ * Returns how many assigned shifts the new sections left without a section.
  * Throws when position application exceeds 100 existing positions or 200 acts.
  */
 export async function applyGroupTemplatesToDay(
@@ -63,8 +70,15 @@ export async function applyGroupTemplatesToDay(
 ) {
   const { now } = options;
   const blockTemplates = group.blockTemplates ?? undefined;
+  let unplacedCrewCount = 0;
   if (parts.schedule && blockTemplates && blockTemplates.length > 0) {
-    await replaceScheduleBlocksFromTemplates(ctx, day._id, day.startAt, blockTemplates, now);
+    ({ unplacedCrewCount } = await replaceScheduleBlocksFromTemplates(
+      ctx,
+      day._id,
+      day.startAt,
+      blockTemplates,
+      now,
+    ));
   }
   // An empty crew template still clears the day's open slots: the template is
   // the day's whole crew shape.
@@ -83,11 +97,13 @@ export async function applyGroupTemplatesToDay(
   if (parts.positions) {
     await applyPositionTemplates(ctx, day._id, day.startAt, group.positionTemplates ?? [], now);
   }
+  return { unplacedCrewCount };
 }
 
 /**
- * Apply selected templates to days chosen by `selectDaysInScope`, from at most
- * 200 group members. Returns the number selected, even if no parts changed.
+ * Apply selected templates to days chosen by `selectDaysForSetupApply`, from at
+ * most 200 group members. Returns the number of days selected, even if no parts
+ * changed, and how many assigned shifts were left without a section.
  * Throws for an invalid reference index or a template application failure;
  * `now` is Unix milliseconds for scope selection and write timestamps.
  */
@@ -95,9 +111,9 @@ export async function applyGroupTemplates(
   ctx: MutationCtx,
   group: Doc<"eventSeries">,
   args: { scope: GroupApplyScope; referenceIndex: number; parts: GroupTemplateParts; now: number },
-): Promise<number> {
+) {
   assertValidReferenceIndex(args.referenceIndex);
-  const days = selectDaysInScope(
+  const days = selectDaysForSetupApply(
     await listGroupDays(ctx, group._id),
     args.scope,
     args.referenceIndex,
@@ -106,13 +122,15 @@ export async function applyGroupTemplates(
   const defaultHourlyRateUsd = args.parts.crew
     ? await resolveDefaultCrewHourlyRateUsd(ctx)
     : undefined;
+  let unplacedCrewCount = 0;
   for (const day of days) {
-    await applyGroupTemplatesToDay(ctx, group, day, args.parts, {
+    const applied = await applyGroupTemplatesToDay(ctx, group, day, args.parts, {
       now: args.now,
       defaultHourlyRateUsd,
     });
+    unplacedCrewCount += applied.unplacedCrewCount;
   }
-  return days.length;
+  return { updatedCount: days.length, unplacedCrewCount };
 }
 
 export type CapturedDayTemplates = {

@@ -24,6 +24,7 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
+  setupApplyOutcome,
   type EventGroupKind,
 } from "@/lib/event-series";
 import { notify } from "@/lib/notify";
@@ -187,7 +188,9 @@ export function EventSeriesScheduleEditor({
       blockTemplates: templates,
     });
     onMessage(
-      `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. Crew shifts were not changed.`,
+      result.updatedCount === 0
+        ? `Saved template. ${setupApplyOutcome(kind, result)}`
+        : `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. ${setupApplyOutcome(kind, result)}`,
     );
     setBlocksDirty(false);
     form.reset(values);
@@ -335,8 +338,9 @@ export function EventSeriesScheduleEditor({
             </div>
           </Form>
           <p className="text-xs text-muted-foreground">
-            Applying replaces the sections on the selected {groupDayNoun(kind, true)}. Detached and
-            cancelled {groupDayNoun(kind, true)} are skipped.
+            Applying replaces the sections on the selected {groupDayNoun(kind, true)}. Crew move
+            with their section and follow its new times. Detached and cancelled{" "}
+            {groupDayNoun(kind, true)} are skipped.
           </p>
           {form.saveError ? (
             <p className="text-sm text-destructive">{form.saveError}</p>

@@ -368,9 +368,14 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   everyone on a shift with their profile phone (email if none) and trainees
   with their application phone (`buildEventTeamContacts` in
   `lib/eventContacts.ts`). Public contact views don't include them.
+- **Unlinked shifts**: a staffing shift on no section shows in an amber
+  banner on the crew board. "Delete empty slots"
+  (`eventCrew.deleteUnassignedShifts`) removes only the ones with nobody on
+  them; a shift with someone assigned is kept, and its row offers "Move to
+  section", which links it and gives it that section's times.
 - **Trainees** (shifts with `crewApplicationId` and no `userId`) shadow: they
   never fill a slot, never count toward staffing, crew cost, or invoice crew
-  lines, and are never removed by "Delete unlinked shifts". Editors that don't
+  lines, and are never removed by "Delete empty slots". Editors that don't
   send `crewApplicationId` back keep it (`eventCrew.upsertShifts`). Staff
   admins can assign one from the event's Run of Show tab (Trainees → Assign
   trainee): same `assignTraineeToEvent` mutation and readiness check as Crew
@@ -543,12 +548,18 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   templates are relative to each day's start — Run of Show sections
   (`blockTemplates`), crew slots per section (`shiftTemplates`) and **positions**
   (`positionTemplates`, applied as `eventArtistNeeds` rows tagged with a
-  `templateKey`). Every apply uses one scope: all days · this day and later ·
-  this day only; detached and cancelled days are skipped. Applying never
-  touches acts' soundcheck/set blocks, assigned crew, or a position that is
-  filled, named as an outside act, not open, has a submitted inquiry, or stands
-  for an invoice artist line; it only adds, moves or removes open template
-  positions and unfilled crew slots, and re-applying is idempotent. A position
+  `templateKey`). Every apply uses one scope: all upcoming days · this day and
+  later · this day only; detached and cancelled days are skipped, and "all"
+  leaves out days that are over (`selectDaysForSetupApply`; a day picked by
+  hand is still applied). Applying never touches acts' soundcheck/set blocks
+  or a position that is filled, named as an outside act, not open, has a
+  submitted inquiry, or stands for an invoice artist line; it only adds, moves
+  or removes open template positions and unfilled crew slots, and re-applying
+  is idempotent. Replacing a day's sections never drops crew: each shift moves
+  to the section that stands for its old one (same type and name, else same
+  place in the order, else the next of that type; `lib/replacedSections.ts`)
+  and takes its times unless the shift's own times were customized. A shift
+  with no counterpart stays on the day, unlinked. A position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated

@@ -290,6 +290,35 @@ export function reconcileShiftsForReplacedBlocks<T extends ShiftBlockLink & Even
   return syncShiftsToBlockTimes(relinked, nextBlocks);
 }
 
+/**
+ * Take the empty unlinked slots the server just deleted out of a draft. A
+ * deleted row the draft has since changed (someone assigned, or moved onto a
+ * section) stays without its id, so the next save adds it again.
+ */
+export function dropDeletedEmptySlots<T extends { id?: string }>(
+  shifts: T[],
+  deletedShiftIds: readonly string[],
+  isEmptyUnlinkedSlot: (shift: T) => boolean,
+): T[] {
+  const deleted = new Set(deletedShiftIds);
+  return shifts.flatMap((shift) => {
+    if (isEmptyUnlinkedSlot(shift)) return [];
+    return shift.id && deleted.has(shift.id) ? [{ ...shift, id: undefined }] : [shift];
+  });
+}
+
+/** What "delete empty slots" did, for the toast. */
+export function emptySlotCleanupMessage(result: {
+  deletedShiftIds: readonly string[];
+  keptAssignedCount: number;
+}) {
+  const deleted = result.deletedShiftIds.length;
+  const kept = result.keptAssignedCount;
+  const deletedText = `Deleted ${deleted} empty slot${deleted === 1 ? "" : "s"}.`;
+  if (kept === 0) return deletedText;
+  return `${deletedText} Kept ${kept} unlinked shift${kept === 1 ? "" : "s"} with someone assigned.`;
+}
+
 export function timelineBlocksFromSaved(
   savedBlocks: Array<{
     id: string;

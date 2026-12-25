@@ -268,6 +268,7 @@ import type * as lib_publicSlug from "../lib/publicSlug.js";
 import type * as lib_r2Lifecycle from "../lib/r2Lifecycle.js";
 import type * as lib_rainAlerts from "../lib/rainAlerts.js";
 import type * as lib_rentalFulfillment from "../lib/rentalFulfillment.js";
+import type * as lib_replacedSections from "../lib/replacedSections.js";
 import type * as lib_requestToken from "../lib/requestToken.js";
 import type * as lib_riderSchema from "../lib/riderSchema.js";
 import type * as lib_ringClient from "../lib/ringClient.js";
@@ -615,6 +616,7 @@ declare const fullApi: ApiFromModules<{
   "lib/r2Lifecycle": typeof lib_r2Lifecycle;
   "lib/rainAlerts": typeof lib_rainAlerts;
   "lib/rentalFulfillment": typeof lib_rentalFulfillment;
+  "lib/replacedSections": typeof lib_replacedSections;
   "lib/requestToken": typeof lib_requestToken;
   "lib/riderSchema": typeof lib_riderSchema;
   "lib/ringClient": typeof lib_ringClient;
