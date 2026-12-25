@@ -1,4 +1,4 @@
-import { editedGroupFields, pacificDateKey } from "@arbor/format";
+import { editedGroupFields, overridesSeriesTemplate, pacificDateKey } from "@arbor/format";
 import { v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -895,6 +895,7 @@ export const update = mutation({
     const multiDayGroup = group !== null && isMultiDayGroup(group);
 
     const spreads = hasSeries && scope !== "this";
+    let dissolvedInvoiceId: Id<"invoices"> | undefined;
     if (spreads && !group) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
     if (spreads && group) {
       // The edited day takes the whole edit now. The fields it shares with its
@@ -905,8 +906,9 @@ export const update = mutation({
           await ctx.db.patch(group._id, { invoiceId: nextInvoiceId, updatedAt: now });
         } else if (scope === "all") {
           if (!nextInvoiceId) {
-            // No invoice, no booking: the days become plain events.
-            await dissolveMultiDayGroupsForInvoice(ctx, existing.invoiceId ?? group.invoiceId!);
+            // No invoice, no booking: the days become plain events, once the
+            // rest of this edit has reached them through the group.
+            dissolvedInvoiceId = existing.invoiceId ?? group.invoiceId;
           } else if (!(await findMultiDayGroupForInvoice(ctx, nextInvoiceId))) {
             // The whole booking moves: the group (and its templates) moves with
             // it. Onto an invoice that already has a booking, the sync merges
@@ -926,10 +928,10 @@ export const update = mutation({
     } else {
       await ctx.db.patch(args.id, {
         ...patch,
-        // Only an edit to a field the series shares overrides the template.
+        // Only an edit to a field the series template holds overrides it.
         // Editing one day of a multi-day booking is normal, not an override.
         seriesDetached:
-          hasSeries && !multiDayGroup && editedGroupFields("recurring", args).length > 0
+          hasSeries && !multiDayGroup && overridesSeriesTemplate(args)
             ? true
             : existing.seriesDetached,
       });
@@ -948,33 +950,39 @@ export const update = mutation({
 
     if (spreads && group) {
       const editedDay = await ctx.db.get(args.id);
-      if (editedDay && multiDayGroup) {
+      if (editedDay) {
         // Only what this edit set: re-saving a venue must not reset every
         // other day's status or visibility.
         const overrides: SeriesOverviewOverride = {};
         if (args.status !== undefined) overrides.status = nextStatus;
         if (args.visibility !== undefined) overrides.visibility = patch.visibility;
         if (args.needsCart !== undefined) overrides.needsCart = args.needsCart;
-        const propagated = await propagateSharedDayFields(
-          ctx,
-          group._id,
-          editedDay,
-          scope,
-          now,
-          overrides,
-          editedSharedDayFields(args),
-        );
+        if (!multiDayGroup) {
+          if (args.otPremium !== undefined) overrides.otPremium = args.otPremium;
+          if (args.crewCostBufferPercent !== undefined) {
+            overrides.crewCostBufferPercent = args.crewCostBufferPercent;
+          }
+        }
+        const propagated = multiDayGroup
+          ? await propagateSharedDayFields(
+              ctx,
+              group._id,
+              editedDay,
+              scope,
+              now,
+              overrides,
+              editedSharedDayFields(args),
+            )
+          : await propagateSeriesTemplateFields(ctx, group._id, editedDay, scope, now, {
+              fields: editedGroupFields("recurring", args),
+              // The client sends both times together: only an edge that moved counts.
+              movesStart: args.startAt !== undefined && args.startAt !== existing.startAt,
+              movesEnd: args.endAt !== undefined && args.endAt !== existing.endAt,
+              dayState: overrides,
+            });
         affectedOccurrences = [...affectedOccurrences, ...propagated];
-      } else if (editedDay) {
-        await propagateSeriesTemplateFields(
-          ctx,
-          group._id,
-          editedDay,
-          scope,
-          now,
-          editedGroupFields("recurring", args),
-        );
       }
+      if (dissolvedInvoiceId) await dissolveMultiDayGroupsForInvoice(ctx, dissolvedInvoiceId);
     }
 
     // Additional invoices stay on this occurrence. The primary still propagates

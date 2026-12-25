@@ -272,7 +272,13 @@ function parseUsd(value: string) {
 export function buildEventUpdatePatch(
   draft: EventDraft,
   changedKeys: EventDraftKey[],
-  options: { isAdmin: boolean; hasOperationsAccess: boolean; effectivePrimaryHostGroupId: string },
+  options: {
+    isAdmin: boolean;
+    hasOperationsAccess: boolean;
+    effectivePrimaryHostGroupId: string;
+    /** The co-hosts as last saved, to tell a real co-host edit from a host promotion. */
+    savedAdditionalHostGroupIds: string[];
+  },
 ) {
   const changed = new Set(changedKeys);
   const patch: {
@@ -332,11 +338,17 @@ export function buildEventUpdatePatch(
   if (changed.has("hostGroupId") && !draft.invoiceId) {
     patch.hostGroupId = draft.hostGroupId ? (draft.hostGroupId as Id<"invoiceGroups">) : null;
   }
-  // The server drops a co-host that a new primary host makes redundant.
-  if (changed.has("additionalHostGroupIds")) {
-    patch.additionalHostGroupIds = draft.additionalHostGroupIds
-      .filter((id) => id && id !== options.effectivePrimaryHostGroupId)
-      .map((id) => id as Id<"invoiceGroups">);
+  // The server drops a co-host that became the primary host, on each day. So
+  // picking a co-host as the primary is not a co-host edit, and sending the
+  // list would replace every other day's co-hosts.
+  const withoutPrimary = (ids: string[]) =>
+    ids.filter((id) => id && id !== options.effectivePrimaryHostGroupId);
+  const coHosts = withoutPrimary(draft.additionalHostGroupIds);
+  if (
+    changed.has("additionalHostGroupIds") &&
+    !sameValue(coHosts, withoutPrimary(options.savedAdditionalHostGroupIds))
+  ) {
+    patch.additionalHostGroupIds = coHosts.map((id) => id as Id<"invoiceGroups">);
   }
   // "" is an explicit clear on the server; undefined means unchanged.
   if (changed.has("managerUserId")) patch.eventManagerUserId = draft.managerUserId;

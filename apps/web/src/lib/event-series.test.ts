@@ -14,7 +14,12 @@ const SAVED: EventDraft = {
   endAt: "2027-01-08T21:00",
   invoiceId: "invoice-1",
 };
-const OPTIONS = { isAdmin: true, hasOperationsAccess: true, effectivePrimaryHostGroupId: "" };
+const OPTIONS = {
+  isAdmin: true,
+  hasOperationsAccess: true,
+  effectivePrimaryHostGroupId: "",
+  savedAdditionalHostGroupIds: [],
+};
 const SERIES = { kind: "recurring" as const, seriesDetached: false };
 const BOOKING = { kind: "multi_day" as const, seriesDetached: false };
 
@@ -32,16 +37,24 @@ describe("groupSpreadLabels", () => {
     expect(
       promptFields(SERIES, {
         notes: "Tonight only",
-        status: "ready",
-        visibility: "internal",
-        needsCart: true,
-        otPremium: true,
-        crewCostBufferPercent: "10",
         openMicEnabled: true,
         openMicNotes: "Sign up at the door",
         additionalInvoiceIds: ["invoice-2"],
       }),
     ).toEqual([]);
+  });
+
+  it("lists the settings a series' occurrences can take together", () => {
+    expect(
+      promptFields(SERIES, {
+        status: "ready",
+        visibility: "internal",
+        needsCart: true,
+        otPremium: true,
+        crewCostBufferPercent: "10",
+      }),
+    ).toEqual(["Status", "Visibility", "Cart event", "OT premium", "Crew buffer"]);
+    expect(promptFields(SERIES, { needsCart: true })).toEqual(["Cart event"]);
   });
 
   it("lists what a series save would spread, leaving out the day's own fields", () => {
@@ -63,6 +76,31 @@ describe("groupSpreadLabels", () => {
     const patch = buildEventUpdatePatch(draft, changedDraftKeys(draft, saved), OPTIONS);
     expect(patch).toEqual({ rentalFulfillmentMode: "will_call" });
     expect(groupSpreadLabels(SERIES, patch)).toEqual(["Fulfillment"]);
+  });
+
+  it("picking a co-host as the primary host does not send the co-host list", () => {
+    const saved: EventDraft = {
+      ...SAVED,
+      invoiceId: "",
+      hostGroupId: "host-a",
+      additionalHostGroupIds: ["host-x", "host-y"],
+    };
+    const options = {
+      ...OPTIONS,
+      effectivePrimaryHostGroupId: "host-x",
+      savedAdditionalHostGroupIds: saved.additionalHostGroupIds,
+    };
+    // The host picker also drops the new primary from the draft's co-hosts.
+    const promoted: EventDraft = { ...saved, hostGroupId: "host-x", additionalHostGroupIds: ["host-y"] };
+    expect(buildEventUpdatePatch(promoted, changedDraftKeys(promoted, saved), options)).toEqual({
+      hostGroupId: "host-x",
+    });
+
+    const alsoAdded: EventDraft = { ...promoted, additionalHostGroupIds: ["host-y", "host-z"] };
+    expect(buildEventUpdatePatch(alsoAdded, changedDraftKeys(alsoAdded, saved), options)).toEqual({
+      hostGroupId: "host-x",
+      additionalHostGroupIds: ["host-y", "host-z"],
+    });
   });
 
   it("asks on a booking only for what its days share", () => {

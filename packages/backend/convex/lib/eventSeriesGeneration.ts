@@ -654,8 +654,14 @@ export async function propagateSharedDayFields(
   ) {
     return [];
   }
+  // A group that stays on its own invoice keeps that invoice's host: a split
+  // moves only the days in scope.
+  const groupFields =
+    group.invoiceId === sourceDay.invoiceId
+      ? fields
+      : fields.filter((field) => field !== "hostGroupId" && field !== "host");
   await ctx.db.replace(groupId, {
-    ...withSharedDayFields(group, sourceDay, fields),
+    ...withSharedDayFields(group, sourceDay, groupFields),
     updatedAt: now,
   });
   const days = selectDaysInScope(
@@ -782,12 +788,15 @@ function isSeriesTemplateField(field: GroupField): field is SeriesTemplateField 
 }
 
 /**
- * Recurring "this and later / entire series" edit: the template fields this
- * edit touched (`edited`) become the series' and reach the other occurrences in
- * scope, as the edited occurrence now has them (so a clear clears). Everything
- * else on those occurrences stays, their notes and status included. Edited
- * times move the weekly rule so it gives the edited occurrence its new window,
- * and the occurrences in scope follow the rule.
+ * Recurring "this and later / entire series" edit. The template fields this
+ * edit touched (`fields`) become the series' and reach the other occurrences in
+ * scope, as the edited occurrence now has them (so a clear clears). `dayState`
+ * holds the per-occurrence settings the edit set; they reach the occurrences
+ * only. Everything else on those occurrences stays, their notes included.
+ *
+ * A moved start moves the weekly rule so that it gives the edited occurrence
+ * its new window, and the occurrences in scope follow the rule. A moved end
+ * alone leaves every start where it is.
  */
 export async function propagateSeriesTemplateFields(
   ctx: MutationCtx,
@@ -795,13 +804,19 @@ export async function propagateSeriesTemplateFields(
   sourceDay: Doc<"events">,
   scope: SeriesEditScope,
   now: number,
-  edited: readonly GroupField[],
-) {
+  edit: {
+    fields: readonly GroupField[];
+    movesStart: boolean;
+    movesEnd: boolean;
+    dayState: SeriesOverviewOverride;
+  },
+): Promise<SeriesOverviewAffectedOccurrence[]> {
   const series = await ctx.db.get(seriesId);
   if (!series) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
-  const fields = edited.filter(isSeriesTemplateField);
-  const movesTimes = edited.includes("startAt") || edited.includes("endAt");
-  if (fields.length === 0 && !movesTimes) return;
+  const fields = edit.fields.filter(isSeriesTemplateField);
+  const movesTimes = edit.movesStart || edit.movesEnd;
+  const setsDayState = Object.keys(edit.dayState).length > 0;
+  if (fields.length === 0 && !movesTimes && !setsDayState) return [];
 
   const referenceIndex = sourceDay.occurrenceIndex ?? 0;
   // The template keeps the two per-occurrence costs under its own names.
@@ -816,12 +831,16 @@ export async function propagateSeriesTemplateFields(
   if (fields.includes("otherCostUsd")) {
     template.occurrenceOtherCostUsd = sourceDay.otherCostUsd;
   }
-  if (movesTimes) {
+  if (edit.movesStart) {
     const weeksToAnchor = -referenceIndex * (series.intervalWeeks ?? 1);
     template.anchorStartAt = addPacificWeeks(sourceDay.startAt, weeksToAnchor);
     template.anchorEndAt = addPacificWeeks(sourceDay.endAt, weeksToAnchor);
+  } else if (edit.movesEnd) {
+    template.anchorEndAt = occurrenceEndAt(series.anchorStartAt, sourceDay.startAt, sourceDay.endAt);
   }
-  await ctx.db.replace(seriesId, { ...template, updatedAt: now });
+  if (fields.length > 0 || movesTimes) {
+    await ctx.db.replace(seriesId, { ...template, updatedAt: now });
+  }
 
   const days = selectDaysInScope(
     await listGroupDays(ctx, seriesId),
@@ -829,13 +848,31 @@ export async function propagateSeriesTemplateFields(
     referenceIndex,
     now,
   ).filter((day) => day._id !== sourceDay._id);
+  const affected: SeriesOverviewAffectedOccurrence[] = [];
   for (const day of days) {
-    const next = withSharedDayFields(day, sourceDay, fields);
-    if (movesTimes) {
+    const next = withSharedDayFields({ ...day, ...edit.dayState }, sourceDay, fields);
+    if (edit.movesStart) {
       next.startAt = groupDayStartAt(template, day);
       next.endAt = occurrenceEndAt(next.startAt, template.anchorStartAt, template.anchorEndAt);
-      next.spansMultipleDays = spansMultipleDays(next.startAt, next.endAt);
+    } else if (edit.movesEnd) {
+      next.endAt = occurrenceEndAt(day.startAt, sourceDay.startAt, sourceDay.endAt);
+      if (next.endAt <= next.startAt) {
+        appError(
+          "EVENT_END_BEFORE_START",
+          `The new end time is not after the start of the occurrence on ${formatPacificShortDate(pacificDateKey(day.startAt))}.`,
+        );
+      }
     }
+    if (movesTimes) next.spansMultipleDays = spansMultipleDays(next.startAt, next.endAt);
     await ctx.db.replace(day._id, { ...next, updatedAt: now });
+    if (setsDayState) {
+      affected.push({
+        id: day._id,
+        prevStatus: day.status,
+        nextStatus: normalizeEventStatus(next.status),
+        invoiceId: day.invoiceId,
+      });
+    }
   }
+  return affected;
 }

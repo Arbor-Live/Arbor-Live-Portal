@@ -1,10 +1,12 @@
 /**
  * Which fields of an `events.update` edit an event group shares between its
  * days. A group is a recurring series or a multi-day booking. A scoped save
- * ("this and later", "all") spreads only the shared fields that the edit set.
- * Every other field belongs to its own day: it never spreads, never asks for a
- * scope, and never detaches a series occurrence. Shared by the save path
- * (Convex) and the scope prompt (web) so the two cannot disagree.
+ * ("this and later", "all") spreads only the group fields that the edit set.
+ * Every other field belongs to its own day: it never spreads and never asks
+ * for a scope. Spreading and detaching are separate questions: on a series,
+ * only a field the template holds detaches an occurrence saved on its own.
+ * Shared by the save path (Convex) and the scope prompt (web) so the two
+ * cannot disagree.
  */
 
 export type EventGroupFieldKind = "recurring" | "multi_day";
@@ -41,11 +43,29 @@ export type SeriesTemplateField = SharedDayField | (typeof SERIES_TEMPLATE_FIELD
 
 const SERIES_TIME_FIELDS = ["startAt", "endAt"] as const;
 
-/** A booking's days also move together on these. A series occurrence keeps its own. */
+/**
+ * Settings a series' occurrences can take together. The template has no place
+ * for them, so they reach the occurrences only and never detach one.
+ */
+export const SERIES_DAY_STATE_FIELDS = [
+  "status",
+  "visibility",
+  "needsCart",
+  "otPremium",
+  "crewCostBufferPercent",
+] as const;
+
+/** The settings a booking's days can take together. */
 const MULTI_DAY_STATE_FIELDS = ["status", "visibility", "needsCart"] as const;
 
 const GROUP_FIELDS = {
-  recurring: [...SERIES_TEMPLATE_FIELDS, ...SERIES_TIME_FIELDS, ...SHARED_DAY_FIELDS, "invoiceId"],
+  recurring: [
+    ...SERIES_TEMPLATE_FIELDS,
+    ...SERIES_TIME_FIELDS,
+    ...SHARED_DAY_FIELDS,
+    "invoiceId",
+    ...SERIES_DAY_STATE_FIELDS,
+  ],
   multi_day: [...SHARED_DAY_FIELDS, ...MULTI_DAY_STATE_FIELDS, "invoiceId"],
 } as const satisfies Record<EventGroupFieldKind, readonly string[]>;
 
@@ -86,6 +106,8 @@ const GROUP_FIELD_LABELS: Record<GroupField, string> = {
   status: "Status",
   visibility: "Visibility",
   needsCart: "Cart event",
+  otPremium: "OT premium",
+  crewCostBufferPercent: "Crew buffer",
 };
 
 /**
@@ -102,6 +124,12 @@ export function editedGroupFields(
     if (edited.has(source) && fields.includes(follower)) edited.add(follower);
   }
   return fields.filter((field) => edited.has(field));
+}
+
+/** Whether an edit sets a field the series template holds, which detaches an occurrence saved on its own. */
+export function overridesSeriesTemplate(edit: Readonly<Record<string, unknown>>): boolean {
+  const dayState: readonly string[] = SERIES_DAY_STATE_FIELDS;
+  return editedGroupFields("recurring", edit).some((field) => !dayState.includes(field));
 }
 
 /**

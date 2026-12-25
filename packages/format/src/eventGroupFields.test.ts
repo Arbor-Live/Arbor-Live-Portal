@@ -1,22 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { editedGroupFieldLabels, editedGroupFields } from "./eventGroupFields";
+import {
+  editedGroupFieldLabels,
+  editedGroupFields,
+  overridesSeriesTemplate,
+} from "./eventGroupFields";
 
 describe("editedGroupFields", () => {
   it("a series shares nothing from an edit of a day's own fields", () => {
     const ownFields = {
       notes: "Tonight only",
-      status: "ready",
-      visibility: "internal",
       additionalInvoiceIds: ["invoice-2"],
-      needsCart: true,
-      otPremium: true,
-      crewCostBufferPercent: 10,
       openMicEnabled: true,
       openMicNotes: "Sign up at the door",
       actualTurnout: 80,
       crewCostUsd: 120,
     };
     expect(editedGroupFields("recurring", ownFields)).toEqual([]);
+    expect(overridesSeriesTemplate(ownFields)).toBe(false);
+  });
+
+  it("a series' occurrences take their settings together without detaching", () => {
+    const settings = {
+      status: "ready",
+      visibility: "internal",
+      needsCart: false,
+      otPremium: true,
+      crewCostBufferPercent: 10,
+    };
+    expect(editedGroupFields("recurring", settings)).toEqual([
+      "status",
+      "visibility",
+      "needsCart",
+      "otPremium",
+      "crewCostBufferPercent",
+    ]);
+    expect(overridesSeriesTemplate(settings)).toBe(false);
+    expect(overridesSeriesTemplate({ ...settings, venueId: "venue-1" })).toBe(true);
+    expect(editedGroupFields("multi_day", { otPremium: true, crewCostBufferPercent: 5 })).toEqual([]);
   });
 
   it("a series shares its template fields, times and invoice", () => {
@@ -81,5 +101,6 @@ describe("editedGroupFieldLabels", () => {
         notes: "Tonight only",
       }),
     ).toEqual(["Date and time", "Venue", "Event manager"]);
+    expect(editedGroupFieldLabels("recurring", { needsCart: true })).toEqual(["Cart event"]);
   });
 });

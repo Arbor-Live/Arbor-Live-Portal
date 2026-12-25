@@ -556,19 +556,30 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   one day's setup the template and applies it to the other days (the pull list
   copies straight across).
 - Editing a day with a scope (`events.update` `editScope`): a scoped save
-  spreads only the group fields that the save changed, to the template and to
-  each day in scope. `editedGroupFields` (`packages/format/src/eventGroupFields.ts`)
-  names them for both the save path and the scope prompt. On a series they are
-  the title, times, venue, type, teams, host, people, budget, external-rentals
-  and other costs, and the invoice. On a multi-day booking they are the shared
-  details (venue, type, host, people), status, visibility, cart event and the
-  invoice; the days keep their own title, times and costs. Every other field
-  belongs to its day (notes, extra invoices, OT premium, crew buffer, Open Mic,
-  and on a series also status, visibility and cart event). A day's own field
-  never spreads and never detaches, and a save that changes only such fields
-  skips the scope prompt. On a series, "this occurrence only" with a group
-  field detaches the occurrence. Edited times move the weekly rule so that the
-  edited occurrence keeps its new window, and the occurrences in scope follow.
+  spreads only the group fields that the save changed. `editedGroupFields`
+  (`packages/format/src/eventGroupFields.ts`) names them for both the save path
+  and the scope prompt, which lists them.
+  - On a series, the template fields reach the template and each occurrence in
+    scope: title, times, venue, type, fulfillment, teams, host, co-hosts,
+    people, budget, external-rentals and other costs, and the invoice. Status,
+    visibility, cart event, OT premium and crew buffer reach the occurrences
+    only, because the template has no place for them.
+  - On a multi-day booking they are the shared details (venue, type, host,
+    people), status, visibility, cart event and the invoice. The days keep
+    their own title, times and costs.
+  - Every other field belongs to its day: notes, extra invoices, Open Mic,
+    actual turnout, crew cost. Such a field never spreads, and a save that
+    changes only such fields skips the scope prompt.
+  - Spreading and detaching are separate. On a series, "this occurrence only"
+    detaches the occurrence only when the save sets a template field. Status,
+    visibility, cart event, OT premium and crew buffer never detach.
+  - The host follows the invoice to the days in scope. A group that stays on
+    its own invoice keeps its host. Each day keeps its own co-hosts, minus one
+    that became its primary host.
+  - A moved start moves the weekly rule so that the edited occurrence keeps its
+    new window, and the occurrences in scope follow the rule. A moved end alone
+    leaves every start where it is. Run of Show blocks, crew shifts and
+    positions of the moved occurrences keep their old clock times.
 - Band participation in events is tracked in `eventBandParticipations`
   (headliner/support/other). That row is the canonical **assignment**: staff
   manage it from the event workspace **Lineup** tab (not Promo).

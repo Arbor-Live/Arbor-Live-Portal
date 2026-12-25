@@ -471,6 +471,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
       isAdmin,
       hasOperationsAccess,
       effectivePrimaryHostGroupId,
+      savedAdditionalHostGroupIds: baseline?.additionalHostGroupIds ?? [],
     });
     // A save that only touches this day's own fields has nothing to spread.
     const spreadFields = groupSpreadLabels(seriesMeta, patch);
