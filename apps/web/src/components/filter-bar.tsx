@@ -95,8 +95,20 @@ export function FilterBar({
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder={searchPlaceholder}
             aria-label={searchLabel}
-            className="pl-9"
+            className={cn("pl-9", search && "pr-9")}
           />
+          {search ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Clear ${searchLabel.toLowerCase()}`}
+              className="absolute top-1/2 right-1 -translate-y-1/2"
+              onClick={() => onSearchChange("")}
+            >
+              <XIcon />
+            </Button>
+          ) : null}
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

@@ -122,6 +122,7 @@ import type * as immich from "../immich.js";
 import type * as immichActions from "../immichActions.js";
 import type * as immichDb from "../immichDb.js";
 import type * as immichEnsure from "../immichEnsure.js";
+import type * as inventoryBulk from "../inventoryBulk.js";
 import type * as inventoryCategories from "../inventoryCategories.js";
 import type * as inventoryItems from "../inventoryItems.js";
 import type * as inventoryLifecycle from "../inventoryLifecycle.js";
@@ -469,6 +470,7 @@ declare const fullApi: ApiFromModules<{
   immichActions: typeof immichActions;
   immichDb: typeof immichDb;
   immichEnsure: typeof immichEnsure;
+  inventoryBulk: typeof inventoryBulk;
   inventoryCategories: typeof inventoryCategories;
   inventoryItems: typeof inventoryItems;
   inventoryLifecycle: typeof inventoryLifecycle;

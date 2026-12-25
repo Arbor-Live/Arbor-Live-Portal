@@ -235,7 +235,7 @@ review), **Run of Show** (timeline + crew), **Equipment** (pull list), **Lineup*
 riders, Open Mic), **Billing** (invoices, hosts, costs, margin — admins and
 Operations only), and **Promo** (visibility, marketing, media). One save bar
 saves every edited event field (only the changed fields are sent) plus the
-schedule and crew; the pull list and contacts keep their own saves. Old
+schedule and crew; the pull list (quantities autosave a moment after the last change, like adding and removing lines) and contacts keep their own saves. Old
 `/expenses`, `/marketing`, `/media`, and `/artifacts` URLs redirect. Creating an
 event (`/dashboard/events/new`) is a short essentials-only form.
 
@@ -1056,6 +1056,18 @@ Update `YEARS` there when the Registrar publishes new dates.
   damage reports. Outbound rental scans refuse retired and in-repair units
   (and leave them out of a scanned case). Every change
   lands in `inventoryItemHistory`.
+- **Bulk moves** (`inventoryBulk.ts`): the items list moves selected units to a
+  storage location or into a container, and `inventoryLifecycle.setManyInRepair`
+  marks them in repair (Operations/admins). Each call takes at most 100 units;
+  retired units are skipped with a reason, and every result carries where each
+  unit was so the UI can undo. A unit moved out of a case leaves the case unless
+  the case moves in the same batch. **Move mode** (`moveScanned`) files each
+  scanned tag in a chosen location with a running, undoable list.
+- **Pull list** (`eventPullLists.ts`): lines are added (`addItem`), removed
+  (`removeItem`) and re-quantified (`setQuantities`) one at a time, so a stale
+  tab can't overwrite the list. "Load from invoice" rebuilds only the
+  invoice-sourced lines; hand-added lines stay, and `getScaffoldPreview` gives
+  the counts the confirm shows (quantities changed from the invoice reset to it).
 - **Retagging** (`inventoryLifecycle.retag`) gives a unit a new `assetId` and
   keeps the old one in `inventoryAssetIdAliases`: scans and `/e/{oldTag}` still
   resolve to the unit, and nobody else can take the old tag.

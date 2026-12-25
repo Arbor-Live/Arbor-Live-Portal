@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { PackageIcon } from "@phosphor-icons/react";
 import { api, type Id } from "@/lib/convex-api";
-import { FormSaveBar } from "@/components/forms";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,9 +17,9 @@ import {
 } from "@/components/inventory/inventory-search-select";
 import { DamageReportWizard } from "@/components/inventory/damage-report-wizard";
 import { RentalFulfillmentSheet } from "@/components/events/rental-fulfillment-sheet";
-import { useConvexForm } from "@/hooks/use-convex-form";
+import { useDebouncedAutosave, type AutosaveStatus } from "@/hooks/use-debounced-autosave";
 import { getConvexErrorMessage } from "@/lib/convex-error";
-import { pullListFormSchema, type PullListFormValues } from "@/lib/validations/event";
+import { notify } from "@/lib/notify";
 
 type PackageContent = {
   typeName: string;
@@ -98,6 +97,10 @@ function formatQty(value: number) {
   return qtyFormatter.format(value);
 }
 
+function plural(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 function formatPackageContents(contents: PackageContent[] | undefined, packageQty: number) {
   if (!contents?.length) return null;
   const perPackage = contents.map((row) => `${formatQty(row.quantity)}× ${row.typeName}`).join(", ");
@@ -115,29 +118,6 @@ function groupCategory(item: PullListItemDraft) {
   return item.typeCategory?.trim() || "Other";
 }
 
-function clientKeyForItem(item: PullListItemDraft, index: number) {
-  return item.id ?? `${item.lineKind}-${item.typeId ?? item.packageId ?? item.label}-${index}`;
-}
-
-function toFormValues(items: PullListItemDraft[]): PullListFormValues {
-  return {
-    items: items.map((item, index) => ({
-      clientKey: clientKeyForItem(item, index),
-      quantityRequired: item.quantityRequired,
-      notes: item.notes,
-    })),
-  };
-}
-
-function mergeFormQuantities(items: PullListItemDraft[], values: PullListFormValues): PullListItemDraft[] {
-  const qtyByKey = new Map(values.items.map((row) => [row.clientKey, row.quantityRequired]));
-  return items.map((item, index) => {
-    const key = clientKeyForItem(item, index);
-    const quantityRequired = qtyByKey.get(key) ?? item.quantityRequired;
-    return { ...item, quantityRequired: Math.max(1, Math.floor(quantityRequired)) };
-  });
-}
-
 export function EventPullList({
   eventId,
   eventType,
@@ -149,7 +129,6 @@ export function EventPullList({
   onError,
 }: EventPullListProps) {
   const { confirm } = useAppDialog();
-  const [items, setItems] = useState<PullListItemDraft[]>(initialItems);
   const [addKind, setAddKind] = useState<"type" | "package">("type");
   const [newTypeId, setNewTypeId] = useState("");
   const [newPackageId, setNewPackageId] = useState("");
@@ -157,6 +136,8 @@ export function EventPullList({
   const [selectedPackage, setSelectedPackage] = useState<InventoryPackageOption | null>(null);
   const [newQty, setNewQty] = useState("1");
   const [showManage, setShowManage] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [editedThisSession, setEditedThisSession] = useState(false);
   const [fulfillmentOpen, setFulfillmentOpen] = useState(false);
   const [fulfillmentDirection, setFulfillmentDirection] = useState<"outbound" | "return">(
     "outbound",
@@ -165,7 +146,8 @@ export function EventPullList({
 
   // Search-on-demand pickers — do not preload inventoryTypes/packages catalogs here.
   const convex = useConvex();
-  const upsertItems = useMutation(api.eventPullLists.upsertItems);
+  const addItem = useMutation(api.eventPullLists.addItem);
+  const setQuantities = useMutation(api.eventPullLists.setQuantities);
   const scaffoldFromInvoice = useMutation(api.eventPullLists.scaffoldFromInvoice);
   const removeItem = useMutation(api.eventPullLists.removeItem);
   const resyncInvoiceFromPullList = useMutation(api.invoices.resyncEquipmentFromPullList);
@@ -180,17 +162,36 @@ export function EventPullList({
     eventId && !seriesLinked ? { eventId } : "skip",
   );
 
-  const form = useConvexForm<PullListFormValues>({
-    schema: pullListFormSchema,
-    defaultValues: toFormValues(initialItems),
-    mode: "onChange",
+  // Quantities save themselves a moment after the last change, like add and
+  // remove do. The persisted rows arrive live through `initialItems`, so only
+  // edits still on their way live here.
+  const quantities = useDebouncedAutosave<number>({
+    unloadMessage: "Pull list changes are still saving.",
+    save: async (updates) => {
+      if (!eventId) return;
+      try {
+        await setQuantities({
+          eventId,
+          updates: updates.map(({ id, value }) => ({
+            id: id as Id<"eventPullListItems">,
+            quantityRequired: value,
+          })),
+        });
+      } catch (error) {
+        onError?.(getConvexErrorMessage(error, "Could not save the pull list."));
+        throw error;
+      }
+    },
   });
-  const { reset } = form;
 
-  // The parent remounts this component (via a `key` derived from the same
-  // initial-items signature) whenever the persisted pull list changes, so
-  // `items`/the form's defaultValues are already fresh on every mount and no
-  // resync effect is needed here.
+  const items = useMemo(
+    () =>
+      initialItems.map((item) => {
+        const pending = item.id ? quantities.draft[item.id] : undefined;
+        return pending === undefined ? item : { ...item, quantityRequired: pending };
+      }),
+    [initialItems, quantities.draft],
+  );
 
   const totalPieces = useMemo(
     () => items.reduce((sum, item) => sum + item.quantityRequired, 0),
@@ -223,6 +224,10 @@ export function EventPullList({
       }));
   }, [items]);
 
+  const returnAvailable = Boolean(
+    fulfillmentSummary?.outboundCompleted || fulfillmentSummary?.activeRentedCount,
+  );
+
   const fulfillmentHelp =
     rentalFulfillmentMode === "will_call"
       ? "Will-call: customer checks out and returns equipment on schedule."
@@ -232,146 +237,135 @@ export function EventPullList({
           ? "Set fulfillment on Overview: Delivery or Will-call."
           : null;
 
-  const persistItems = useCallback(
-    async (nextItems: PullListItemDraft[], successMessage: string) => {
-      if (!eventId) return;
-      const result = await upsertItems({
-        eventId,
-        items: nextItems.map((item, index) => ({
-          id: item.id,
-          lineKind: item.lineKind,
-          typeId: item.typeId,
-          packageId: item.packageId,
-          label: item.label,
-          quantityRequired: item.quantityRequired,
-          quantityPulled: 0,
-          quantityCheckedOut: 0,
-          source: item.source,
-          sourcePackageId: item.sourcePackageId,
-          sourceInvoiceLineKey: item.sourceInvoiceLineKey,
-          excludedTypeIds: item.excludedTypeIds,
-          sortOrder: index,
-          notes: item.notes || undefined,
-        })),
-      });
-      setItems(nextItems);
-      reset(toFormValues(nextItems));
-      onSaved?.(
-        `${successMessage} (${result.totalLines} line${result.totalLines === 1 ? "" : "s"}, ${formatQty(result.totalPieces)} piece${result.totalPieces === 1 ? "" : "s"}).`,
-      );
-    },
-    [eventId, onSaved, reset, upsertItems],
-  );
+  async function offerInvoiceResync() {
+    if (!eventId || !invoiceId || seriesLinked) return;
+    const status = await convex.query(api.eventPullLists.getInvoiceSyncStatus, { eventId });
+    if (!status.hasInvoice || status.inSync !== false) return;
+    const shouldResync = await confirm({
+      title: "Update the invoice to match?",
+      description: "This pull list no longer matches the linked invoice's equipment lines.",
+      confirmLabel: "Update invoice",
+    });
+    if (!shouldResync) return;
+    await resyncInvoiceFromPullList({ id: invoiceId, eventId });
+    onSaved?.("Pull list updated and invoice equipment lines resynced.");
+  }
 
-  const savePullList = useCallback(
-    async (values: PullListFormValues) => {
-      const nextItems = mergeFormQuantities(items, values);
-      await persistItems(nextItems, "Pull list updated");
-      if (eventId && invoiceId && !seriesLinked) {
-        const status = await convex.query(api.eventPullLists.getInvoiceSyncStatus, { eventId });
-        if (status.hasInvoice && status.inSync === false) {
-          const shouldResync = await confirm({
-            title: "Update the invoice to match?",
-            description:
-              "This pull list no longer matches the linked invoice's equipment lines.",
-            confirmLabel: "Update invoice",
-          });
-          if (shouldResync) {
-            await resyncInvoiceFromPullList({ id: invoiceId, eventId });
-            onSaved?.("Pull list updated and invoice equipment lines resynced.");
-          }
-        }
+  /** Closing the editor saves what is pending, then offers to bring the invoice along if the list drifted from it. */
+  async function closeEditor() {
+    setShowManage(false);
+    try {
+      await quantities.flush();
+      if (editedThisSession) {
+        setEditedThisSession(false);
+        await offerInvoiceResync();
       }
-    },
-    [items, persistItems, eventId, invoiceId, seriesLinked, convex, resyncInvoiceFromPullList, onSaved, confirm],
-  );
+    } catch (error) {
+      onError?.(getConvexErrorMessage(error));
+    }
+  }
 
   async function handleScaffold() {
     if (!eventId) return;
-    await form.runMutation(async () => {
+    setBusy(true);
+    try {
+      await quantities.flush();
+      const preview = await convex.query(api.eventPullLists.getScaffoldPreview, { eventId });
+      if (preview.replaced > 0) {
+        const parts = [
+          `Replaces ${plural(preview.replaced, "invoice line")}${preview.kept ? `, keeps ${plural(preview.kept, "line")} you added` : ""}.`,
+        ];
+        if (preview.quantityReset) {
+          parts.push(
+            `${plural(preview.quantityReset, "line")} with a changed quantity will go back to the invoice's.`,
+          );
+        }
+        if (preview.notesLost) parts.push(`Notes on replaced lines are cleared.`);
+        const ok = await confirm({
+          title: "Load from invoice?",
+          description: parts.join(" "),
+          confirmLabel: "Load from invoice",
+        });
+        if (!ok) return;
+      }
       const result = await scaffoldFromInvoice({ eventId });
       onSaved?.(
         `Pull list loaded from invoice (${result.insertedCount} line${result.insertedCount === 1 ? "" : "s"}, ${formatQty(result.summary.totalPieces)} piece${result.summary.totalPieces === 1 ? "" : "s"}).`,
       );
-    });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function addManualLine() {
+    if (!eventId) return;
     const quantityRequired = Math.max(1, Math.floor(Number(newQty) || 1));
-    if (addKind === "package") {
-      if (!newPackageId || !selectedPackage) return;
-      const pkg = selectedPackage;
-      const nextItems = [
-        ...items,
-        {
-          lineKind: "package" as const,
-          packageId: pkg._id,
-          label: pkg.name,
-          packageName: pkg.name,
-          packageContents: pkg.items.map((row) => ({
-            typeName: row.type?.name ?? "Unknown type",
-            quantity: row.quantity,
-          })),
-          typeCategory: "Packages",
-          quantityRequired,
-          source: "manual" as const,
-          sortOrder: items.length,
-          notes: "",
-        },
-      ];
+    const line =
+      addKind === "package"
+        ? selectedPackage && newPackageId
+          ? { lineKind: "package" as const, packageId: selectedPackage._id, label: selectedPackage.name }
+          : null
+        : selectedType && newTypeId
+          ? { lineKind: "type" as const, typeId: selectedType._id, label: selectedType.name }
+          : null;
+    if (!line) return;
+    setBusy(true);
+    try {
+      await addItem({ eventId, item: { ...line, quantityRequired, source: "manual" } });
+      setEditedThisSession(true);
       setNewPackageId("");
       setSelectedPackage(null);
+      setNewTypeId("");
+      setSelectedType(null);
       setNewQty("1");
-      await form.runMutation(() => persistItems(nextItems, "Added package to pull list"));
-      return;
+      onSaved?.(addKind === "package" ? "Added package to pull list." : "Added to pull list.");
+    } finally {
+      setBusy(false);
     }
-
-    if (!newTypeId || !selectedType) return;
-    const type = selectedType;
-    const nextItems = [
-      ...items,
-      {
-        lineKind: "type" as const,
-        typeId: type._id,
-        label: type.name,
-        typeName: type.name,
-        typeCategory: type.category,
-        quantityRequired,
-        source: "manual" as const,
-        sortOrder: items.length,
-        notes: "",
-      },
-    ];
-    setNewTypeId("");
-    setSelectedType(null);
-    setNewQty("1");
-    await form.runMutation(() => persistItems(nextItems, "Added to pull list"));
   }
 
   async function handleRemove(index: number) {
     const item = items[index];
-    if (!item) return;
-    if (item.id && eventId) {
-      await form.runMutation(async () => {
-        await removeItem({ id: item.id! });
-        const nextItems = items.filter((_, i) => i !== index);
-        setItems(nextItems);
-        form.reset(toFormValues(nextItems));
-        onSaved?.("Removed from pull list.");
-      });
-      return;
+    if (!item?.id || !eventId) return;
+    const removedId = item.id;
+    quantities.discard(removedId);
+    setBusy(true);
+    try {
+      await removeItem({ id: removedId });
+      setEditedThisSession(true);
+    } finally {
+      setBusy(false);
     }
-    const nextItems = items.filter((_, i) => i !== index);
-    setItems(nextItems);
-    form.reset(toFormValues(nextItems));
+    notify.undoable(`Removed ${displayName(item)}.`, async () => {
+      try {
+        await addItem({
+          eventId,
+          item: {
+            lineKind: item.lineKind,
+            typeId: item.typeId,
+            packageId: item.packageId,
+            label: item.label,
+            quantityRequired: item.quantityRequired,
+            source: item.source,
+            sourcePackageId: item.sourcePackageId,
+            sourceInvoiceLineKey: item.sourceInvoiceLineKey,
+            excludedTypeIds: item.excludedTypeIds,
+            sortOrder: item.sortOrder,
+            notes: item.notes || undefined,
+          },
+        });
+        notify.success(`Put ${displayName(item)} back.`);
+      } catch (error) {
+        notify.error(getConvexErrorMessage(error, "Could not put it back."));
+      }
+    });
   }
 
   function updateQuantityAt(index: number, quantityRequired: number) {
-    const qty = Math.max(1, Math.floor(quantityRequired));
-    const nextItems = items.map((item, i) => (i === index ? { ...item, quantityRequired: qty } : item));
-    setItems(nextItems);
-    const nextForm = toFormValues(nextItems);
-    form.setValue("items", nextForm.items, { shouldDirty: true });
+    const item = items[index];
+    if (!item?.id) return;
+    setEditedThisSession(true);
+    quantities.setValue(item.id, Math.max(1, Math.floor(quantityRequired)));
   }
 
   return (
@@ -423,10 +417,7 @@ export function EventPullList({
               <Button
                 type="button"
                 variant="outline"
-                disabled={
-                  !eventId ||
-                  (!fulfillmentSummary?.outboundCompleted && !fulfillmentSummary?.activeRentedCount)
-                }
+                disabled={!eventId || !returnAvailable}
                 onClick={() => {
                   setFulfillmentDirection("return");
                   setFulfillmentOpen(true);
@@ -434,6 +425,9 @@ export function EventPullList({
               >
                 Process return
               </Button>
+              {fulfillmentSummary && !returnAvailable ? (
+                <p className="basis-full text-xs text-muted-foreground">Complete the delivery first</p>
+              ) : null}
             </>
           ) : null}
           <Button
@@ -447,7 +441,7 @@ export function EventPullList({
           <Button
             type="button"
             variant="outline"
-            disabled={!eventId || !invoiceId || form.saveStatus === "saving"}
+            disabled={!eventId || !invoiceId || busy}
             onClick={() => void handleScaffold().catch((error) => onError?.(getConvexErrorMessage(error)))}
           >
             Load from invoice
@@ -455,8 +449,8 @@ export function EventPullList({
           <Button
             type="button"
             variant="outline"
-            disabled={form.saveStatus === "saving"}
-            onClick={() => setShowManage((open) => !open)}
+            disabled={!eventId || busy}
+            onClick={() => (showManage ? void closeEditor() : setShowManage(true))}
           >
             {showManage ? "Hide editor" : "Edit list"}
           </Button>
@@ -467,7 +461,16 @@ export function EventPullList({
         <div className="rounded-lg border border-dashed px-6 py-10 text-center">
           <p className="text-sm text-muted-foreground">
             No equipment on this pull list yet. Link an invoice on Overview, then use{" "}
-            <span className="font-medium text-foreground">Load from invoice</span>.
+            <span className="font-medium text-foreground">Load from invoice</span>, or add items with{" "}
+            <button
+              type="button"
+              className="font-medium text-foreground underline underline-offset-2"
+              disabled={!eventId}
+              onClick={() => setShowManage(true)}
+            >
+              Edit list
+            </button>
+            .
           </p>
         </div>
       ) : (
@@ -518,7 +521,10 @@ export function EventPullList({
 
       {showManage ? (
         <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-          <p className="text-sm font-medium">Edit pull list</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-medium">Edit pull list</p>
+            <SaveState status={quantities.status} onRetry={() => void quantities.flush().catch(() => undefined)} />
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -568,7 +574,7 @@ export function EventPullList({
                 type="button"
                 variant="outline"
                 disabled={
-                  form.saveStatus === "saving" || (addKind === "package" ? !newPackageId : !newTypeId)
+                  busy || (addKind === "package" ? !newPackageId : !newTypeId)
                 }
                 onClick={() => void addManualLine().catch((error) => onError?.(getConvexErrorMessage(error)))}
               >
@@ -600,7 +606,7 @@ export function EventPullList({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={form.saveStatus === "saving"}
+                    disabled={busy}
                     onClick={() => void handleRemove(index).catch((error) => onError?.(getConvexErrorMessage(error)))}
                   >
                     Remove
@@ -610,22 +616,6 @@ export function EventPullList({
             </div>
           ) : null}
         </div>
-      ) : null}
-
-      {showManage ? (
-        <FormSaveBar
-          tier="C"
-          saveStatus={form.saveStatus}
-          saveError={form.saveError}
-          isDirty={form.formState.isDirty}
-          saveLabel="Save pull list"
-          onSave={() => void form.handleSubmit(savePullList)()}
-          onDiscard={() => {
-            setItems(initialItems);
-            form.reset(toFormValues(initialItems));
-          }}
-          onRetry={() => void form.handleSubmit(savePullList)()}
-        />
       ) : null}
 
       {eventId ? (
@@ -649,5 +639,28 @@ export function EventPullList({
         </>
       ) : null}
     </div>
+  );
+}
+
+function SaveState({ status, onRetry }: { status: AutosaveStatus; onRetry: () => void }) {
+  if (status === "idle") return null;
+  return (
+    <p
+      role="status"
+      aria-live="polite"
+      data-testid="pull-list-save-state"
+      className={status === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
+    >
+      {status === "saved" ? "Saved" : null}
+      {status === "saving" || status === "pending" ? "Saving…" : null}
+      {status === "error" ? (
+        <>
+          Couldn&apos;t save.{" "}
+          <button type="button" className="underline underline-offset-2" onClick={onRetry}>
+            Retry
+          </button>
+        </>
+      ) : null}
+    </p>
   );
 }

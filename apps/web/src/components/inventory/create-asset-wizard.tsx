@@ -26,6 +26,7 @@ import {
   type ItemDetailsContainerOption,
 } from "./inventory-item-details";
 import { SearchableSelect } from "./searchable-select";
+import { suggestNextAssetId } from "@/lib/next-asset-id";
 import { applyLabelScan, emptyTag, type WizardTag } from "./wizard-tags-model";
 
 type TypeDraft = {
@@ -126,6 +127,16 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
     () => (locations ?? []).map((location) => ({ value: location._id, label: location.path })),
     [locations],
   );
+
+  const existingAssetIds = useMemo(
+    () => (itemSummaries ?? []).flatMap((item) => (item.assetId ? [item.assetId] : [])),
+    [itemSummaries],
+  );
+
+  function nextFreeAssetId(forTag: WizardTag) {
+    const inBatch = tags.filter((tag) => tag !== forTag).map(tagAssetId);
+    return suggestNextAssetId([...existingAssetIds, ...inBatch]);
+  }
 
   function updateTag(localId: string, patch: Partial<WizardTag>) {
     setTags((prev) => prev.map((tag) => (tag.localId === localId ? { ...tag, ...patch } : tag)));
@@ -545,6 +556,9 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
                       else serialInputRefs.current.delete(tag.localId);
                     }}
                     autoFocusAssetId={index === 0}
+                    assetIdSuggestion={
+                      itemSummaries && !tag.assetId.trim() ? nextFreeAssetId(tag) : undefined
+                    }
                     testIdPrefix="wizard"
                   />
                   <ContainsEditor

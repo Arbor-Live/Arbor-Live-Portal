@@ -57,7 +57,7 @@ async function assertAssetIdAvailable(
   }
 }
 
-async function cascadeLocationToDescendants(
+export async function cascadeLocationToDescendants(
   ctx: MutationCtx,
   rootItemId: Id<"inventoryItems">,
   storageLocationId: Id<"storageLocations"> | undefined,

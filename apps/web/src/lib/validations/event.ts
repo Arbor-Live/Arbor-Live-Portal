@@ -39,15 +39,3 @@ export const seriesPositionEditorSchema = z.object({
 });
 
 export type SeriesPositionEditorFormValues = z.infer<typeof seriesPositionEditorSchema>;
-
-export const pullListItemFormSchema = z.object({
-  clientKey: z.string(),
-  quantityRequired: z.coerce.number().min(1, "Quantity must be at least 1"),
-  notes: z.string(),
-});
-
-export const pullListFormSchema = z.object({
-  items: z.array(pullListItemFormSchema),
-});
-
-export type PullListFormValues = z.infer<typeof pullListFormSchema>;
