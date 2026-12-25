@@ -1,7 +1,7 @@
 import type { DeskGroup } from "./groups";
 import { MELODY_FAMILIES, groupLayoutFor } from "./groups";
 import type { RiderSourceFamily } from "@arbor/rider-document";
-import type { SlotFamily } from "./types";
+import type { FaderRef, FaderSetup, SlotFamily } from "./types";
 
 /**
  * A fader-bank page for the desk surface. The WING Compact's USER layer shows
@@ -21,8 +21,10 @@ export type LayerPage = {
 };
 
 export type LayerSlot =
-  | { kind: "dca"; name: string; dca: number }
-  | { kind: "channel"; name: string; strip: number; family: SlotFamily }
+  /** `ref` is the group id, or "fx" / "melody" for the reserved DCAs. */
+  | { kind: "dca"; name: string; dca: number; ref: string }
+  /** `key` is the night row key, so a custom layout can name it. */
+  | { kind: "channel"; name: string; strip: number; family: SlotFamily; key: string }
   /** Walk-in music: USB 1/2 stereo in, reserved on the last USER1 fader. */
   | { kind: "usb"; name: string; stereo: true };
 
@@ -36,6 +38,8 @@ export const USER_LAYER_SLOTS = WING_COMPACT_FADERS * 2;
 export const USB_MUSIC_SLOT = WING_COMPACT_FADERS;
 
 export type LayerInput = {
+  /** Night row key (`PortAssignment.rowKey`). */
+  key: string;
   name: string;
   strip: number;
   family: SlotFamily;
@@ -114,6 +118,8 @@ export function buildLayerPages(args: {
   fxDca?: { name: string; dca: number } | null;
   /** The Melody DCA, present only when the melodic frontline is compressed. */
   melodyDca?: { name: string; dca: number } | null;
+  /** The crew's fader setup; absent means the smart layout below. */
+  layout?: FaderSetup;
 }): { pages: LayerPage[]; overflow: LayerSlot[] } {
   const groupsById = new Map(args.groups.map((group) => [group.id, group]));
   const channelsIn = (id: RiderSourceFamily) =>
@@ -122,6 +128,7 @@ export function buildLayerPages(args: {
     kind: "dca",
     name: group.label,
     dca: group.dca,
+    ref: group.id,
   });
   const channelSlots = (inputs: LayerInput[]): LayerSlot[] =>
     inputs.map((input) => ({
@@ -129,7 +136,28 @@ export function buildLayerPages(args: {
       name: input.name,
       strip: input.strip,
       family: input.family,
+      key: input.key,
     }));
+  const fxSlot = (): LayerSlot | null =>
+    args.fxDca ? { kind: "dca", name: args.fxDca.name, dca: args.fxDca.dca, ref: "fx" } : null;
+  const melodySlot = (): LayerSlot | null =>
+    args.melodyDca
+      ? { kind: "dca", name: args.melodyDca.name, dca: args.melodyDca.dca, ref: "melody" }
+      : null;
+
+  const preset = args.layout?.custom ? "custom" : (args.layout?.preset ?? "smart");
+  if (preset !== "smart") {
+    const flat = presetSlots(preset, args.layout?.custom ?? [], {
+      groups: args.groups,
+      channels: [...args.channels].sort((a, b) => a.strip - b.strip),
+      channelsIn,
+      dcaSlot,
+      channelSlots,
+      fxSlot,
+      melodySlot,
+    });
+    return layOut(flat, preset === "custom" ? "Custom" : FADER_PRESET_LABEL[preset]);
+  }
 
   const queue: Array<{ name: string; slots: LayerSlot[] }> = [];
 
@@ -141,9 +169,8 @@ export function buildLayerPages(args: {
   if (vocals && vocalChannels.length > 0) {
     const lead: LayerSlot[] = [];
     if (vocalChannels.length > 1) lead.push(dcaSlot(vocals));
-    if (args.fxDca) {
-      lead.push({ kind: "dca", name: args.fxDca.name, dca: args.fxDca.dca });
-    }
+    const fx = fxSlot();
+    if (fx) lead.push(fx);
     queue.push({ name: "Vocals", slots: [...lead, ...channelSlots(vocalChannels)] });
   }
 
@@ -175,16 +202,7 @@ export function buildLayerPages(args: {
   const compress = melodyMembers.length > 0 && Boolean(args.melodyDca);
 
   if (compress) {
-    queue.push({
-      name: "Melody",
-      slots: [
-        {
-          kind: "dca",
-          name: args.melodyDca!.name,
-          dca: args.melodyDca!.dca,
-        },
-      ],
-    });
+    queue.push({ name: "Melody", slots: [melodySlot()!] });
     // The melodic channels are not given faders here — they are still patched
     // and named on the desk, and ridden from the Melody DCA.
   } else {
@@ -208,11 +226,23 @@ export function buildLayerPages(args: {
     });
   }
 
-  // Lay the queue into fader slots 1..N, skipping slot 12 for USB 1/2. Slots
-  // flow straight through the reserved fader — a group does not backfill around
-  // it, so page 1 reads 1–11, then the USB strip, then page 2 continues.
-  const flat: LayerSlot[] = queue.flatMap((entry) => entry.slots);
-  const placed: Array<LayerSlot | undefined> = [];
+  return layOut(
+    queue.flatMap((entry) => entry.slots),
+    queue[0]?.name ?? "USER1",
+  );
+}
+
+/**
+ * Lay slots into fader positions 1..N, skipping fader 12 for USB 1/2. Slots
+ * flow straight through the reserved fader — a group does not backfill around
+ * it, so page 1 reads 1–11, then the USB strip, then page 2 continues. Empty
+ * entries (`null`) keep their fader blank on purpose.
+ */
+function layOut(
+  flat: Array<LayerSlot | null>,
+  firstPageName: string,
+): { pages: LayerPage[]; overflow: LayerSlot[] } {
+  const placed: Array<LayerSlot | null | undefined> = [];
   let cursor = 0;
   for (let slot = 1; slot <= USER_LAYER_SLOTS; slot++) {
     if (slot === USB_MUSIC_SLOT) {
@@ -221,7 +251,7 @@ export function buildLayerPages(args: {
     }
     placed.push(cursor < flat.length ? flat[cursor++] : undefined);
   }
-  const overflow = flat.slice(cursor);
+  const overflow = flat.slice(cursor).filter((slot): slot is LayerSlot => slot !== null);
 
   // A page is a fixed 12-fader window; each slot carries its fader number so the
   // USB strip stays pinned to fader 12 rather than sliding up.
@@ -236,7 +266,7 @@ export function buildLayerPages(args: {
     );
     if (entries.length === 0) continue;
     pages.push({
-      name: page === 0 ? (queue[0]?.name ?? "USER1") : "USER1",
+      name: page === 0 ? firstPageName : "USER1",
       page: page + 1,
       kind: "group",
       slots: entries.map((entry) => entry.slot),
@@ -245,4 +275,105 @@ export function buildLayerPages(args: {
   }
 
   return { pages, overflow };
+}
+
+/** The fader setups a crew can pick, by what a newbie would call them. */
+export const FADER_PRESETS = ["smart", "dcas", "channels"] as const;
+
+export const FADER_PRESET_LABEL: Record<(typeof FADER_PRESETS)[number], string> = {
+  smart: "Smart",
+  dcas: "DCAs only",
+  channels: "Every channel",
+};
+
+/** One sentence each, for the picker. */
+export const FADER_PRESET_HINT: Record<(typeof FADER_PRESETS)[number], string> = {
+  smart:
+    "Every vocal on its own fader, the kit on one DCA, the band by group while there's room. Best for most nights.",
+  dcas:
+    "One fader per group (Vocals, Drums, Guitars …). Fewest faders to watch — good for a first show on the desk.",
+  channels:
+    "Every channel on its own fader in channel order, DCAs after. Most control, most faders.",
+};
+
+function presetSlots(
+  preset: "dcas" | "channels" | "custom",
+  custom: FaderRef[],
+  ctx: {
+    groups: DeskGroup[];
+    channels: LayerInput[];
+    channelsIn: (id: RiderSourceFamily) => LayerInput[];
+    dcaSlot: (group: DeskGroup) => LayerSlot;
+    channelSlots: (inputs: LayerInput[]) => LayerSlot[];
+    fxSlot: () => LayerSlot | null;
+    melodySlot: () => LayerSlot | null;
+  },
+): Array<LayerSlot | null> {
+  const groupSlots = (): LayerSlot[] =>
+    ctx.groups.flatMap((group) => {
+      const members = ctx.channelsIn(group.id);
+      if (members.length === 0) return [];
+      // A DCA over one channel is a wasted fader — give the channel instead.
+      const slots = members.length > 1 ? [ctx.dcaSlot(group)] : ctx.channelSlots(members);
+      if (group.id === "vocals") {
+        const fx = ctx.fxSlot();
+        if (fx) slots.push(fx);
+      }
+      return slots;
+    });
+
+  if (preset === "dcas") return groupSlots();
+  if (preset === "channels") {
+    const dcas = ctx.groups
+      .filter((group) => ctx.channelsIn(group.id).length > 1)
+      .map((group) => ctx.dcaSlot(group));
+    const fx = ctx.fxSlot();
+    return [...ctx.channelSlots(ctx.channels), ...dcas, ...(fx ? [fx] : [])];
+  }
+
+  // Custom: the crew's own order. A ref that no longer exists (a channel taken
+  // off, a group gone) leaves its fader blank rather than shifting the rest.
+  const byKey = new Map(ctx.channels.map((input) => [input.key, input]));
+  const byGroup = new Map(ctx.groups.map((group) => [group.id as string, group]));
+  return custom.slice(0, USER_LAYER_SLOTS - 1).map((ref) => {
+    if (ref.kind === "channel") {
+      const input = byKey.get(ref.key);
+      return input ? ctx.channelSlots([input])[0]! : null;
+    }
+    if (ref.kind === "dca") {
+      if (ref.group === "fx") return ctx.fxSlot();
+      if (ref.group === "melody") return ctx.melodySlot();
+      const group = byGroup.get(ref.group);
+      return group ? ctx.dcaSlot(group) : null;
+    }
+    return null;
+  });
+}
+
+/**
+ * The faders as a custom layout, 23 entries for faders 1–11 and 13–24 (12 is
+ * USB). Starting "Customise" from what is on screen means nothing jumps.
+ */
+export function faderRefsFromPages(pages: LayerPage[]): FaderRef[] {
+  const refs: FaderRef[] = Array.from({ length: USER_LAYER_SLOTS - 1 }, () => ({ kind: "empty" }));
+  for (const page of pages) {
+    page.slots.forEach((slot, index) => {
+      const fader = (page.page - 1) * WING_COMPACT_FADERS + page.positions[index]!;
+      if (fader === USB_MUSIC_SLOT) return;
+      const at = faderToCustomIndex(fader);
+      if (slot.kind === "channel") refs[at] = { kind: "channel", key: slot.key };
+      else if (slot.kind === "dca") refs[at] = { kind: "dca", group: slot.ref };
+    });
+  }
+  return refs;
+}
+
+/** Custom-layout index for a fader number (1–24, never 12). */
+export function faderToCustomIndex(fader: number): number {
+  return fader < USB_MUSIC_SLOT ? fader - 1 : fader - 2;
+}
+
+/** Fader number (1–24) for a custom-layout index. */
+export function customIndexToFader(index: number): number {
+  return index < USB_MUSIC_SLOT - 1 ? index + 1 : index + 2;
 }

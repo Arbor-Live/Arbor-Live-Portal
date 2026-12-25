@@ -233,6 +233,26 @@ also take from their group. When the melodic frontline compresses into the
 **Melody** DCA, its channels join Melody *as well as* their own family DCA, so
 "Guitars" or "Brass & winds" still ride something.
 
+### Fader setup
+
+The Studio's **Faders** view picks how the night lands on USER1
+(`events.patchPlan.faders`, `FaderSetup`):
+
+- **Smart** (default) — the priority layout below.
+- **DCAs only** — one fader per group (a group of one gets its channel), plus
+  the Vox FX DCA after vocals. Fewest faders; good for a first show on the desk.
+- **Every channel** — every channel in channel order, then the group DCAs.
+- **Custom** — the crew's own order: drag a fader onto another to swap, click
+  one to choose what it rides. Stored as 23 `FaderRef`s (faders 1–11, 13–24);
+  fader 12 is always USB walk-in music. A ref whose channel or group is gone
+  leaves its fader blank rather than shifting the rest, and "Customise" starts
+  from what is on screen (`faderRefsFromPages`).
+
+Under the faders the view lists every channel without its own fader and how it
+is reached (from its group DCA, from Melody, or only on the desk's channel
+layers). The preset never changes DCA tags — the Melody decision stays the
+allocator's — only which faders USER1 shows.
+
 ### Monitors
 
 Monitor buses are one plan for the night, built from every band's monitor

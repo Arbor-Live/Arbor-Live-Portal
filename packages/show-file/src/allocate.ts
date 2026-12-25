@@ -241,6 +241,7 @@ export function allocateEventPatch(
     .filter((port) => port.used && port.strip !== null)
     .sort((a, b) => (a.strip ?? 0) - (b.strip ?? 0));
   const layerInputs = usedChannels.map((port) => ({
+    key: port.rowKey,
     name: port.label,
     strip: port.strip!,
     family: port.family,
@@ -271,6 +272,7 @@ export function allocateEventPatch(
     fxDca,
     melodyDca,
     channels: layerInputs,
+    layout: plan.faders,
   });
 
   if (overflow.length > 0) {

@@ -6,6 +6,9 @@
 export type {
   ConsolePreviewRow,
   CustomInput,
+  FaderPreset,
+  FaderRef,
+  FaderSetup,
   PatchEditField,
   PatchEdits,
   PatchFx,
@@ -69,6 +72,8 @@ export { familyForInput, displayLabel } from "./family";
 export {
   DESK_GROUP_ORDER,
   GROUP_STYLE,
+  MELODY_DCA_STYLE,
+  VOCAL_FX_DCA_STYLE,
   deskGroupLabel,
   deskGroupsFor,
   sourceFamilyFor,
@@ -107,3 +112,12 @@ export { deskChanges, readDeskFile } from "./desk-import";
 export type { DeskChange, DeskSnapshot, DeskSocket } from "./desk-import";
 export { MAX_STARTING_FILE_BYTES, checkStartingFile } from "./starting-file";
 export type { StartingFileCheck, StartingFileSummary } from "./starting-file";
+export {
+  FADER_PRESETS,
+  FADER_PRESET_HINT,
+  FADER_PRESET_LABEL,
+  customIndexToFader,
+  faderRefsFromPages,
+  faderToCustomIndex,
+} from "./layers";
+export type { LayerPage, LayerSlot } from "./layers";

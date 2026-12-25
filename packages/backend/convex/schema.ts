@@ -341,6 +341,21 @@ export const patchPlanValue = v.object({
       custom: v.optional(v.array(customInputValue)),
     }),
   ),
+  /** How the night lands on the USER1 faders (`@arbor/show-file` `FaderSetup`). */
+  faders: v.optional(
+    v.object({
+      preset: v.optional(v.union(v.literal("smart"), v.literal("dcas"), v.literal("channels"))),
+      custom: v.optional(
+        v.array(
+          v.union(
+            v.object({ kind: v.literal("dca"), group: v.string() }),
+            v.object({ kind: v.literal("channel"), key: v.string() }),
+            v.object({ kind: v.literal("empty") }),
+          ),
+        ),
+      ),
+    }),
+  ),
   /** The crew's FX choices (`@arbor/show-file` `PatchFx`): per vocal, which effects are off. */
   fx: v.optional(
     v.object({

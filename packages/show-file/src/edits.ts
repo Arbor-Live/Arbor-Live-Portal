@@ -1,6 +1,7 @@
 import type { RiderSourceFamily } from "@arbor/rider-document";
 import { MAX_DESK_NAME, customRowKey } from "./allocate";
 import { deskGroupLabel } from "./groups";
+import { FADER_PRESET_LABEL } from "./layers";
 import { SNAKE_SHORT_LABEL, portLabel } from "./slots";
 import type {
   CustomInput,
@@ -12,6 +13,8 @@ import type {
   SnakeId,
   VocalFxChoice,
   VocalFxSetting,
+  FaderPreset,
+  FaderRef,
 } from "./types";
 
 /**
@@ -46,6 +49,12 @@ export type PatchEditOp =
    * other vocal uses it.
    */
   | { type: "setVocalFx"; key: string; effect: VocalFxEffect; on: boolean }
+  /** Pick a fader preset (drops any custom layout). */
+  | { type: "setFaderPreset"; preset: FaderPreset }
+  /** Set every fader by hand (23 entries: faders 1–11, 13–24; 12 is USB). */
+  | { type: "setFaderLayout"; custom: FaderRef[] }
+  /** Back to the smart fader layout. */
+  | { type: "resetFaders" }
   /** Forget socket pins so the bill packs itself again. */
   | { type: "repack" }
   /** Back to exactly what the riders generate. */
@@ -107,6 +116,19 @@ export function applyPatchEdit(
       return finish({ ...plan, scopeScenes: op.on }, edits);
     case "setVocalFx":
       return finish(withVocalFx(plan, op), edits);
+    case "setFaderPreset": {
+      const { faders: _faders, ...rest } = plan;
+      return finish(op.preset === "smart" ? rest : { ...rest, faders: { preset: op.preset } }, edits);
+    }
+    case "setFaderLayout":
+      return finish(
+        { ...plan, faders: { ...plan.faders, custom: op.custom.slice(0, 23).map(cleanFaderRef) } },
+        edits,
+      );
+    case "resetFaders": {
+      const { faders: _faders, ...rest } = plan;
+      return finish(rest, edits);
+    }
     case "repack":
       return finish(plan, { ...edits, rows: edits.rows.map(unpin) });
     case "resetAll":
@@ -331,6 +353,12 @@ function withVocalFx(
   return { ...rest, fx: { ...plan.fx, vocals: remaining } };
 }
 
+function cleanFaderRef(ref: FaderRef): FaderRef {
+  if (ref.kind === "channel") return { kind: "channel", key: ref.key };
+  if (ref.kind === "dca") return { kind: "dca", group: ref.group };
+  return { kind: "empty" };
+}
+
 /** Drop empty row edits (only a key left) so the stored plan stays small. */
 function finish(plan: PatchPlan, edits: Required<PatchEdits>): PatchPlan {
   const rows = edits.rows
@@ -417,6 +445,12 @@ export function describePatchEdit(op: PatchEditOp, allocation?: EventPatchAlloca
       return op.on ? "Scope band scenes" : "Full recall on every scene";
     case "setVocalFx":
       return `${name(op.key)}: ${VOCAL_FX_LABEL[op.effect]} ${op.on ? "on" : "off"}`;
+    case "setFaderPreset":
+      return `Faders: ${FADER_PRESET_LABEL[op.preset]}`;
+    case "setFaderLayout":
+      return "Rearrange the faders";
+    case "resetFaders":
+      return "Faders back to smart";
     case "repack":
       return "Re-pack the patch automatically";
     case "resetAll":
