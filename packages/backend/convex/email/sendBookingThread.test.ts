@@ -6,7 +6,7 @@ import {
   scheduleBookingQuoteReadyEmail,
   scheduleBookingRequestReceivedEmail,
 } from "./bookingRequestEmails";
-import { seedInvoice, seedRequest } from "../test/bookingSeeds.helpers";
+import { seedFeeLine, seedInvoice, seedRequest } from "../test/bookingSeeds.helpers";
 import {
   addMembership,
   asUser,
@@ -301,7 +301,8 @@ describe("sendQueuedEmail for the quote PDF", () => {
 describe("sendQueuedEmail for a staff reply", () => {
   async function queueReply(attachQuote: boolean, name = "Jamie Park") {
     const t = makeTest();
-    const { requestId } = await seedBooking(t);
+    const { requestId, invoiceId } = await seedBooking(t);
+    await seedFeeLine(t, invoiceId);
     const user = await createUser(t, { email: "jamie@arbor.st", name });
     const arbor = await createOrg(t, { type: "arbor_internal" });
     await addMembership(t, user._id, arbor.organizationId, "member", true);

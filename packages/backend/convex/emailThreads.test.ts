@@ -1,14 +1,13 @@
 // @vitest-environment edge-runtime
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import {
   findThreadForBooking,
   getOrCreateThreadForBooking,
   resolveBookingRefs,
   truncateOnWord,
 } from "./lib/emailThreads";
-import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { seedEvent, seedFeeLine, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import {
   addMembership,
   asUser,
@@ -21,30 +20,13 @@ import {
 } from "./test/setup.helpers";
 import { withExpected } from "./test/replyExpected.helpers";
 
-/** One fee line: a quote with none can't be attached to a reply. */
-async function insertLine(t: Test, invoiceId: Id<"invoices">) {
-  await t.run(async (ctx) =>
-    ctx.db.insert("invoiceLineItems", {
-      invoiceId,
-      section: "fee",
-      order: 0,
-      label: "Photographer",
-      quantity: 1,
-      rateUsd: 500,
-      amountUsd: 500,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    }),
-  );
-}
-
 async function seedBooking(t: ReturnType<typeof makeTest>) {
   const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
   const invoiceId = await seedInvoice(t, {
     invoiceNumber: "ALINV-BBBBBBB",
     sourceEventRequestId: requestId,
   });
-  await insertLine(t, invoiceId);
+  await seedFeeLine(t, invoiceId);
   await t.run(async (ctx) => ctx.db.patch(requestId, { linkedInvoiceId: invoiceId }));
   const eventId = await seedEvent(t, { invoiceId, sourceEventRequestId: requestId });
   return { requestId, invoiceId, eventId };
