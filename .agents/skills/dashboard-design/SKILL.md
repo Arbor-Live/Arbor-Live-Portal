@@ -323,7 +323,6 @@ labels (`TAB_ICONS` in `event-workspace-nav.tsx`, `MOMENT_ICONS` in
 | Opens elsewhere / new tab | `ArrowSquareOutIcon` (`size-3`, after the label) |
 | Copy | `CopyIcon` |
 | Email / invite | `EnvelopeSimpleIcon` |
-| Preview (the finished email, a page as others see it) | `EyeIcon` |
 | Phone number | `PhoneIcon` (`size-3.5`, before a `tel:` link) |
 | Artist outreach (acts we asked to play) | `PhoneOutgoingIcon` |
 | Filter (the FilterBar button) | `FunnelSimpleIcon` |
@@ -339,6 +338,7 @@ labels (`TAB_ICONS` in `event-workspace-nav.tsx`, `MOMENT_ICONS` in
 | Magic / auto-build | `MagicWandIcon` (Build run of show); quick fill `LightningIcon` |
 | Signature / e-sign | `SignatureIcon` (awaiting signature, artist payouts) |
 | Version history (quote versions) | `ClockCounterClockwiseIcon` |
+| Preview (the finished email, a page as others see it) | `EyeIcon` |
 | Expand / collapse a tree row | `CaretRightIcon` / `CaretDownIcon` (`weight="bold"`, `TreeRowLeading` in `components/tree-row.tsx`) |
 | Review queue (things waiting on staff) | `ClipboardTextIcon` |
 | Comment count on a row | `ChatCircleIcon` (`size-3.5`) |
