@@ -27,6 +27,8 @@ export function useMarkThreadRead(thread: BookingThread | undefined) {
   const markRead = useMutation(api.emailInbox.markRead);
   const threadId = thread?.canReply ? thread.thread?.id : undefined;
   const count = thread?.thread?.messageCount;
+  // A thread another one is still emptying into isn't marked (`emailInbox.markRead`): mark it once that ends.
+  const merging = thread?.thread?.merging;
   useEffect(() => {
     if (!threadId) return;
     const mark = () => {
@@ -35,5 +37,5 @@ export function useMarkThreadRead(thread: BookingThread | undefined) {
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [markRead, threadId, count]);
+  }, [markRead, threadId, count, merging]);
 }

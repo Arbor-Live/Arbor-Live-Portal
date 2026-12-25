@@ -285,14 +285,20 @@ export async function getOrCreateThreadForBooking(
   return await getOrCreateThreadForRefs(ctx, await resolveBookingRefs(ctx, ref, cache), cache);
 }
 
-/** `getOrCreateThreadForBooking` for ids the caller already resolved. */
+/**
+ * `getOrCreateThreadForBooking` for ids the caller already resolved. `extra`
+ * are more of the booking's threads the caller found (on events past the
+ * first look), merged with the rest.
+ */
 export async function getOrCreateThreadForRefs(
   ctx: MutationCtx,
   refs: BookingRefs,
   cache: BookingDocCache,
+  extra: Doc<"emailThreads">[] = [],
 ): Promise<Doc<"emailThreads">> {
   // A split booking (threads picked up before its records were linked) merges here.
-  const threads = await findBookingThreads(ctx, refs, cache);
+  const found = await findBookingThreads(ctx, refs, cache);
+  const threads = [...found, ...extra.filter((thread) => !found.some((known) => known._id === thread._id))];
   const primary = primaryThread(threads, refs);
   const existing =
     primary && threads.length > 1 ? await mergeThreadsInto(ctx, primary, threads) : primary;

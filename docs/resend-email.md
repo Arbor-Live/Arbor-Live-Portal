@@ -183,22 +183,35 @@ from there (see [Staff replies](#staff-replies)).
   (`invoices.createDraftForSeries`, `invoices.createDraftForEvent`) links
   records, on any email that goes through `getOrCreateThreadForBooking` or
   replies to a thread by header, and once
-  over existing data (`migrations:mergeSplitBookingThreads`). Opening a thread
+  over existing data (`migrations:mergeSplitBookingThreads`, one thread per
+  transaction, since each merge may read its whole budget). Opening a thread
   in the inbox merges it too (`emailInbox.markRead` returns the thread it now
-  lives on, and the inbox follows it, even mid-merge). A merge moves at most
+  lives on, and the inbox follows it, even mid-merge). One look reads a
+  booking's first 25 events; linking records on a booking with more (a long
+  series) also checks the rest, 25 at a time, in scheduled
+  `emailThreadMerge.discoverEventThreads` runs. A merge moves at most
   100 messages and 100 booking emails per thread, and about 4 MB of rows in
   all, across every thread it folds in; the rest finishes in a scheduled
   `emailThreadMerge.continueMerge`
   (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
-  each batch. Meanwhile the inbox lists and counts only the thread it merges
-  into, and a link to the emptying thread opens that one.
+  each batch. A merge, once begun, keeps its destination: an event moved to
+  another quote meanwhile doesn't send the rest of its thread there. Meanwhile
+  the inbox lists and counts only the thread it merges into, a link to the
+  emptying thread opens that one, and opening the destination doesn't mark it
+  read until the merge is done (`getForRecord.thread.merging`; its rows keep
+  their own times, so an earlier mark would cover mail not shown yet).
 - **Unmatched mail.** Anything else on the domain is stored with no thread. The
   inbox's **Unmatched** view lists it (`emailInbox.listUnmatched`, the newest 50
   not set aside), with the sender's own bookings offered for one click (live
   ones first, up to 3, for the first 20 senders). Staff file one on its booking by `ALREQ-` / `ALINV-` number or booking
   address (`fileEmail`, `matchedBy: "manual"`, counted on the thread like any
   message), or set it aside (`dismissUnmatched` stamps `dismissedAt`; the row is
-  kept).
+  kept). Unmatched mail has the Inbox's own gate: Operations or admins, in Arbor
+  Live's context (an admin previewing an artist's organization can't read it).
+  Filing (or moving) stamps `filedAt`: the email is new on its thread from
+  then on, and filed under a newer email it sets the thread's `lateInboundAt`
+  like late delivery. Moving or unfiling one works the source thread's
+  `lateInboundAt` out again from the mail left.
 - **Stored text.** `bodyText` is the reply with quoted history cut
   ([`lib/stripQuotedReply.ts`](../packages/backend/convex/lib/stripQuotedReply.ts),
   20k chars); `fullText` keeps the whole plain text (100k chars). Attachments are
@@ -210,7 +223,9 @@ from there (see [Staff replies](#staff-replies)).
   short-lived `download_url` (by id, or by filename for rows stored before the id
   was kept), copies the bytes to R2 and adds an `eventArtifacts` document with
   `sourceEmailAttachment` set, which makes a second click a no-op. If Resend no
-  longer has the attachment, the button reports it as unavailable.
+  longer has the attachment, the button reports it as unavailable. The email
+  must still be on the event's booking when the copy is saved; one moved or
+  unfiled while it downloaded is refused and the upload deleted.
 - **Staff notification.** A matched message sends an in-app notification
   (`booking_email_received`, with push) to the invoice manager, request assignee
   and event manager, except a person whose own email sent it. When none of them
@@ -312,13 +327,16 @@ box as the booking's Email card
   the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager, and not from
   the inbound domain.
 - **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
-  newest email arrived after the viewer last opened it. "Arrived" is the later
-  of its send time and when it was stored, so mail fetched late on a retry
-  still shows as new. Client mail dated before the thread's newest email sets
-  `lateInboundAt` when it is stored, and makes the thread new for anyone who
-  opened it before then. Opening the
-  conversation in the inbox or on any booking page calls `markRead` (no write
-  when nothing is new); "Mark unread" deletes the row. The sidebar badge is
+  newest email arrived after the viewer last opened it. "Arrived" is the latest
+  of its send time, when it was stored and when it was filed (`filedAt`), so
+  mail fetched late on a retry, or filed from Unmatched, still shows as new.
+  Client mail (by the same rule as Needs reply, so not the quote's manager)
+  dated before the thread's newest email sets `lateInboundAt` when it is
+  stored, and makes the thread new for anyone who opened it before then.
+  Opening the conversation in the inbox or on any booking page calls
+  `markRead` (no write when nothing is new); "Mark unread" sets
+  `markedUnread` on the row, which keeps it unread whoever wrote last until
+  the next open. The sidebar badge is
   `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).
 - **Mine.** The viewer is the quote's manager, the request's assignee, the
   event's manager, or follows the request, quote or event. Following or
@@ -381,8 +399,11 @@ button and "Try again" when it is false. A band-org admin (Better Auth
   quote link is never sent. `attachQuote` adds the current
   quote PDF (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
   always carries it).
-- **Idempotency.** `booking_reply:<threadId>:<clientRequestId>`; the composer
-  mints one id per attempt, so a double click queues one email.
+- **Idempotency.** `booking_reply:<userId>:<clientRequestId>`, not keyed on the
+  thread, so an attempt resumed after its thread merged finds its email. The
+  composer mints one id per attempt and a new one on any change (text, CCs,
+  From, Attach quote), and the form is locked while a reply sends, so a double
+  click queues one email and an edited reply is never taken for the last one.
 - **Failures.** A reply that fails to send stays on `emailNotifications` as
   `failed`; `getForRecord` returns it in `failedReplies` (index
   `by_booking_threadId_and_status`), the card shows it as "Not sent" with the
@@ -398,13 +419,19 @@ went out for review (`clientReviewReadyAt`; an earlier email is stale), while th
 invoice is not void and is still pending. The invoice is the thread's own
 (`thread.invoiceId`), else the request's `linkedInvoiceId`, for the button and the
 action alike. `getForRecord` returns `canMakeChangeRequest` per message with the
-same rules.
+same rules, and `changeRequestQuoteId`, the quote it would change. The button
+sends that quote back, and the action refuses if the email has since moved to a
+booking with another quote.
 
 **Trust.** "From the client" means the inbound `From` header matches the
 request's or invoice's email. Resend Receiving does not give us an SPF or DKIM
 result and we store none, so the header can be spoofed. The confirm dialog and
 the staff member's judgment of the message are the safeguard; nothing automatic
-acts on an emailed message.
+changes a booking because of an emailed message. Matching by sender does act
+on the `From` header alone: it files the email on that booking and tells the
+booking's staff in-app, as mail to the booking's own address would. That reaches
+only our own staff, never changes a quote or emails anyone, and **Wrong
+booking?** moves it.
 
 ### Text a person types
 

@@ -234,6 +234,8 @@ export function Inbox() {
         if (!id) return;
         if (view === "unmatched") setParams({ email: id, thread: null });
         else setParams({ thread: id, email: null });
+        // Walking the list from inside it, focus goes along, so Enter opens the row now selected.
+        if (inList) rowRefs.current.get(id)?.focus({ preventScroll: true });
       };
       switch (event.key) {
         case "j":
@@ -386,8 +388,9 @@ export function Inbox() {
             key={openThread.threadId}
             summary={openThread}
             onBack={() => setParams({ thread: null })}
-            onMarkedUnread={() => ifStillOpen("thread", openThread.threadId, { thread: null })}
-            onMerged={(threadId) => ifStillOpen("thread", openThread.threadId, { thread: threadId })}
+            // The URL's own id, which may be a thread that merged into the one shown.
+            onMarkedUnread={() => ifStillOpen("thread", threadParam ?? openThread.threadId, { thread: null })}
+            onMerged={(threadId) => ifStillOpen("thread", threadParam ?? openThread.threadId, { thread: threadId })}
           />
         ) : view !== "unmatched" && threadLoading ? (
           <div className="space-y-3 p-4" aria-busy="true" aria-label="Loading the conversation">

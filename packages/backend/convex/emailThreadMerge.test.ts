@@ -656,6 +656,81 @@ describe("merging a booking's email threads", () => {
     }
   });
 
+  it("finishes a merge it began on the first quote when the event moves to another meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      // Long emails on the event's thread: its merge takes more than one mutation.
+      await t.run(async (ctx) => {
+        const message = (await ctx.db.query("emailMessages").collect()).find(
+          (row) => row.threadId === ids.eventThreadId,
+        )!;
+        const { _id, _creationTime, ...copy } = message;
+        for (let index = 0; index < 6; index += 1) {
+          await ctx.db.insert("emailMessages", {
+            ...copy,
+            resendEmailId: `re_long_${index}`,
+            messageId: `long${index}@client.test`,
+            fullText: "x".repeat(900_000),
+            receivedAt: copy.receivedAt + index + 1,
+          });
+        }
+        await ctx.db.patch(ids.eventThreadId, { messageCount: 7 });
+      });
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toMatchObject({
+        mergingIntoId: ids.quoteThreadId,
+      });
+
+      // Before the rest moves, staff put the event on another quote that has its own thread.
+      const otherQuote = await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC" });
+      await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-ccccccc@arbor.st"] }));
+      const otherThread = (await t.run((ctx) => ctx.db.query("emailThreads").collect())).find(
+        (thread) => thread.invoiceId === otherQuote,
+      )!;
+      await linkEventToQuote(t, ids.eventId, otherQuote);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      // The event's whole conversation went to the first quote; the other quote kept only its own.
+      const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+      expect(messages.filter((message) => message.threadId === ids.quoteThreadId)).toHaveLength(8);
+      expect(messages.filter((message) => message.threadId === otherThread._id)).toHaveLength(1);
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finds a series' conversation on an occurrence past the first look", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+      for (let index = 0; index < 25; index += 1) await seedEvent(t, { invoiceId });
+      // The 26th occurrence was emailed before it joined the series' quote.
+      const late = await seedEvent(t, {});
+      await t.mutation(
+        internal.emailInbound.recordInboundEmail,
+        inbound({ to: [bookingAddressFor({ kind: "event", id: late })] }),
+      );
+      await linkEventToQuote(t, late, invoiceId);
+
+      await t.run((ctx) => mergeBookingThreads(ctx, { invoiceId }));
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+      expect(threads).toEqual([expect.objectContaining({ eventId: late, invoiceId, messageCount: 1 })]);
+      const { as } = await opsViewer(t);
+      const view = await as.query(api.emailThreads.getForRecord, { invoiceId });
+      expect(view.thread?.id).toBe(threads[0]!._id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves two bookings' threads apart", async () => {
     const t = makeTest();
     const ids = await seedSplitBooking(t);

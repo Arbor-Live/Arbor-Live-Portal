@@ -2129,13 +2129,16 @@ export default defineSchema({
     .index("by_requestId", ["requestId"])
     .index("by_invoiceId", ["invoiceId"])
     .index("by_eventId", ["eventId"])
-    .index("by_lastMessageAt", ["lastMessageAt"]),
+    .index("by_lastMessageAt", ["lastMessageAt"])
+    .index("by_mergingIntoId", ["mergingIntoId"]),
 
   /** When each staff member last opened a booking thread, for the inbox's unread dots. */
   emailThreadReads: defineTable({
     userId: v.string(),
     threadId: v.id("emailThreads"),
     readAt: v.number(),
+    /** They chose "Mark unread": it stays unread for them until they open it again. */
+    markedUnread: v.optional(v.boolean()),
   })
     .index("by_userId_and_threadId", ["userId", "threadId"])
     .index("by_threadId", ["threadId"]),
@@ -2179,6 +2182,8 @@ export default defineSchema({
     receivedAt: v.number(),
     /** Unmatched mail staff set aside as not about any booking (spam, newsletters). */
     dismissedAt: v.optional(v.number()),
+    /** When staff last filed or moved it onto its thread: it is new there from then on. */
+    filedAt: v.optional(v.number()),
     /** Set when staff turned this client message into the quote change request. */
     changeRequestedAt: v.optional(v.number()),
     changeRequestedByUserId: v.optional(v.string()),

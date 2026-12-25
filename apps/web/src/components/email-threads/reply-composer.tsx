@@ -107,9 +107,13 @@ export function ReplyComposer(props: {
   const bodyId = `${props.idPrefix}-body`;
   const ccId = `${props.idPrefix}-cc`;
 
-  /** A changed reply is a new email: it must not be taken for a retry of the one before. */
+  /**
+   * A changed reply (text, CCs, sender or attachment) is a new email: it must not be taken for a
+   * retry of the one before. Nothing can change while one sends (the form is disabled), so the
+   * id an attempt went out under is only ever reused for exactly that attempt.
+   */
   function edited() {
-    if (!sending) setClientRequestId(crypto.randomUUID());
+    setClientRequestId(crypto.randomUUID());
   }
 
   // The send ids this composer saved its draft under (a restored draft's is its own too).
@@ -203,6 +207,8 @@ export function ReplyComposer(props: {
       notify.error(getConvexErrorMessage(error, "Could not send the reply."));
     } finally {
       setSending(false);
+      // Disabling the form while it sent took focus away from the message.
+      window.setTimeout(() => bodyRef.current?.focus({ preventScroll: true }), 0);
     }
   }
 
@@ -217,153 +223,165 @@ export function ReplyComposer(props: {
         void onSend();
       }}
     >
-      <div className="divide-y divide-border/70">
-        <FieldRow label="To">
-          <span data-testid="booking-reply-to" className="contents">
-            <RecipientChip recipient={props.client} />
-          </span>
-        </FieldRow>
-        <FieldRow label="Cc" labelId={ccLabelId} htmlFor={ccId}>
-          <RecipientInput
-            id={ccId}
-            value={cc}
-            onChange={(next) => {
-              edited();
-              setCc(next);
-            }}
-            draft={typing}
-            onDraftChange={(next) => {
-              edited();
-              setTyping(next);
-            }}
-            locked={props.standingCc}
-            to={props.client}
-            suggestions={props.threadPeople}
-            max={MAX_REPLY_CC}
-            labelledBy={ccLabelId}
-            describedBy={invalid.length > 0 ? ccHelpId : undefined}
-          />
-        </FieldRow>
-        {quickAdd.length > 0 && room > 0 ? (
-          <div
-            className="flex flex-wrap items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-xs"
-            data-testid="booking-reply-suggestions"
+      {/* Locked while it sends: an edit then would belong to neither this email nor the next. */}
+      <fieldset disabled={sending} className="contents">
+        <div className="divide-y divide-border/70">
+          <FieldRow label="To">
+            <span data-testid="booking-reply-to" className="contents">
+              <RecipientChip recipient={props.client} />
+            </span>
+          </FieldRow>
+          <FieldRow label="Cc" labelId={ccLabelId} htmlFor={ccId}>
+            <RecipientInput
+              id={ccId}
+              value={cc}
+              onChange={(next) => {
+                edited();
+                setCc(next);
+              }}
+              draft={typing}
+              onDraftChange={(next) => {
+                edited();
+                setTyping(next);
+              }}
+              locked={props.standingCc}
+              to={props.client}
+              suggestions={props.threadPeople}
+              max={MAX_REPLY_CC}
+              labelledBy={ccLabelId}
+              describedBy={invalid.length > 0 ? ccHelpId : undefined}
+            />
+          </FieldRow>
+          {quickAdd.length > 0 && room > 0 ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-xs"
+              data-testid="booking-reply-suggestions"
+            >
+              <span className="text-muted-foreground">Also on this thread</span>
+              {quickAdd.slice(0, 6).map((person) => (
+                <button
+                  key={person.email}
+                  type="button"
+                  title={`CC ${person.email}`}
+                  className="inline-flex h-6 items-center gap-1 border border-dashed border-border px-1.5 font-medium text-foreground transition-colors hover:border-solid hover:bg-background"
+                  onClick={() => addPeople([person])}
+                >
+                  <PlusIcon className="size-3" weight="bold" aria-hidden />
+                  {recipientLabel(person)}
+                </button>
+              ))}
+              {quickAdd.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="h-auto px-1"
+                  onClick={() => addPeople(quickAdd)}
+                >
+                  Add everyone
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {choice ? (
+            <FieldRow label="From" htmlFor={`${props.idPrefix}-send-as`}>
+              <Select
+                value={picked}
+                onValueChange={(next) => {
+                  edited();
+                  setPicked(next as typeof picked);
+                }}
+              >
+                <SelectTrigger
+                  id={`${props.idPrefix}-send-as`}
+
+                  className="h-7 border-transparent px-1.5 shadow-none hover:bg-muted"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="self">You</SelectItem>
+                  <SelectItem value="manager">{choice.name} (manager)</SelectItem>
+                </SelectContent>
+              </Select>
+            </FieldRow>
+          ) : null}
+        </div>
+        {invalid.length > 0 ? (
+          <p
+            id={ccHelpId}
+            className="flex items-center gap-1.5 border-t border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+            data-testid="booking-reply-invalid"
           >
-            <span className="text-muted-foreground">Also on this thread</span>
-            {quickAdd.slice(0, 6).map((person) => (
-              <button
-                key={person.email}
-                type="button"
-                title={`CC ${person.email}`}
-                className="inline-flex h-6 items-center gap-1 border border-dashed border-border px-1.5 font-medium text-foreground transition-colors hover:border-solid hover:bg-background"
-                onClick={() => addPeople([person])}
+            <WarningCircleIcon className="size-3.5 shrink-0" aria-hidden />
+            {invalid.length === 1
+              ? `“${invalid[0]!.raw}” isn't an email address. Click it to fix it, or remove it.`
+              : `${invalid.length} CC entries aren't email addresses. Click one to fix it, or remove it.`}
+          </p>
+        ) : null}
+        <label htmlFor={bodyId} className="sr-only">
+          Message
+        </label>
+        <textarea
+          ref={bodyRef}
+          id={bodyId}
+          value={body}
+          onChange={(event) => {
+            edited();
+            setBody(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void onSend();
+            }
+          }}
+          maxLength={MAX_REPLY_CHARS}
+          placeholder={`Write to ${recipientLabel(props.client)}…`}
+          className="block max-h-[60vh] min-h-32 w-full resize-none border-t border-border/70 bg-transparent px-3 py-3 text-sm leading-relaxed outline-none field-sizing-content placeholder:text-muted-foreground"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-2 py-2">
+          <div className="flex items-center gap-2">
+            {props.canAttachQuote ? (
+              <Toggle
+                size="sm"
+                variant="outline"
+                pressed={attachQuote}
+                onPressedChange={(next) => {
+                  edited();
+                  setAttachQuote(next);
+                }}
+                aria-label="Attach current quote"
+                data-testid="booking-reply-attach-quote"
+                className="data-[state=on]:border-status-blue-500/50 data-[state=on]:bg-status-blue-500/10 data-[state=on]:text-status-blue-700 dark:data-[state=on]:text-status-blue-200"
               >
-                <PlusIcon className="size-3" weight="bold" aria-hidden />
-                {recipientLabel(person)}
-              </button>
-            ))}
-            {quickAdd.length > 1 ? (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="h-auto px-1"
-                onClick={() => addPeople(quickAdd)}
-              >
-                Add everyone
-              </Button>
+                <PaperclipIcon />
+                {attachQuote ? "Quote attached" : "Attach quote"}
+              </Toggle>
             ) : null}
           </div>
-        ) : null}
-        {choice ? (
-          <FieldRow label="From" htmlFor={`${props.idPrefix}-send-as`}>
-            <Select value={picked} onValueChange={(next) => setPicked(next as typeof picked)}>
-              <SelectTrigger
-                id={`${props.idPrefix}-send-as`}
-
-                className="h-7 border-transparent px-1.5 shadow-none hover:bg-muted"
+          <div className="flex items-center gap-3">
+            {length >= COUNTER_FROM ? (
+              <span
+                className={cn(
+                  "text-xs tabular-nums",
+                  length >= MAX_REPLY_CHARS ? "text-destructive" : "text-muted-foreground",
+                )}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="self">You</SelectItem>
-                <SelectItem value="manager">{choice.name} (manager)</SelectItem>
-              </SelectContent>
-            </Select>
-          </FieldRow>
-        ) : null}
-      </div>
-      {invalid.length > 0 ? (
-        <p
-          id={ccHelpId}
-          className="flex items-center gap-1.5 border-t border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
-          data-testid="booking-reply-invalid"
-        >
-          <WarningCircleIcon className="size-3.5 shrink-0" aria-hidden />
-          {invalid.length === 1
-            ? `“${invalid[0]!.raw}” isn't an email address. Click it to fix it, or remove it.`
-            : `${invalid.length} CC entries aren't email addresses. Click one to fix it, or remove it.`}
-        </p>
-      ) : null}
-      <label htmlFor={bodyId} className="sr-only">
-        Message
-      </label>
-      <textarea
-        ref={bodyRef}
-        id={bodyId}
-        value={body}
-        onChange={(event) => {
-          edited();
-          setBody(event.target.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            void onSend();
-          }
-        }}
-        maxLength={MAX_REPLY_CHARS}
-        placeholder={`Write to ${recipientLabel(props.client)}…`}
-        className="block max-h-[60vh] min-h-32 w-full resize-none border-t border-border/70 bg-transparent px-3 py-3 text-sm leading-relaxed outline-none field-sizing-content placeholder:text-muted-foreground"
-      />
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-2 py-2">
-        <div className="flex items-center gap-2">
-          {props.canAttachQuote ? (
-            <Toggle
-              size="sm"
-              variant="outline"
-              pressed={attachQuote}
-              onPressedChange={setAttachQuote}
-              aria-label="Attach current quote"
-              data-testid="booking-reply-attach-quote"
-              className="data-[state=on]:border-status-blue-500/50 data-[state=on]:bg-status-blue-500/10 data-[state=on]:text-status-blue-700 dark:data-[state=on]:text-status-blue-200"
-            >
-              <PaperclipIcon />
-              {attachQuote ? "Quote attached" : "Attach quote"}
-            </Toggle>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-3">
-          {length >= COUNTER_FROM ? (
-            <span
-              className={cn(
-                "text-xs tabular-nums",
-                length >= MAX_REPLY_CHARS ? "text-destructive" : "text-muted-foreground",
-              )}
-            >
-              {length.toLocaleString()} / {MAX_REPLY_CHARS.toLocaleString()}
+                {length.toLocaleString()} / {MAX_REPLY_CHARS.toLocaleString()}
+              </span>
+            ) : null}
+            <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
+              <Kbd>{IS_MAC ? "⌘" : "Ctrl"}</Kbd>
+              <Kbd>↵</Kbd>
             </span>
-          ) : null}
-          <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
-            <Kbd>{IS_MAC ? "⌘" : "Ctrl"}</Kbd>
-            <Kbd>↵</Kbd>
-          </span>
-          <Button type="submit" size="sm" disabled={!canSend} data-testid="booking-reply-send">
-            <PaperPlaneTiltIcon />
-            {sending ? "Sending…" : "Send"}
-          </Button>
+            <Button type="submit" size="sm" disabled={!canSend} data-testid="booking-reply-send">
+              <PaperPlaneTiltIcon />
+              {sending ? "Sending…" : "Send"}
+            </Button>
+          </div>
         </div>
-      </div>
+      </fieldset>
     </form>
   );
 }

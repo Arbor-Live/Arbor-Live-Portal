@@ -21,7 +21,6 @@ import {
   changeRequestBlocker,
   clientReplyAddress,
   findThreadForBooking,
-  getOrCreateThreadForBooking,
   hasAttachableQuote,
   loadBookingParties,
   MAX_CHANGE_NOTE_CHARS,
@@ -81,7 +80,20 @@ const messageValue = v.object({
   changeRequestedAt: v.optional(v.number()),
   /** Staff may turn this message into the quote change request (server-checked again on click). */
   canMakeChangeRequest: v.boolean(),
+  /** The quote that change request would change, sent back with it so a moved email changes no other quote. */
+  changeRequestQuoteId: v.optional(v.id("invoices")),
 });
+
+/** Whether staff may turn `message` into the quote change request, and which quote it would change. */
+function changeRequestFields(
+  canReply: boolean,
+  message: Doc<"emailMessages">,
+  invoice: Doc<"invoices"> | null,
+  clientEmails: ReadonlySet<string>,
+): { canMakeChangeRequest: boolean; changeRequestQuoteId?: Id<"invoices"> } {
+  const can = canReply && invoice !== null && changeRequestBlocker({ message, invoice, clientEmails }) === null;
+  return can ? { canMakeChangeRequest: true, changeRequestQuoteId: invoice._id } : { canMakeChangeRequest: false };
+}
 
 const failedReplyValue = v.object({
   _id: v.id("emailNotifications"),
@@ -158,7 +170,15 @@ export const getForRecord = query({
     manager: v.union(v.object({ userId: v.string(), name: v.string() }), v.null()),
     /** The viewer may email the client and make change requests (admins and Operations). */
     canReply: v.boolean(),
-    thread: v.union(v.object({ id: v.id("emailThreads"), messageCount: v.number() }), v.null()),
+    thread: v.union(
+      v.object({
+        id: v.id("emailThreads"),
+        messageCount: v.number(),
+        /** Another thread is still emptying into this one; opening it marks it read once it's done. */
+        merging: v.boolean(),
+      }),
+      v.null(),
+    ),
     messages: v.array(messageValue),
     /** Replies that never went out, oldest first. */
     failedReplies: v.array(failedReplyValue),
@@ -264,7 +284,15 @@ export const getForRecord = query({
       canAttachQuote,
       manager,
       canReply,
-      thread: { id: thread._id, messageCount: thread.messageCount },
+      thread: {
+        id: thread._id,
+        messageCount: thread.messageCount,
+        merging:
+          (await ctx.db
+            .query("emailThreads")
+            .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", thread._id))
+            .first()) !== null,
+      },
       messages: [...newest].reverse().map((message) => ({
         _id: message._id,
         direction: message.direction,
@@ -282,8 +310,7 @@ export const getForRecord = query({
         fromClient: clientEmails.has(message.fromEmail.toLowerCase()),
         receivedAt: message.receivedAt,
         changeRequestedAt: message.changeRequestedAt,
-        canMakeChangeRequest:
-          canReply && changeRequestBlocker({ message, invoice, clientEmails }) === null,
+        ...changeRequestFields(canReply, message, invoice, clientEmails),
       })),
       failedReplies: failed
         .filter((row) => row.template === "booking_reply")
@@ -410,8 +437,6 @@ export const sendReply = mutation({
 
     const portal = await replyPortalLink(ctx, request, invoice);
 
-    // The key names the thread, which only exists once the booking has one.
-    const thread = await getOrCreateThreadForBooking(ctx, ref);
     // No name means plain "Arbor Live", never the invoice manager's name.
     const senderName = resolveSenderName(user, invoice, args.sendAs, args.asManagerUserId);
 
@@ -420,7 +445,8 @@ export const sendReply = mutation({
       to: toAddress,
       cc: cc.length > 0 ? cc : undefined,
       booking: { ref, loaded: { request, invoice }, senderName },
-      idempotencyKey: `booking_reply:${thread._id}:${clientRequestId}`,
+      // Per sender and attempt, not per thread: a resumed send finds its email after the thread merged.
+      idempotencyKey: `booking_reply:${getUserId(user)}:${clientRequestId}`,
       payload: {
         body,
         ...(senderName ? { senderName } : {}),
@@ -437,7 +463,11 @@ export const sendReply = mutation({
  * as if they had submitted it from their tracker.
  */
 export const makeChangeRequest = mutation({
-  args: { messageId: v.id("emailMessages") },
+  args: {
+    messageId: v.id("emailMessages"),
+    /** The quote staff saw the button on; the email may have moved to another booking since. */
+    invoiceId: v.optional(v.id("invoices")),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const user = await requireAdminOrOperations(ctx);
@@ -456,6 +486,9 @@ export const makeChangeRequest = mutation({
     const blocker = changeRequestBlocker({ message, invoice, clientEmails });
     if (blocker) appError(blocker.code, blocker.message);
     if (!invoice) appError("EMAIL_CHANGE_NO_QUOTE", "This booking has no quote to change.");
+    if (args.invoiceId && invoice._id !== args.invoiceId) {
+      appError("EMAIL_CHANGE_MOVED", "This email is on another booking now. Open it there to make the change request.");
+    }
 
     await requestInvoiceQuoteChanges(
       ctx,

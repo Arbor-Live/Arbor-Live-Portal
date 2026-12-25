@@ -168,7 +168,7 @@ describe("emailThreads.getForRecord", () => {
       "alreq-aaaaaaa@arbor.st",
     ]);
     for (const result of [fromRequest, fromInvoice, fromEvent]) {
-      expect(result.thread).toEqual({ id: fromRequest.thread!.id, messageCount: 2 });
+      expect(result.thread).toEqual({ id: fromRequest.thread!.id, messageCount: 2, merging: false });
       expect(result.messages.map((m) => m.bodyText)).toEqual(["Sounds good!", "Thanks Maya"]);
     }
     expect(fromRequest.messages[0]).toMatchObject({
@@ -402,10 +402,40 @@ async function namedStaff(t: Test, name: string) {
 }
 
 describe("emailThreads.sendReply", () => {
-  it("queues a booking_reply from the signed-in staff member on the booking thread", async () => {
+  it("queues one email for an attempt resumed after its thread merged into another", async () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);
     const { staff } = await namedStaff(t, "Jamie Park");
+    const args = { invoiceId: ids.invoiceId, body: "Wired mics it is.", attachQuote: false, clientRequestId: "attempt-1" };
+    await staff.mutation(api.emailThreads.sendReply, args);
+
+    // The thread it went out on merged away; the reply now lives on the surviving thread.
+    await t.run(async (ctx) => {
+      const old = (await ctx.db.query("emailThreads").first())!;
+      const { _id, _creationTime, ...copy } = old;
+      const survivor = await ctx.db.insert("emailThreads", copy);
+      for (const message of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(message._id, { threadId: survivor });
+      }
+      for (const notification of await ctx.db.query("emailNotifications").collect()) {
+        if (notification.booking) {
+          await ctx.db.patch(notification._id, { booking: { ...notification.booking, threadId: survivor } });
+        }
+      }
+      await ctx.db.delete(old._id);
+    });
+    await staff.mutation(api.emailThreads.sendReply, args);
+
+    const replies = await t.run(async (ctx) =>
+      (await ctx.db.query("emailNotifications").collect()).filter((n) => n.template === "booking_reply"),
+    );
+    expect(replies).toHaveLength(1);
+  });
+
+  it("queues a booking_reply from the signed-in staff member on the booking thread", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff, user } = await namedStaff(t, "Jamie Park");
 
     await staff.mutation(api.emailThreads.sendReply, {
       invoiceId: ids.invoiceId,
@@ -426,7 +456,7 @@ describe("emailThreads.sendReply", () => {
       subject: "Re: Arbor Live booking: Winter Gala (ALREQ-AAAAAAA)",
       replyTo: ["alreq-aaaaaaa@arbor.st"],
       booking: { threadId: thread._id, from: '"Jamie Park at Arbor Live" <bookings@arbor.st>' },
-      idempotencyKey: `booking_reply:${thread._id}:attempt-1`,
+      idempotencyKey: `booking_reply:${user._id}:attempt-1`,
       status: "queued",
     });
     expect(rows[0]!.payload).toEqual({
@@ -538,6 +568,23 @@ describe("emailThreads.sendReply", () => {
 });
 
 describe("emailThreads.makeChangeRequest", () => {
+  it("refuses when the email moved to another booking after staff saw the button", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    // The button was shown for this booking's quote; the server finds another one now.
+    const stale = await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC" });
+    await expect(
+      staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: stale }),
+    ).rejects.toThrow(/on another booking now/);
+    expect((await t.run((ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe("pending");
+
+    const view = await staff.query(api.emailThreads.getForRecord, { invoiceId: ids.invoiceId });
+    expect(view.messages[0]).toMatchObject({ canMakeChangeRequest: true, changeRequestQuoteId: ids.invoiceId });
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
+    expect((await t.run((ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe("changes_requested");
+  });
+
   it("files the client's message as the quote change request and stamps it", async () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);

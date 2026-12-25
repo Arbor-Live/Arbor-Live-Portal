@@ -11,7 +11,8 @@ import { bookingRequestsAdminUrl, eventDashboardUrl, invoiceDashboardUrl } from 
 import { findAuthUsersByIds, listAdminUsersForVertical } from "./lib/auth";
 import type { BookingTarget } from "./lib/bookingChain";
 import { listBookingFollowers } from "./lib/bookingFollowers";
-import { inboundEmailDomain, parseBookingAddress } from "./lib/emailAddresses";
+import { parseBookingAddress } from "./lib/emailAddresses";
+import { lateMarkOnArrival } from "./lib/emailInboxState";
 import { liveBookingForSender } from "./lib/emailSenderMatch";
 import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import {
@@ -275,18 +276,20 @@ export const recordInboundEmail = internalMutation({
     });
     if (!thread) return "unmatched";
 
-    // Older than the newest email already here: it is new mail all the same.
-    const late =
-      thread.messageCount > 0 &&
-      args.receivedAt < thread.lastMessageAt &&
-      !args.fromEmail.trim().toLowerCase().endsWith(`@${inboundEmailDomain()}`);
+    // Older than the newest email already here: it is new mail all the same (unless it is ours).
+    const lateInboundAt = await lateMarkOnArrival(
+      ctx,
+      thread,
+      { direction: "inbound", fromEmail: args.fromEmail, receivedAt: args.receivedAt },
+      Date.now(),
+    );
     await ctx.db.patch(thread._id, {
       lastMessageAt:
         thread.messageCount === 0
           ? args.receivedAt
           : Math.max(thread.lastMessageAt, args.receivedAt),
       messageCount: thread.messageCount + 1,
-      ...(late ? { lateInboundAt: Date.now() } : {}),
+      ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
     });
     await notifyBookingStaff(ctx, thread, {
       resendEmailId: args.resendEmailId,

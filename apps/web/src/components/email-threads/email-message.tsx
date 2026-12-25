@@ -195,7 +195,14 @@ export function MessageBody({ text, className }: { text: string; className?: str
   );
 }
 
-function MakeChangeRequestButton({ messageId }: { messageId: Id<"emailMessages"> }) {
+function MakeChangeRequestButton({
+  messageId,
+  invoiceId,
+}: {
+  messageId: Id<"emailMessages">;
+  /** The quote it changes; the server refuses if the email moved to another booking meanwhile. */
+  invoiceId?: Id<"invoices">;
+}) {
   const makeChangeRequest = useMutation(api.emailThreads.makeChangeRequest);
   const { confirm } = useAppDialog();
   const [busy, setBusy] = useState(false);
@@ -209,7 +216,7 @@ function MakeChangeRequestButton({ messageId }: { messageId: Id<"emailMessages">
     if (!confirmed) return;
     setBusy(true);
     try {
-      await makeChangeRequest({ messageId });
+      await makeChangeRequest({ messageId, invoiceId });
       notify.success("Change request created.");
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Could not create the change request."));
@@ -398,7 +405,7 @@ export function MessageCard(props: {
         <Attachments message={message} addFilesToEventId={props.addFilesToEventId} />
         {!readOnly && (message.canMakeChangeRequest || canMove) ? (
           <div className="flex flex-wrap items-center gap-2">
-            {message.canMakeChangeRequest ? <MakeChangeRequestButton messageId={message._id} /> : null}
+            {message.canMakeChangeRequest ? <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} /> : null}
             {canMove ? <MoveEmailButton messageId={message._id} /> : null}
           </div>
         ) : null}

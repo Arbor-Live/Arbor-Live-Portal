@@ -1,6 +1,7 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { mergeThreadWithBooking, moveThread } from "./lib/emailThreadMerge";
+import { mergeEventThreadsPage, mergeThreadWithBooking, moveThread } from "./lib/emailThreadMerge";
 
 /** The rest of a merge too big for one mutation (`lib/emailThreadMerge.ts`). */
 export const continueMerge = internalMutation({
@@ -16,6 +17,32 @@ export const continueMerge = internalMutation({
       return null;
     }
     await moveThread(ctx, from, into);
+    return null;
+  },
+});
+
+/**
+ * A page of a long series' events: their threads join the booking's, then
+ * the next page is scheduled (`lib/emailThreadMerge.ts`, `mergeBookingThreads`).
+ */
+export const discoverEventThreads = internalMutation({
+  args: {
+    invoiceId: v.optional(v.id("invoices")),
+    requestId: v.optional(v.id("eventRequests")),
+    cursor: v.union(v.string(), v.null()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const source = args.invoiceId
+      ? { invoiceId: args.invoiceId }
+      : args.requestId
+        ? { requestId: args.requestId }
+        : null;
+    if (!source) return null;
+    const next = await mergeEventThreadsPage(ctx, source, args.cursor);
+    if (next !== null) {
+      await ctx.scheduler.runAfter(0, internal.emailThreadMerge.discoverEventThreads, { ...source, cursor: next });
+    }
     return null;
   },
 });

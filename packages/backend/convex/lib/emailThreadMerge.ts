@@ -215,7 +215,9 @@ export function primaryThread(
  * `others` comes from `findBookingThreads`, which leaves out other bookings'
  * threads. Messages, booking emails (sent, queued and failed) and read marks
  * move; the emptied threads are deleted. A thread too big for one mutation
- * finishes in a scheduled follow-up.
+ * finishes in a scheduled follow-up. A thread already emptying into another
+ * keeps going there: a merge, once begun, has one destination (an event moved
+ * to another quote meanwhile doesn't split its conversation between the two).
  */
 export async function mergeThreadsInto(
   ctx: MutationCtx,
@@ -226,6 +228,7 @@ export async function mergeThreadsInto(
   const budget = newMoveBudget();
   for (const from of others) {
     if (from._id === current._id) continue;
+    if (from.mergingIntoId && from.mergingIntoId !== current._id) continue;
     await moveThread(ctx, from, current, budget);
     current = (await ctx.db.get(current._id)) ?? current;
   }
@@ -259,9 +262,13 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
   for (const read of fromReads) {
     const kept = intoByUser.get(read.userId);
     if (kept) {
-      const sawAll = covers(read.readAt, from) && covers(kept.readAt, into);
+      // Marked unread on either side: still unread on the merged thread.
+      const markedUnread = read.markedUnread === true || kept.markedUnread === true;
+      const sawAll = !markedUnread && covers(read.readAt, from) && covers(kept.readAt, into);
       const readAt = sawAll ? Math.max(read.readAt, kept.readAt) : Math.min(read.readAt, kept.readAt);
-      if (readAt !== kept.readAt) await ctx.db.patch(kept._id, { readAt });
+      if (readAt !== kept.readAt || markedUnread !== (kept.markedUnread === true)) {
+        await ctx.db.patch(kept._id, { readAt, ...(markedUnread ? { markedUnread: true } : {}) });
+      }
       await ctx.db.delete(read._id);
     } else if (into.messageCount > 0) {
       await ctx.db.delete(read._id);
@@ -287,6 +294,8 @@ export async function moveThread(
   into: Doc<"emailThreads">,
   budget: MoveBudget = newMoveBudget(),
 ): Promise<"merged" | "continuing"> {
+  // Already emptying elsewhere: its own follow-up finishes that merge.
+  if (from.mergingIntoId && from.mergingIntoId !== into._id) return "continuing";
   if (!from.mergingIntoId) {
     await mergeReadMarks(ctx, from, into);
     await ctx.db.patch(from._id, { mergingIntoId: into._id });
@@ -377,14 +386,83 @@ export async function moveThread(
  * records get linked (a request converted onto a quote, an event put on a
  * quote), so the pages show one conversation straight away; any email on the
  * booking also merges on its way through `getOrCreateThreadForBooking`.
- * Returns the booking's thread, or null when it has none yet.
+ * Returns the booking's thread, or null when it has none yet. A booking with
+ * more events than one look reaches (a long series) has the rest checked a
+ * page at a time in scheduled follow-ups (`emailThreadMerge.discoverEventThreads`).
  */
 export async function mergeBookingThreads(ctx: MutationCtx, ref: BookingRef) {
   const cache = bookingDocCache(ctx);
   const refs = await resolveBookingRefs(ctx, ref, cache);
+  for (const source of await eventSourcesPastScan(ctx, refs)) {
+    await ctx.scheduler.runAfter(0, internal.emailThreadMerge.discoverEventThreads, { ...source, cursor: null });
+  }
+  return await mergeFoundThreads(ctx, refs, cache);
+}
+
+/** The merge `findBookingThreads` alone reaches, for paths that run often (opening a thread). */
+async function mergeFoundThreads(ctx: MutationCtx, refs: BookingRefs, cache: BookingDocCache) {
   const threads = await findBookingThreads(ctx, refs, cache);
   if (threads.length === 0) return null;
   return await getOrCreateThreadForRefs(ctx, refs, cache);
+}
+
+/** Where a booking's events are listed from: its quote's events, or its request's. */
+export type EventSource = { invoiceId: Id<"invoices"> } | { requestId: Id<"eventRequests"> };
+
+/** The booking's event lists longer than `findBookingThreads` looks through. */
+async function eventSourcesPastScan(ctx: MutationCtx, refs: BookingRefs): Promise<EventSource[]> {
+  const sources: EventSource[] = [];
+  const { invoiceId, requestId } = refs;
+  if (invoiceId) {
+    const onQuote = await ctx.db
+      .query("events")
+      .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+      .take(EVENT_SCAN_LIMIT + 1);
+    if (onQuote.length > EVENT_SCAN_LIMIT) sources.push({ invoiceId });
+  }
+  if (requestId) {
+    const fromRequest = await ctx.db
+      .query("events")
+      .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", requestId))
+      .take(EVENT_SCAN_LIMIT + 1);
+    if (fromRequest.length > EVENT_SCAN_LIMIT) sources.push({ requestId });
+  }
+  return sources;
+}
+
+/**
+ * One page of a booking's events: their threads join the booking's. Returns
+ * the cursor of the next page, or null once every event was looked at. The
+ * threads found merge under one budget with the booking's own, so a page
+ * never reads more than one merge does.
+ */
+export async function mergeEventThreadsPage(
+  ctx: MutationCtx,
+  source: EventSource,
+  cursor: string | null,
+): Promise<string | null> {
+  const events =
+    "invoiceId" in source
+      ? ctx.db.query("events").withIndex("by_invoiceId", (q) => q.eq("invoiceId", source.invoiceId))
+      : ctx.db
+          .query("events")
+          .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", source.requestId));
+  const page = await events.paginate({ cursor, numItems: EVENT_SCAN_LIMIT });
+  const found: Doc<"emailThreads">[] = [];
+  for (const event of page.page) {
+    const threads = await ctx.db
+      .query("emailThreads")
+      .withIndex("by_eventId", (q) => q.eq("eventId", event._id))
+      .take(THREADS_PER_RECORD);
+    found.push(...threads.filter((thread) => !thread.mergingIntoId));
+  }
+  if (found.length > 0) {
+    const cache = bookingDocCache(ctx);
+    const refs = await resolveBookingRefs(ctx, source, cache);
+    const kept = await threadsOfBooking(ctx, found, refs, cache);
+    if (kept.length > 0) await getOrCreateThreadForRefs(ctx, refs, cache, kept);
+  }
+  return page.isDone ? null : page.continueCursor;
 }
 
 /**
@@ -399,7 +477,8 @@ export async function mergeThreadWithBooking(
   if (!thread) return null;
   const ref = threadBookingRef(thread);
   if (!ref) return thread;
-  const primary = await mergeBookingThreads(ctx, ref);
+  const cache = bookingDocCache(ctx);
+  const primary = await mergeFoundThreads(ctx, await resolveBookingRefs(ctx, ref, cache), cache);
   const still = await ctx.db.get(threadId);
   // Still emptying into the booking's thread: that is where its messages now live.
   if (still?.mergingIntoId) return (await ctx.db.get(still.mergingIntoId)) ?? primary ?? still;

@@ -517,7 +517,8 @@ export const dedupeBandMembers = migrations.define({
  */
 export const mergeSplitBookingThreads = migrations.define({
   table: "emailThreads",
-  batchSize: 10,
+  // One thread per transaction: each merge may read up to its whole budget (about 4 MB).
+  batchSize: 1,
   migrateOne: async (ctx, thread) => {
     await mergeThreadWithBooking(ctx, thread._id);
   },

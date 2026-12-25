@@ -327,3 +327,158 @@ describe("emailInbox deleted bookings", () => {
     expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
   });
 });
+
+describe("emailInbox unread state", () => {
+  /** A client email, then our answer from staff's own mail: the newest message is ours. */
+  async function seedAnswered(t: Test) {
+    const ids = await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 4, 18) }));
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({
+        resendEmailId: "re_ours",
+        messageId: "ours@arbor.st",
+        fromEmail: "alex@arbor.st",
+        receivedAt: Date.UTC(2026, 10, 6, 18),
+      }),
+    );
+    const thread = (await t.run((ctx) => ctx.db.query("emailThreads").first()))!;
+    return { ...ids, threadId: thread._id };
+  }
+
+  it("keeps a conversation waiting on the client unread after Mark unread, until it's opened", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    const { user, as } = await opsViewer(t);
+    await as.mutation(api.emailInbox.markRead, { threadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+
+    await as.mutation(api.emailInbox.markUnread, { threadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
+
+    await as.mutation(api.emailInbox.markRead, { threadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
+  });
+
+  it("doesn't count a late email from the quote's manager as new mail", async () => {
+    const t = makeTest();
+    const { invoiceId } = await seedAnswered(t);
+    // The manager writes from a personal address, outside our domain.
+    await t.run((ctx) => ctx.db.patch(invoiceId, { managerEmail: "alex.manager@gmail.com" }));
+    const { user, as } = await opsViewer(t);
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({
+        resendEmailId: "re_manager",
+        messageId: "manager@gmail.com",
+        fromEmail: "Alex.Manager@gmail.com",
+        receivedAt: Date.UTC(2026, 10, 5, 18),
+      }),
+    );
+    expect((await t.run((ctx) => ctx.db.query("emailThreads").first()))!.lateInboundAt).toBeUndefined();
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
+  });
+
+  it("stops showing a conversation unread once its late email is moved off it", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    const { as } = await opsViewer(t);
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ resendEmailId: "re_late", messageId: "late@client.test", receivedAt: Date.UTC(2026, 10, 5, 18) }),
+    );
+    const late = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
+      (message) => message.resendEmailId === "re_late",
+    )!;
+    const unreadOf = async (id: typeof threadId) =>
+      (await as.query(api.emailInbox.listThreads, {})).threads.find((row) => row.threadId === id)?.unread;
+    expect(await unreadOf(threadId)).toBe(true);
+
+    await as.mutation(api.emailInbox.fileEmail, { messageId: late._id, reference: "ALREQ-CCCCCCC" });
+    expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toBeUndefined();
+    expect(await unreadOf(threadId)).toBe(false);
+  });
+
+  it("shows an older email filed under our newer reply as new to staff who had read the thread", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    const { user, as } = await opsViewer(t);
+    await as.mutation(api.emailInbox.markRead, { threadId });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({
+        resendEmailId: "re_lost",
+        messageId: "lost@client.test",
+        to: ["hello@arbor.st"],
+        fromEmail: "maya.personal@client.test",
+        receivedAt: Date.UTC(2026, 10, 5, 18),
+      }),
+    );
+    const lost = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
+      (message) => message.resendEmailId === "re_lost",
+    )!;
+    expect(lost.threadId).toBeUndefined();
+
+    await as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA" });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
+  });
+
+  it("doesn't mark a conversation read while another thread is still emptying into it", async () => {
+    const t = makeTest();
+    const ids = await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const thread = (await t.run((ctx) => ctx.db.query("emailThreads").first()))!;
+    const draining = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", {
+        lastMessageAt: Date.now(),
+        messageCount: 3,
+        createdAt: Date.now(),
+        mergingIntoId: thread._id,
+      }),
+    );
+    const { as } = await opsViewer(t);
+    expect((await as.query(api.emailThreads.getForRecord, { requestId: ids.requestId })).thread).toMatchObject({
+      merging: true,
+    });
+
+    await as.mutation(api.emailInbox.markRead, { threadId: thread._id });
+    expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([]);
+
+    await t.run((ctx) => ctx.db.delete(draining));
+    expect((await as.query(api.emailThreads.getForRecord, { requestId: ids.requestId })).thread).toMatchObject({
+      merging: false,
+    });
+    await as.mutation(api.emailInbox.markRead, { threadId: thread._id });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+  });
+
+  it("keeps Unmatched in Arbor Live's context, like the rest of the Inbox", async () => {
+    const t = makeTest();
+    const ids = await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["hello@arbor.st"] }));
+    const lost = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    // A portal admin previewing an artist's organization.
+    const admin = await createUser(t, { role: "admin", email: "admin@arbor.st" });
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    const band = await createOrg(t, { type: "band" });
+    await addMembership(t, admin._id, arbor.organizationId, "admin", true);
+    await addMembership(t, admin._id, band.organizationId, "admin", true);
+    await setActiveOrg(t, admin._id, band.organizationId);
+    const as = asUser(t, admin);
+
+    await expect(as.query(api.emailInbox.listUnmatched, { now: Date.now() })).rejects.toThrow(/Arbor internal/);
+    await expect(as.mutation(api.emailInbox.dismissUnmatched, { messageId: lost._id })).rejects.toThrow(
+      /Arbor internal/,
+    );
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA" }),
+    ).rejects.toThrow(/Arbor internal/);
+    expect(ids.requestId).toBeTruthy();
+  });
+});

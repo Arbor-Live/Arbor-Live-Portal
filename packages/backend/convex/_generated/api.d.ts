@@ -202,6 +202,7 @@ import type * as lib_crewedEvents from "../lib/crewedEvents.js";
 import type * as lib_e2eGuard from "../lib/e2eGuard.js";
 import type * as lib_emailAddresses from "../lib/emailAddresses.js";
 import type * as lib_emailAttachments from "../lib/emailAttachments.js";
+import type * as lib_emailInboxState from "../lib/emailInboxState.js";
 import type * as lib_emailParticipants from "../lib/emailParticipants.js";
 import type * as lib_emailPreferenceViewer from "../lib/emailPreferenceViewer.js";
 import type * as lib_emailPreferences from "../lib/emailPreferences.js";
@@ -579,6 +580,7 @@ declare const fullApi: ApiFromModules<{
   "lib/e2eGuard": typeof lib_e2eGuard;
   "lib/emailAddresses": typeof lib_emailAddresses;
   "lib/emailAttachments": typeof lib_emailAttachments;
+  "lib/emailInboxState": typeof lib_emailInboxState;
   "lib/emailParticipants": typeof lib_emailParticipants;
   "lib/emailPreferenceViewer": typeof lib_emailPreferenceViewer;
   "lib/emailPreferences": typeof lib_emailPreferences;

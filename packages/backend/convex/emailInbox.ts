@@ -1,7 +1,6 @@
 import { type Infer, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type MutationCtx, mutation, query, type QueryCtx } from "./_generated/server";
-import { BOOKING_CC_EMAIL } from "./email/constants";
 import { matchByAddress } from "./emailInbound";
 import {
   getUserId,
@@ -10,13 +9,19 @@ import {
   requireArborInternalContext,
   requireAuth,
 } from "./lib/auth";
-import { bookingsAddress } from "./lib/bookingEmail";
 import {
   bookingAddressFor,
   extractEmailAddress,
-  inboundEmailDomain,
   normalizePlainAddress,
 } from "./lib/emailAddresses";
+import {
+  isFromTeam,
+  lateMarkFromMessages,
+  lateMarkOnArrival,
+  loadThreadDocs,
+  seenFrom,
+  type ThreadDocs,
+} from "./lib/emailInboxState";
 import { bookingsForSender } from "./lib/emailSenderMatch";
 import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import { getOrCreateThreadForBooking } from "./lib/emailThreads";
@@ -41,50 +46,6 @@ const FOLLOW_LIMIT = 500;
 /** Events the viewer manages, read to count their quotes' conversations as "Mine". */
 const MANAGED_EVENT_LIMIT = 500;
 
-type ThreadDocs = {
-  request: Doc<"eventRequests"> | null;
-  invoice: Doc<"invoices"> | null;
-  event: Doc<"events"> | null;
-};
-
-async function loadThreadDocs(ctx: QueryCtx, thread: Doc<"emailThreads">): Promise<ThreadDocs> {
-  const [request, event] = await Promise.all([
-    thread.requestId ? ctx.db.get(thread.requestId) : null,
-    thread.eventId ? ctx.db.get(thread.eventId) : null,
-  ]);
-  // A request's quote is its own, never the one its event was moved onto.
-  const invoiceId =
-    thread.invoiceId ??
-    (request
-      ? (request.linkedInvoiceId ??
-        (
-          await ctx.db
-            .query("invoices")
-            .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", request._id))
-            .first()
-        )?._id)
-      : event?.invoiceId);
-  const invoice = invoiceId ? await ctx.db.get(invoiceId) : null;
-  // A thread that began on the quote or event still belongs to the request behind them. The
-  // quote decides: an event moved onto another client's quote still names its first request.
-  const behind = invoice ? invoice.sourceEventRequestId : event?.sourceEventRequestId;
-  const requestId = request ? undefined : behind;
-  return { request: requestId ? await ctx.db.get(requestId) : request, invoice, event };
-}
-
-/**
- * Mail from Arbor Live's side of the booking: anything we sent, the shared
- * inbox, the quote's manager, and our own domain. A thread whose newest email
- * is ours is waiting on the client, not on staff.
- */
-function isFromTeam(message: Doc<"emailMessages">, invoice: Doc<"invoices"> | null) {
-  if (message.direction === "outbound") return true;
-  const from = message.fromEmail.trim().toLowerCase();
-  if (from === BOOKING_CC_EMAIL.trim().toLowerCase() || from === bookingsAddress()) return true;
-  if (invoice?.managerEmail && from === invoice.managerEmail.trim().toLowerCase()) return true;
-  return from.endsWith(`@${inboundEmailDomain()}`);
-}
-
 function snippetOf(text: string) {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > SNIPPET_CHARS ? `${flat.slice(0, SNIPPET_CHARS - 1).trimEnd()}…` : flat;
@@ -98,21 +59,15 @@ async function latestMessage(ctx: QueryCtx, threadId: Id<"emailThreads">) {
     .first();
 }
 
-async function readAtFor(ctx: QueryCtx, userId: string, threadId: Id<"emailThreads">) {
+/** When the viewer last opened the thread (null: never), and whether they then marked it unread. */
+type ReadState = { readAt: number | null; markedUnread: boolean };
+
+async function readStateFor(ctx: QueryCtx, userId: string, threadId: Id<"emailThreads">): Promise<ReadState> {
   const row = await ctx.db
     .query("emailThreadReads")
     .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", threadId))
     .unique();
-  return row?.readAt ?? null;
-}
-
-/**
- * When the viewer could first have seen `message`: its send time, or when it was
- * stored if that was later (inbound mail fetched on a retry keeps the time the
- * client sent it, which can be before someone last opened the conversation).
- */
-function seenFrom(message: Doc<"emailMessages">) {
-  return Math.max(message.receivedAt, message._creationTime);
+  return { readAt: row?.readAt ?? null, markedUnread: row?.markedUnread === true };
 }
 
 /** Client mail stored late (dated before the newest email) that the viewer hasn't opened since. */
@@ -121,17 +76,18 @@ function lateUnread(thread: Doc<"emailThreads">, readAt: number | null) {
 }
 
 /**
- * New mail from outside Arbor Live the viewer hasn't opened since it arrived:
- * the newest email, or an older one stored after they last looked.
+ * Unread for the viewer: they marked it so, or there is mail from outside
+ * Arbor Live they haven't opened since it arrived (the newest email, or an
+ * older one stored after they last looked).
  */
 function isUnread(
   thread: Doc<"emailThreads">,
   latest: Doc<"emailMessages">,
   fromTeam: boolean,
-  readAt: number | null,
+  read: ReadState,
 ) {
-  if (lateUnread(thread, readAt)) return true;
-  return !fromTeam && (readAt === null || readAt < seenFrom(latest));
+  if (read.markedUnread || lateUnread(thread, read.readAt)) return true;
+  return !fromTeam && (read.readAt === null || read.readAt < seenFrom(latest));
 }
 
 /**
@@ -261,10 +217,10 @@ async function summarizeThread(
   userId: string,
   followed: Set<string>,
 ) {
-  const [latest, docs, readAt] = await Promise.all([
+  const [latest, docs, read] = await Promise.all([
     latestMessage(ctx, thread._id),
     loadThreadDocs(ctx, thread),
-    readAtFor(ctx, userId, thread._id),
+    readStateFor(ctx, userId, thread._id),
   ]);
   const target = threadTarget(docs);
   if (!latest || !target) return null;
@@ -289,11 +245,12 @@ async function summarizeThread(
       attachmentCount: latest.attachments.length,
     },
     needsReply: !fromTeam,
-    unread: isUnread(thread, latest, fromTeam, readAt),
+    unread: isUnread(thread, latest, fromTeam, read),
     mine: isMine(docs, thread, userId, followed),
   };
 }
 
+/** The Inbox's own gate (Operations and admins, in Arbor Live's context), also for Unmatched mail. */
 async function requireInboxViewer(ctx: QueryCtx) {
   const user = await requireAuth(ctx);
   await requireArborInternalContext(ctx);
@@ -368,16 +325,18 @@ export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
     recent.map(async (thread) => {
       // Counted as the thread it merges into.
       if (thread.mergingIntoId) return false;
-      const [latest, readAt] = await Promise.all([
+      const [latest, read] = await Promise.all([
         latestMessage(ctx, thread._id),
-        readAtFor(ctx, userId, thread._id),
+        readStateFor(ctx, userId, thread._id),
       ]);
       if (!latest) return false;
-      if (latest.direction === "outbound" && !lateUnread(thread, readAt)) return false;
+      if (latest.direction === "outbound" && !read.markedUnread && !lateUnread(thread, read.readAt)) {
+        return false;
+      }
       // The booking's records only matter for inbound mail: a deleted booking, or the manager writing.
       const docs = await loadThreadDocs(ctx, thread);
       if (!threadTarget(docs)) return false;
-      return isUnread(thread, latest, isFromTeam(latest, docs.invoice), readAt);
+      return isUnread(thread, latest, isFromTeam(latest, docs.invoice), read);
     }),
   );
   return flags.filter(Boolean).length;
@@ -388,7 +347,10 @@ export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
  * merges first, and the thread the messages now live on is marked and
  * returned, so the inbox can follow it. Idempotent, and skips the write when
  * nothing new arrived since the last open, so the booking page can call it on
- * every render of the thread.
+ * every render of the thread. While another thread is still emptying into this
+ * one nothing is marked: its rows keep their own times, so a mark set now
+ * would cover mail the viewer hasn't been shown. The page marks it again as
+ * each batch lands.
  */
 export const markRead = mutation({
   args: { threadId: v.id("emailThreads") },
@@ -397,21 +359,34 @@ export const markRead = mutation({
     const userId = getUserId(await requireAdminOrOperations(ctx));
     const thread = await mergeThreadWithBooking(ctx, args.threadId);
     if (!thread) return null;
+    if (await isMergingInto(ctx, thread._id)) return { threadId: thread._id };
     const existing = await ctx.db
       .query("emailThreadReads")
       .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", thread._id))
       .unique();
     const latest = await latestMessage(ctx, thread._id);
     const seen = Math.max(latest ? seenFrom(latest) : 0, thread.lastMessageAt, thread.lateInboundAt ?? 0);
-    if (existing && existing.readAt >= seen) return { threadId: thread._id };
+    if (existing && !existing.markedUnread && existing.readAt >= seen) return { threadId: thread._id };
     const readAt = Math.max(Date.now(), seen);
-    if (existing) await ctx.db.patch(existing._id, { readAt });
+    if (existing) await ctx.db.patch(existing._id, { readAt, markedUnread: undefined });
     else await ctx.db.insert("emailThreadReads", { userId, threadId: thread._id, readAt });
     return { threadId: thread._id };
   },
 });
 
-/** Put the conversation back as unread for the viewer, to come back to it. */
+/** Some thread is still emptying into this one (`lib/emailThreadMerge.ts`). */
+async function isMergingInto(ctx: QueryCtx, threadId: Id<"emailThreads">) {
+  const source = await ctx.db
+    .query("emailThreads")
+    .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", threadId))
+    .first();
+  return source !== null;
+}
+
+/**
+ * Put the conversation back as unread for the viewer, to come back to it,
+ * whoever wrote last: one waiting on the client stays unread too.
+ */
 export const markUnread = mutation({
   args: { threadId: v.id("emailThreads") },
   returns: v.null(),
@@ -421,7 +396,8 @@ export const markUnread = mutation({
       .query("emailThreadReads")
       .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", args.threadId))
       .unique();
-    if (existing) await ctx.db.delete(existing._id);
+    if (existing) await ctx.db.patch(existing._id, { markedUnread: true });
+    else await ctx.db.insert("emailThreadReads", { userId, threadId: args.threadId, readAt: 0, markedUnread: true });
     return null;
   },
 });
@@ -468,7 +444,7 @@ export const listUnmatched = query({
   args: { now: v.number() },
   returns: v.array(unmatchedValue),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
+    await requireInboxViewer(ctx);
     // Dismissed mail is out of the index range, so a pile of junk never buries a real email.
     const rows = await ctx.db
       .query("emailMessages")
@@ -521,7 +497,11 @@ function referenceToAddress(raw: string) {
   return null;
 }
 
-/** Take a message off its thread, keeping the thread's count and latest time true. */
+/**
+ * Take a message off its thread, keeping the thread's count, latest time and
+ * late-mail mark true: the mark is worked out again from the mail left, so
+ * the thread isn't unread for an email that is no longer on it.
+ */
 async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">) {
   if (!message.threadId) return;
   const thread = await ctx.db.get(message.threadId);
@@ -535,6 +515,7 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
   await ctx.db.patch(thread._id, {
     messageCount: Math.max(0, thread.messageCount - 1),
     lastMessageAt: latest?.receivedAt ?? thread.lastMessageAt,
+    ...(thread.lateInboundAt !== undefined ? { lateInboundAt: await lateMarkFromMessages(ctx, thread) } : {}),
   });
 }
 
@@ -548,8 +529,10 @@ export const fileEmail = mutation({
   args: { messageId: v.id("emailMessages"), reference: v.string() },
   returns: v.object({ threadId: v.id("emailThreads") }),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
     const found = await ctx.db.get(args.messageId);
+    // Unmatched mail is the Inbox's; mail already on a booking is also moved from its page.
+    if (found && !found.threadId) await requireInboxViewer(ctx);
+    else await requireAdminOrOperations(ctx);
     if (!found || found.direction !== "inbound") appError("EMAIL_MESSAGE_NOT_FOUND", "Email not found.");
     if (found.changeRequestedAt) {
       appError("EMAIL_MOVE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
@@ -569,12 +552,21 @@ export const fileEmail = mutation({
     const message = (await ctx.db.get(found._id)) ?? found;
     if (message.threadId === thread._id) appError("EMAIL_ALREADY_FILED", "This email is already on that booking.");
     await detachFromThread(ctx, message);
-    await ctx.db.patch(message._id, { threadId: thread._id, matchedBy: "manual", dismissedAt: undefined });
+    const now = Date.now();
+    await ctx.db.patch(message._id, {
+      threadId: thread._id,
+      matchedBy: "manual",
+      dismissedAt: undefined,
+      filedAt: now,
+    });
     const target = (await ctx.db.get(thread._id)) ?? thread;
+    // Filed under a newer email, it is new mail there all the same, like a late delivery.
+    const lateInboundAt = await lateMarkOnArrival(ctx, target, message, now);
     await ctx.db.patch(thread._id, {
       lastMessageAt:
         target.messageCount === 0 ? message.receivedAt : Math.max(target.lastMessageAt, message.receivedAt),
       messageCount: target.messageCount + 1,
+      ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
     });
     return { threadId: thread._id };
   },
@@ -604,7 +596,7 @@ export const dismissUnmatched = mutation({
   args: { messageId: v.id("emailMessages") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await requireAdminOrOperations(ctx);
+    await requireInboxViewer(ctx);
     const message = await ctx.db.get(args.messageId);
     if (!message || message.threadId) appError("EMAIL_MESSAGE_NOT_FOUND", "Email not found.");
     await ctx.db.patch(message._id, { dismissedAt: Date.now() });

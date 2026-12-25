@@ -9182,13 +9182,32 @@ export const seedEmailInbox = mutation({
     if (args.reset) {
       const rows = await ctx.db.query("emailMessages").take(500);
       const threads = new Set<Id<"emailThreads">>();
+      // Other bookings' threads a seeded email was moved onto: they stay, minus that email.
+      const keptThreads = new Map<Id<"emailThreads">, number>();
       for (const row of rows) {
         if (!row.resendEmailId.startsWith("seed_")) continue;
         // The thread the seeder made is in the id (`seed_<threadId>_…`), not wherever the
         // message is now: staff may have filed or moved it onto someone else's booking.
         const ownerId = seededThreadId(ctx, row.resendEmailId);
         if (ownerId) threads.add(ownerId);
+        if (row.threadId && row.threadId !== ownerId) {
+          keptThreads.set(row.threadId, (keptThreads.get(row.threadId) ?? 0) + 1);
+        }
         await ctx.db.delete(row._id);
+      }
+      for (const [threadId, removed] of keptThreads) {
+        if (threads.has(threadId)) continue;
+        const thread = await ctx.db.get(threadId);
+        if (!thread) continue;
+        const latest = await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
+          .order("desc")
+          .first();
+        await ctx.db.patch(threadId, {
+          messageCount: Math.max(0, thread.messageCount - removed),
+          lastMessageAt: latest?.receivedAt ?? thread.lastMessageAt,
+        });
       }
       for (const threadId of threads) {
         const thread = await ctx.db.get(threadId);
