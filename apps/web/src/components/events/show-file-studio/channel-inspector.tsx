@@ -31,6 +31,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
+import type { GlossaryKey } from "@/components/events/show-file-studio/glossary";
+import { Term, TermLabel } from "@/components/events/show-file-studio/learn-mode";
 import { cn } from "@/lib/utils";
 
 const NEVER_PHANTOM = new Set(["kick", "snare"]);
@@ -99,7 +101,8 @@ export function ChannelInspector({
       <div className="flex items-start justify-between gap-2 border-b px-4 py-3">
         <div className="min-w-0">
           <p className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-            {port.custom ? "Write-in" : "Channel"} {port.strip} · socket {portLabel(port.snake, port.port)}
+            {port.custom ? <Term id="writeIn">Write-in</Term> : <Term id="channelStrip">Channel</Term>} {port.strip} ·{" "}
+            <Term id="socket">socket</Term> {portLabel(port.snake, port.port)}
           </p>
           <p className="truncate font-semibold">{port.label}</p>
         </div>
@@ -132,7 +135,9 @@ export function ChannelInspector({
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-socket`}>Socket</Label>
+          <TermLabel htmlFor={`${idPrefix}-socket`} term="socket">
+            Socket
+          </TermLabel>
           <SearchableSelect
             id={`${idPrefix}-socket`}
             value={`${port.snake}:${port.port}`}
@@ -170,6 +175,7 @@ export function ChannelInspector({
         <ToggleRow
           id={`${idPrefix}-stereo`}
           label="Stereo pair"
+          term="stereoPair"
           hint="Two adjacent sockets on one strip, starting on an odd socket."
           checked={port.stereo}
           disabled={!canEdit}
@@ -178,6 +184,7 @@ export function ChannelInspector({
         <ToggleRow
           id={`${idPrefix}-phantom`}
           label="48V phantom"
+          term="phantom"
           hint={phantomLocked ? `A ${port.family} never gets 48V.` : "For condensers and active DIs."}
           checked={port.phantom}
           disabled={!canEdit || phantomLocked}
@@ -188,7 +195,9 @@ export function ChannelInspector({
       <section className="space-y-3 border-t px-4 py-4">
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Desk</h3>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-group`}>DCA group</Label>
+          <TermLabel htmlFor={`${idPrefix}-group`} term="dca">
+            DCA group
+          </TermLabel>
           <SearchableSelect
             id={`${idPrefix}-group`}
             value={port.groupId}
@@ -234,7 +243,9 @@ export function ChannelInspector({
       </section>
 
       <section className="space-y-3 border-t px-4 py-4">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Sets</h3>
+        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          <Term id="scene">Sets</Term>
+        </h3>
         {custom ? (
           <div className="space-y-2">
             <p className="text-xs text-muted-foreground">Live in the sets ticked. None ticked means every set.</p>
@@ -331,6 +342,7 @@ export function ChannelInspector({
 function ToggleRow({
   id,
   label,
+  term,
   hint,
   checked,
   disabled,
@@ -338,6 +350,7 @@ function ToggleRow({
 }: {
   id: string;
   label: string;
+  term: GlossaryKey;
   hint: string;
   checked: boolean;
   disabled: boolean;
@@ -346,7 +359,9 @@ function ToggleRow({
   return (
     <div className="flex items-start justify-between gap-3">
       <div className="space-y-0.5">
-        <Label htmlFor={id}>{label}</Label>
+        <TermLabel htmlFor={id} term={term}>
+          {label}
+        </TermLabel>
         <p className="text-xs text-muted-foreground">{hint}</p>
       </div>
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />

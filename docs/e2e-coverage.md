@@ -128,6 +128,9 @@ the URL looks like cloud.
 | Crew availability Yes + admin assign | Covered | `crew/crew-availability-assign.spec.ts` |
 | Orphaned shifts (deleted blocks) surface as unlinked; "Delete empty slots" clears them | Covered | `events/event-schedule-unlinked-shifts.spec.ts` |
 | Series template apply keeps assigned crew on their sections, skips past occurrences, and the cleanup keeps assigned unlinked shifts ("Move to section") | Covered | `events/event-series-template-keeps-crew.spec.ts` |
+| Show File Studio: edits, undo, write-ins, quick commands, desk import | Covered | `events/show-file-studio.spec.ts`. The AI path is not driven (needs a gateway key) |
+| Show file starting file (event, venue inheritance, refusals) | Covered | `events/show-file-starting-file.spec.ts` |
+| Show file faders, FX switches, signal flow and learn mode | Covered | `events/show-file-views.spec.ts` |
 | Venue create + pick on event | Covered | `events/venue-create-pick.spec.ts` (Batch 3) |
 | Event series create/generate | Covered | `events/event-series-smoke.spec.ts` (Batch 5) |
 | Event series editors ("this occurrence" scope) | Covered | `events/event-series-edit-scope.spec.ts` (Batch 11 — pins the applyScope reset guard; navigates the group page's Run of Show template tab and uses the shared scope toggle) |
@@ -240,6 +243,9 @@ the URL looks like cloud.
 | `booking/request-cascade-delete.spec.ts` | Admin cascade delete preview + confirm (Batch 13) |
 | `quotes/invoice-finalize.spec.ts` | Staff invoice create → public link (Batch 3) |
 | `quotes/payment-proof-verify.spec.ts` | Staff mark payment received (Batch 3) |
+| `events/show-file-studio.spec.ts` | Show File Studio edits, assistant quick command + undo, desk import |
+| `events/show-file-starting-file.spec.ts` | Per-event and per-venue starting file |
+| `events/show-file-views.spec.ts` | Fader setup, FX switches, signal flow, learn mode |
 | `events/venue-create-pick.spec.ts` | Venue create + pick on event (Batch 3) |
 | `crew/crew-application-triage.spec.ts` | Outreach owner/stage, turn away / convert / trainee assign (Batch 4) |
 | `crew/crew-onboarding-complete.spec.ts` | Crew onboarding wizard end-to-end (Batch 4) |

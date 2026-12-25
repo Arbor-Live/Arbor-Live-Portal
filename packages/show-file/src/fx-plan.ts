@@ -1,5 +1,6 @@
 import { allocateSlots, type BlueprintEngine } from "./fx-allocate";
-import type { PortAssignment, VocalFxChoice } from "./types";
+import { VOCAL_FX_BUSES } from "./groups";
+import type { EventPatchAllocation, PortAssignment, VocalFxChoice } from "./types";
 
 /**
  * Vocal FX plan: pitch correction and de-essing on the vocal channels.
@@ -31,6 +32,19 @@ export function isVocalPort(
     port.strip !== null &&
     (port.groupId === "vocals" || port.family === "vox")
   );
+}
+
+/**
+ * The reverb bus a channel's send is switched on for: vocals into the vocal
+ * reverb (13), kick, snare and toms into the plate (14), nothing else. The
+ * build and the signal-flow view both read it, so they cannot disagree.
+ */
+export function reverbSendBus(
+  port: Pick<PortAssignment, "used" | "strip" | "groupId" | "family">,
+): number | null {
+  const [vocalReverb, plate] = VOCAL_FX_BUSES;
+  if (isVocalPort(port)) return vocalReverb;
+  return port.family === "kick" || port.family === "snare" || port.family === "tom" ? plate : null;
 }
 
 /** The vocal chain a row gets when the crew has not touched it: both on. */
@@ -151,3 +165,39 @@ export function planVocalFx(
 export function inUse(engine: BlueprintEngine): BlueprintEngine {
   return { ...engine, model: `${engine.model} (in use)` };
 }
+
+/**
+ * The vocals that get the PCORR / DE-S2 inserts, in strip order: every live
+ * channel in the Vocals group (or on a vox socket). A label with "lead" in it
+ * marks a lead, which `planVocalFx` serves first.
+ */
+export function vocalFxCandidates(
+  allocation: Pick<EventPatchAllocation, "ports">,
+): Array<{ strip: number; isLead: boolean; pitchCorrection: boolean; deEsser: boolean }> {
+  // The crew can switch either effect off per vocal in the FX view; that vocal
+  // then takes no engine of that model, and an engine nobody takes is blanked.
+  return allocation.ports.filter(isVocalPort).map((port) => ({
+    strip: port.strip!,
+    isLead: port.label.toLowerCase().includes("lead"),
+    pitchCorrection: port.vocalFx?.pitchCorrection ?? DEFAULT_VOCAL_FX.pitchCorrection,
+    deEsser: port.vocalFx?.deEsser ?? DEFAULT_VOCAL_FX.deEsser,
+  }));
+}
+
+/**
+ * The FX engines `templates/Default.snap` ships loaded (slot + model) — what
+ * `applyVocalFx` reads off the blueprint at build time. Kept here so the
+ * browser can show which vocals get which insert without loading the 350 KB
+ * template; `signal-flow.test.ts` fails if the two ever disagree.
+ */
+export const DEFAULT_TEMPLATE_FX_ENGINES: readonly BlueprintEngine[] = [
+  { slot: 1, model: "VSS3" },
+  { slot: 2, model: "PLATE" },
+  { slot: 9, model: "UKROCK" },
+  { slot: 10, model: "UKROCK" },
+  { slot: 11, model: DEESSER_MODEL },
+  { slot: 12, model: PCORR_MODEL },
+  { slot: 13, model: PCORR_MODEL },
+  { slot: 14, model: PCORR_MODEL },
+  { slot: 15, model: PCORR_MODEL },
+];

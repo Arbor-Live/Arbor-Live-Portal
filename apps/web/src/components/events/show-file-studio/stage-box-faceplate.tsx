@@ -14,6 +14,7 @@ import {
   type SnakeId,
   type StageBoxPort,
 } from "@arbor/show-file";
+import { Term, useLearnMode } from "@/components/events/show-file-studio/learn-mode";
 import { cn } from "@/lib/utils";
 
 const DRAG_TYPE = "application/x-arbor-row";
@@ -46,6 +47,7 @@ export function StageBoxFaceplate({
   onAddAt: (snake: SnakeId, port: number) => void;
   canEdit: boolean;
 }) {
+  const { on: learning } = useLearnMode();
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
 
@@ -62,7 +64,9 @@ export function StageBoxFaceplate({
         return (
           <div key={snake} className="border bg-background">
             <div className="flex items-baseline justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
-              <p className="text-xs font-semibold">{SNAKE_LABEL[snake]}</p>
+              <p className="text-xs font-semibold">
+                <Term id="snake">{SNAKE_LABEL[snake]}</Term>
+              </p>
               <p className="text-2xs text-muted-foreground tabular-nums">
                 {ports.filter((p) => p.used).length}/{BOX_CAPACITY} in use
               </p>
@@ -114,6 +118,23 @@ export function StageBoxFaceplate({
           </div>
         );
       })}
+      {learning ? (
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-2xs text-muted-foreground" data-testid="faceplate-legend">
+          <span>
+            Each cell is a <Term id="socket">socket</Term>, numbered as printed on the{" "}
+            <Term id="stageBox">stage box</Term>
+          </span>
+          <span>
+            ST <Term id="stereoPair">stereo pair</Term>
+          </span>
+          <span>
+            48V <Term id="phantom">phantom power</Term>
+          </span>
+          <span>
+            DI <Term id="di">direct input</Term>
+          </span>
+        </p>
+      ) : null}
     </div>
   );
 }
