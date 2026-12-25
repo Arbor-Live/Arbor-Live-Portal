@@ -28,7 +28,8 @@ export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 const SAVE_DEBOUNCE_MS = 450;
 const HISTORY_LIMIT = 100;
 
-const planKey = (plan: PatchPlan | null | undefined) => JSON.stringify(plan ?? null);
+/** No saved plan means the default one, so merely opening the Studio never writes. */
+const planKey = (plan: PatchPlan | null | undefined) => JSON.stringify(plan ?? DEFAULT_PATCH_PLAN);
 
 export type ShowFileStudio = {
   status: "loading" | "ready";
@@ -157,14 +158,22 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
     return write();
   }, [write]);
 
-  // Don't lose a pending edit to a tab close or route change.
+  // Don't lose a pending edit: send it as soon as the tab is hidden (the last
+  // moment a closing tab reliably runs code) or the Studio unmounts.
   useEffect(() => {
+    const sendPending = () => {
+      if (!timerRef.current) return;
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+      void write();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") sendPending();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-        void write();
-      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      sendPending();
     };
   }, [write]);
 

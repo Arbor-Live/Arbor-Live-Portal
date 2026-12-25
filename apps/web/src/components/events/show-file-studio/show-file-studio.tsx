@@ -99,6 +99,8 @@ export function ShowFileStudio({
 
   useStudioShortcuts({
     enabled: studio.status === "ready",
+    // Socket keys act on what is on screen: only where the sockets or channels are.
+    channelKeys: view === "faceplate" || view === "list",
     canEdit,
     selected: selectedPort,
     ports: allocation?.ports ?? [],
@@ -177,7 +179,7 @@ export function ShowFileStudio({
           >
             <ArrowClockwiseIcon />
           </Button>
-          <SaveIndicator status={studio.saveStatus} />
+          <SaveIndicator status={studio.saveStatus} onRetry={() => void studio.flush()} />
         </div>
 
         <div className="order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1">
@@ -335,7 +337,7 @@ function SceneLegend() {
   );
 }
 
-function SaveIndicator({ status }: { status: SaveStatus }) {
+function SaveIndicator({ status, onRetry }: { status: SaveStatus; onRetry: () => void }) {
   if (status === "idle") return null;
   return (
     <span
@@ -355,6 +357,9 @@ function SaveIndicator({ status }: { status: SaveStatus }) {
         <>
           <WarningIcon className="size-3" aria-hidden />
           Not saved
+          <button type="button" className="underline underline-offset-2" onClick={onRetry}>
+            Try again
+          </button>
         </>
       ) : (
         <>
@@ -476,6 +481,7 @@ function socketIndex(port: Pick<PortAssignment, "snake" | "port">): number {
 
 function useStudioShortcuts({
   enabled,
+  channelKeys,
   canEdit,
   selected,
   ports,
@@ -486,6 +492,8 @@ function useStudioShortcuts({
   apply,
 }: {
   enabled: boolean;
+  /** Whether arrows, Enter, S and Delete act on the selected channel here. */
+  channelKeys: boolean;
   canEdit: boolean;
   selected: PortAssignment | null;
   ports: PortAssignment[];
@@ -501,8 +509,9 @@ function useStudioShortcuts({
       const target = event.target as HTMLElement | null;
       if (
         target &&
-        (target.closest("input, textarea, [contenteditable='true'], [role='dialog'], [role='listbox'], [role='combobox']") ??
-          null)
+        target.closest(
+          "input, textarea, [contenteditable='true'], [role='dialog'], [role='listbox'], [role='combobox'], [role='menu']",
+        )
       ) {
         return;
       }
@@ -524,7 +533,13 @@ function useStudioShortcuts({
         onSelect(null);
         return;
       }
-      if (!selected) return;
+      if (!selected || !channelKeys || mod) return;
+      // A focused button, link or toggle keeps its own keys (Enter presses it,
+      // arrows walk a toggle group). Sockets are the exception: they are the
+      // thing being steered.
+      if (target?.closest("button, a, [role='radio'], [role='switch']") && !target.closest("[data-testid='faceplate-socket']")) {
+        return;
+      }
 
       const step: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -8, ArrowDown: 8 };
       const delta = step[event.key];
@@ -561,7 +576,7 @@ function useStudioShortcuts({
         document.querySelector<HTMLInputElement>("[data-testid='channel-inspector'] input")?.focus();
         return;
       }
-      if (event.key.toLowerCase() === "s" && !mod) {
+      if (event.key.toLowerCase() === "s") {
         event.preventDefault();
         apply({ type: "setStereo", key: selected.rowKey, stereo: !selected.stereo });
         return;
@@ -574,5 +589,5 @@ function useStudioShortcuts({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [enabled, canEdit, selected, ports, onSelect, onMove, undo, redo, apply]);
+  }, [enabled, channelKeys, canEdit, selected, ports, onSelect, onMove, undo, redo, apply]);
 }
