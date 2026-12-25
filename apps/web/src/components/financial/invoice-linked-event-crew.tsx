@@ -6,7 +6,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api, type Id } from "@/lib/convex-api";
 import { CrewStaffingBoard } from "@/components/events/crew-staffing/crew-staffing-board";
 import { setSectionHeadcount } from "@/lib/crew-shift-assign";
-import { countStaffing, isTraineeShift } from "@/lib/crew-shift-kinds";
+import { countStaffing, isOpenSlot, isTraineeShift } from "@/lib/crew-shift-kinds";
 import type { TimelineBlockDraft } from "@/components/events/event-timeline-scheduler";
 import { RunOfShowEditor } from "@/components/events/workspace/run-of-show/run-of-show-editor";
 import { useRunOfShowData } from "@/components/events/workspace/run-of-show/use-run-of-show-data";
@@ -22,6 +22,7 @@ import {
   blockDraftFromRow,
   rebaseActBlocks,
   buildQuickAddScheduleBlocks,
+  applyEmptySlotCleanup,
   eventTypeHasCrewAssignment,
   getBlockRef,
   reconcileShiftsForReplacedBlocks,
@@ -360,22 +361,28 @@ export function InvoiceLinkedEventCrewSection({
 
   async function removeLegacyUnassignedShifts() {
     const shouldDelete = await confirm({
-      title: "Delete unlinked shifts?",
+      title: "Delete empty unlinked slots?",
       description:
-        "Deletes crew shifts that aren't on any section of the run of show. Trainees stay.",
-      confirmLabel: "Delete shifts",
+        "Deletes open crew slots that aren't on any section of the run of show. Shifts with someone assigned stay, and so do trainees.",
+      confirmLabel: "Delete empty slots",
       destructive: true,
     });
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      setShifts((prev) =>
-        prev.filter(
-          (shift) =>
-            isTraineeShift(shift) || sectionBlocks.some((block) => shiftBelongsToBlock(shift, block)),
-        ),
-      );
-      onMessage?.(`Deleted ${result.deletedCount} unlinked shift${result.deletedCount === 1 ? "" : "s"}.`);
+      const savedRows = shiftsFromEventRows(result.keptShifts);
+      const cleanup = applyEmptySlotCleanup({
+        shifts,
+        deletedShiftIds: result.deletedShiftIds,
+        savedRows: new Map(savedRows.flatMap((row) => (row.id ? [[row.id, row] as const] : []))),
+        isUnlinked: (shift) =>
+          !isTraineeShift(shift) &&
+          !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block)),
+        isEmpty: isOpenSlot,
+      });
+      setShifts(cleanup.cleanDraft);
+      setLastSavedSignature((prev) => (prev ? cleanup.cleanSnapshot(prev) : prev));
+      onMessage?.(cleanup.message);
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

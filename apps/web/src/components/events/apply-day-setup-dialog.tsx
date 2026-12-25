@@ -26,7 +26,7 @@ export type ApplyDaySetupArgs = {
 /**
  * "Apply this day's setup to…": the group apply model from one day. The day's
  * sections, open crew slots and positions become the group template, then land
- * on all other days or the later ones. Replaces "copy day setup".
+ * on all other upcoming days or the later ones. Replaces "copy day setup".
  */
 export function ApplyDaySetupDialog({
   open,
@@ -78,8 +78,9 @@ export function ApplyDaySetupDialog({
             Apply this {noun}&apos;s setup
           </DialogTitle>
           <DialogDescription>
-            This {noun}&apos;s setup becomes the template and replaces the open slots on the other{" "}
-            {nouns}. Assigned crew, booked acts and detached or cancelled {nouns} are never changed.
+            This {noun}&apos;s setup becomes the template and replaces the sections and open slots
+            on the other {nouns}. Assigned crew stay on their sections and follow the new times.
+            Booked acts and past, detached or cancelled {nouns} are never changed.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -95,7 +96,7 @@ export function ApplyDaySetupDialog({
               className="flex w-full"
             >
               <ToggleGroupItem value="all" className="flex-1">
-                All other {nouns}
+                All other upcoming {nouns}
               </ToggleGroupItem>
               <ToggleGroupItem value="future" className="flex-1">
                 Later {nouns} only

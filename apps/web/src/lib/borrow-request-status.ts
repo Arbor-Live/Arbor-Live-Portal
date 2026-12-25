@@ -9,7 +9,7 @@ export const BORROW_STATUS_LABELS: Record<BorrowStatus, string> = {
   cancelled: "Cancelled",
 };
 
-const BORROW_STATUS_TONES: Record<BorrowStatus, Tone> = {
+export const BORROW_STATUS_TONES: Record<BorrowStatus, Tone> = {
   submitted: "amber",
   approved: "emerald",
   rejected: "rose",

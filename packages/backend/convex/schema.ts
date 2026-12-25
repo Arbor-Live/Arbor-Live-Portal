@@ -818,6 +818,15 @@ export default defineSchema({
 
     paymentReceivedAt: v.optional(v.number()),
     paymentReceivedByUserId: v.optional(v.string()),
+    /** When staff recorded it; `paymentReceivedAt` is the day the money landed (may be earlier). */
+    paymentRecordedAt: v.optional(v.number()),
+    /** What staff say landed, when they entered it; the invoice total plus late fees is what was owed. */
+    paymentReceivedAmountUsd: v.optional(v.number()),
+    /** Free text: the method and/or reference ("ASSU ePay 24278", "check #118"). */
+    paymentReceivedReference: v.optional(v.string()),
+    /** The last time an admin undid "received", and who. Cleared by the next mark received. */
+    paymentUndoneAt: v.optional(v.number()),
+    paymentUndoneByUserId: v.optional(v.string()),
     paymentReceiptStorageFileId: v.optional(v.id("_storage")),
     publicQuoteLastOpenedAt: v.optional(v.number()),
     publicQuoteOpenCount: v.optional(v.number()),
@@ -853,6 +862,7 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_groupId", ["groupId"])
     .index("by_paymentReceivedAt", ["paymentReceivedAt"])
+    .index("by_clientApprovalStatus_and_paymentReceivedAt", ["clientApprovalStatus", "paymentReceivedAt"])
     .index("by_approvedAt", ["approvedAt"])
     /** Global search (⌘K): by number ("PwWq" finds ALINV-PwWqpa9) or billing host. */
     .searchIndex("search_invoiceNumber", { searchField: "invoiceNumber" })
@@ -948,12 +958,14 @@ export default defineSchema({
     /** Artist and crew lines: hours each person performs or works. */
     performanceHours: v.optional(v.number()),
     /**
-     * Crew lines: "manual" marks hours added by hand on the quote, as opposed
-     * to lines generated from the linked Run of Show / series template. The
-     * editor restores manual lines on load; schedule lines are rebuilt from the
-     * schedule. Absent on older lines and on unlinked quotes.
+     * Crew lines, by where they came from. "event": generated from the linked
+     * Run of Show / series template, and rebuilt from it whenever the editor
+     * loads. "manual": hours added by hand on a linked quote. "typed": typed
+     * into a quote that had no event. The editor keeps manual and typed lines
+     * when a quote is linked. Absent on lines saved before sources were
+     * recorded, which the editor reads as schedule lines on a linked quote.
      */
-    crewSource: v.optional(v.literal("manual")),
+    crewSource: v.optional(v.union(v.literal("manual"), v.literal("event"), v.literal("typed"))),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -1776,13 +1788,16 @@ export default defineSchema({
     outboundStatus: rentalOutboundStatusValue,
     returnStatus: v.optional(rentalReturnStatusValue),
     damageReportId: v.optional(v.id("damageReports")),
+    /** Set on a unit scanned onto an already-completed delivery. Absent means it went out with the delivery. */
+    addedAfterCompletion: v.optional(v.boolean()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_eventId", ["eventId"])
     .index("by_fulfillmentId", ["fulfillmentId"])
     .index("by_inventoryItemId", ["inventoryItemId"])
-    .index("by_assetId", ["assetId"]),
+    .index("by_assetId", ["assetId"])
+    .index("by_outboundStatus_and_returnStatus", ["outboundStatus", "returnStatus"]),
 
   damageReports: defineTable({
     inventoryItemId: v.id("inventoryItems"),

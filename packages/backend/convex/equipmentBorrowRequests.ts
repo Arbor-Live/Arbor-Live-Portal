@@ -146,6 +146,37 @@ export const acceptCourtesy = mutation({
   },
 });
 
+/**
+ * Where an approved request's gear is, read off the Dry Rental event it
+ * booked: when the pickup and the return were completed, and the event's own
+ * end, which staff may have moved since the request was made. Anything else
+ * (not approved, or no scan flow run yet) leaves them unset.
+ */
+async function withLoanProgress<T extends Doc<"equipmentBorrowRequests">>(ctx: QueryCtx, rows: T[]) {
+  return await Promise.all(
+    rows.map(async (row) => {
+      const eventId = row.status === "approved" ? row.convertedEventId : undefined;
+      const [event, fulfillments] = eventId
+        ? await Promise.all([
+            ctx.db.get(eventId),
+            ctx.db
+              .query("eventRentalFulfillments")
+              .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+              .take(20),
+          ])
+        : [null, []];
+      const completedAt = (direction: "outbound" | "return") =>
+        fulfillments.find((entry) => entry.direction === direction && entry.status === "completed")?.completedAt;
+      return {
+        ...row,
+        pickedUpAt: completedAt("outbound"),
+        returnedAt: completedAt("return"),
+        returnDueAt: event?.endAt,
+      };
+    }),
+  );
+}
+
 export const listMine = query({
   args: {},
   handler: async (ctx) => {
@@ -156,7 +187,7 @@ export const listMine = query({
       .withIndex("by_requesterUserId_and_createdAt", (q) => q.eq("requesterUserId", getUserId(user)))
       .order("desc")
       .take(LIST_TAKE);
-    return rows;
+    return await withLoanProgress(ctx, rows);
   },
 });
 
@@ -167,18 +198,18 @@ export const list = query({
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
     await requireArborInternalContext(ctx);
-    if (args.status) {
-      return await ctx.db
-        .query("equipmentBorrowRequests")
-        .withIndex("by_status_and_createdAt", (q) => q.eq("status", args.status!))
-        .order("desc")
-        .take(LIST_TAKE);
-    }
-    return await ctx.db
-      .query("equipmentBorrowRequests")
-      .withIndex("by_createdAt")
-      .order("desc")
-      .take(LIST_TAKE);
+    const rows = args.status
+      ? await ctx.db
+          .query("equipmentBorrowRequests")
+          .withIndex("by_status_and_createdAt", (q) => q.eq("status", args.status!))
+          .order("desc")
+          .take(LIST_TAKE)
+      : await ctx.db
+          .query("equipmentBorrowRequests")
+          .withIndex("by_createdAt")
+          .order("desc")
+          .take(LIST_TAKE);
+    return await withLoanProgress(ctx, rows);
   },
 });
 
@@ -199,7 +230,8 @@ export const get = query({
     if (!request) return null;
     const isMine = request.requesterUserId === getUserId(user);
     if (!isMine && !(await isStaffAdmin(ctx, user))) return null;
-    return { request, isMine };
+    const [withProgress] = await withLoanProgress(ctx, [request]);
+    return { request: withProgress!, isMine };
   },
 });
 

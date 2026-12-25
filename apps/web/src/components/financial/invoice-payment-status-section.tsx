@@ -19,23 +19,14 @@ import {
   type PaymentProofSubmissionFormValues,
 } from "@/lib/validations/payment-proof";
 import { formatDate, formatDateTime, formatUsd } from "@/lib/format";
-import { optimisticMarkPaymentReceived } from "@/lib/payment-proof-optimistic";
+import { usePaymentActions } from "@/components/financial/payment-actions";
+import { lifecycleStatusText } from "@/lib/invoice-lifecycle";
+import { receivedAmountText } from "@/lib/received-amount";
 import { compressImageToLimit } from "@/lib/image-processing";
-
-type PaymentStatus = "not_applicable" | "payment_received" | "proof_submitted" | "payment_pending" | "overdue";
-
-const STATUS_LABELS: Record<Exclude<PaymentStatus, "not_applicable">, string> = {
-  payment_received: "Payment received",
-  proof_submitted: "Proof submitted",
-  payment_pending: "Payment pending",
-  overdue: "Overdue",
-};
 
 export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invoices"> }) {
   const details = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
-  const markReceived = useMutation(
-    api.paymentProof.markPaymentReceived,
-  ).withOptimisticUpdate(optimisticMarkPaymentReceived);
+  const payments = usePaymentActions();
   const invalidateSubmission = useMutation(api.paymentProof.invalidateSubmission);
   const generateUploadUrl = useMutation(api.paymentProof.generateReceiptUploadUrl);
   const attachReceipt = useMutation(api.paymentProof.attachReceipt);
@@ -72,19 +63,6 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
   const selectedMethodOption =
     PAYMENT_PROOF_METHOD_OPTIONS.find((option) => option.value === paymentMethod) ??
     PAYMENT_PROOF_METHOD_OPTIONS[0];
-
-  async function onMarkReceived() {
-    setBusy(true);
-    setError(null);
-    try {
-      await markReceived({ invoiceId });
-      notify.success("Payment marked as received.");
-    } catch (err) {
-      setError(getConvexErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function onInvalidate() {
     if (!details?.submission) return;
@@ -148,10 +126,7 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
     }
   }
 
-  const statusLabel =
-    details.status === "not_applicable"
-      ? null
-      : STATUS_LABELS[details.status as Exclude<PaymentStatus, "not_applicable">];
+  const statusLabel = details.paymentStage ? lifecycleStatusText(details.paymentStage, details.daysPastDue) : null;
 
   return (
     <Card>
@@ -170,7 +145,7 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
           {statusLabel ? (
             <span
               className={
-                details.status === "overdue"
+                details.paymentStage === "overdue" || details.paymentStage === "past_due"
                   ? "rounded-md bg-destructive/10 px-2.5 py-0.5 text-xs font-medium text-destructive"
                   : details.status === "payment_received"
                     ? "rounded-md bg-status-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-status-emerald-700 dark:text-status-emerald-400"
@@ -201,10 +176,14 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
           ) : null}
           {details.paymentReceivedAt ? (
             <p>
-              <span className="font-medium">Received:</span> {formatDateTime(details.paymentReceivedAt)}
+              <span className="font-medium">Received:</span> {formatDate(details.paymentReceivedAt)}
+              {details.paymentReceivedAmountUsd != null
+                ? ` · ${receivedAmountText(details.paymentReceivedAmountUsd, details.totalUsd)}`
+                : ""}
+              {details.paymentReceivedReference ? ` · ${details.paymentReceivedReference}` : ""}
             </p>
           ) : null}
-          {details.isOverdue ? (
+          {details.paymentOpen && details.isOverdue ? (
             <p className="text-destructive sm:col-span-2">
               <span className="font-medium">Late fees:</span> {formatUsd(details.lateFeeUsd)}
             </p>
@@ -247,8 +226,23 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
 
         <div className="flex flex-wrap gap-2">
           {!details.paymentReceivedAt ? (
-            <Button type="button" size="sm" disabled={busy} onClick={() => void onMarkReceived()}>
-              Mark payment received
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || payments.busyInvoiceId === invoiceId}
+              onClick={() => payments.markReceived(invoiceId)}
+            >
+              {details.paymentOpen ? "Mark payment received" : "Record payment anyway"}
+            </Button>
+          ) : payments.canUndo ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || payments.busyInvoiceId === invoiceId}
+              onClick={() => void payments.undoReceived(invoiceId, details.invoiceNumber)}
+            >
+              Undo received
             </Button>
           ) : null}
           {details.submission && !details.paymentReceivedAt ? (
@@ -303,6 +297,7 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
             event.target.value = "";
           }}
         />
+        {payments.elements}
 
         {showInvalidate && details.submission ? (
           <div className="space-y-3 border p-3">
