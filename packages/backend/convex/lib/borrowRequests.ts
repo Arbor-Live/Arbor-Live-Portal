@@ -63,7 +63,7 @@ async function resolveLine(
   if (line.lineKind === "package") {
     if (!line.packageId) appError("BORROW_LINE_PACKAGE", "Package lines require a package.");
     const pkg = await ctx.db.get(line.packageId);
-    if (!pkg) appError("BORROW_LINE_PACKAGE", "Inventory package not found.");
+    if (!pkg?.active) appError("BORROW_LINE_PACKAGE", "That package isn't available anymore. Pick another one.");
     return {
       lineKind: "package",
       packageId: line.packageId,

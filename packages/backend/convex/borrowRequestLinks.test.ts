@@ -185,3 +185,53 @@ test("gear search needs an open link and never returns prices", async () => {
   await t.mutation(api.borrowRequestLinks.submit, submission(token, typeId));
   expect(await t.query(api.borrowRequestLinks.searchGear, { token, ...search })).toEqual([]);
 });
+
+test("deactivated packages can't be found or requested", async () => {
+  const t = makeTest();
+  const { token } = await openLink(t);
+  const typeId = await seedType(t);
+  const now = Date.now();
+  const [activeId, retiredId] = await t.run(async (ctx) => {
+    const row = { packagePriceCents: 5000, createdAt: now, updatedAt: now };
+    return [
+      await ctx.db.insert("inventoryPackages", { ...row, name: "DJ Package", active: true }),
+      await ctx.db.insert("inventoryPackages", { ...row, name: "Old DJ Package", active: false }),
+    ];
+  });
+
+  expect(
+    await t.query(api.borrowRequestLinks.searchGear, { token, kind: "package", search: "dj" }),
+  ).toEqual([{ id: activeId, label: "DJ Package" }]);
+
+  const valid = submission(token, typeId);
+  const withPackage = (packageId: Id<"inventoryPackages">) => ({
+    ...valid,
+    request: { ...valid.request, lines: [{ lineKind: "package" as const, packageId, quantity: 1 }] },
+  });
+  await expect(
+    t.mutation(api.borrowRequestLinks.submit, withPackage(retiredId!)),
+  ).rejects.toThrow(/isn't available anymore/);
+  await t.mutation(api.borrowRequestLinks.submit, withPackage(activeId!));
+});
+
+test("the decision email points a link borrower back to their link", async () => {
+  const t = makeTest();
+  const { token } = await openLink(t);
+  await t.mutation(api.borrowRequestLinks.submit, submission(token, await seedType(t)));
+
+  const admin = await createUser(t, { role: "admin" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  await addMembership(t, admin._id, arbor.organizationId, "org_admin");
+  await setActiveOrg(t, admin._id, arbor.organizationId);
+  const request = await t.run(async (ctx) => ctx.db.query("equipmentBorrowRequests").first());
+  await asUser(t, admin).mutation(api.equipmentBorrowRequests.approve, { id: request!._id });
+
+  const emails = await t.run(async (ctx) => ctx.db.query("emailNotifications").take(10));
+  const decided = emails.find((email) => email.template === "equipment_borrow_request_decided");
+  expect(decided?.to).toBe("riley@example.com");
+  expect(decided?.payload).toMatchObject({
+    approved: true,
+    viaLink: true,
+    requestsUrl: expect.stringContaining(`/borrow/${token}`),
+  });
+});
