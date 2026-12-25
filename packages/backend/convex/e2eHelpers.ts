@@ -8128,8 +8128,8 @@ export const generateRingThumbnailUploadUrl = mutation({
  * Test-only: an event staff have planned but not billed. It has a host with
  * one billing contact, a staffed-open Run of Show (setup and show sections,
  * one open crew slot on setup), one pull-list row, and, when a band is given,
- * a priced headliner. `days: 2` makes a multi-day booking whose invoice is
- * gone, so its Budget tab offers to create one.
+ * a priced headliner with a draft payout. `days: 2` makes a multi-day booking
+ * whose invoice is gone, so its Budget tab offers to create one.
  */
 export const seedEventReadyToQuote = mutation({
   args: {
@@ -8138,6 +8138,8 @@ export const seedEventReadyToQuote = mutation({
     bandOrganizationId: v.optional(v.string()),
     /** Shared by events seeded in the same test, so their quotes bill one host. */
     hostName: v.optional(v.string()),
+    /** No crew, gear or lineup: a quote created from it has nothing to fill in. */
+    bare: v.optional(v.boolean()),
   },
   returns: v.object({
     eventIds: v.array(v.id("events")),
@@ -8239,6 +8241,7 @@ export const seedEventReadyToQuote = mutation({
         updatedAt: now,
       });
       eventIds.push(eventId);
+      if (args.bare) continue;
       const setupId = await ctx.db.insert("eventScheduleBlocks", {
         eventId,
         blockType: "setup",
@@ -8299,6 +8302,17 @@ export const seedEventReadyToQuote = mutation({
           organizationId: args.bandOrganizationId,
           role: "headliner",
           needId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        // An explicitly priced act has its payout started, as the Lineup does.
+        await ctx.db.insert("eventBandPayments", {
+          eventId,
+          organizationId: args.bandOrganizationId,
+          pricingMode: "fixed_total",
+          totalUsd: 500,
+          status: "draft",
+          confirmationToken: await allocateBandPaymentConfirmationToken(ctx),
           createdAt: now,
           updatedAt: now,
         });

@@ -6,7 +6,6 @@ import {
   crewOtherShiftsFromConflicts,
   crewRowsOnLoad,
   mergeEventCrewWithManualRows,
-  withoutScheduleCrewRows,
   type InvoiceCrewRow,
 } from "@/lib/invoice-crew-from-event";
 
@@ -164,13 +163,10 @@ describe("crew rows across linking and relinking an event", () => {
     expect(rows).toEqual([schedule("Setup — Sound (Open slot)"), { ...typed, source: "manual" }]);
   });
 
-  it("replaces the old schedule rows and keeps every hand-added row on a relink", () => {
+  it("replaces the old schedule rows and keeps every hand-added row when the schedule is read again", () => {
     const linked = mergeEventCrewWithManualRows([schedule("Setup — Sound (Open slot)")], [typed, extraHours]);
-    // Unlinking leaves the hand-added rows; linking again reads the new schedule.
-    const unlinked = withoutScheduleCrewRows(linked);
-    expect(unlinked).toEqual([{ ...typed, source: "manual" }, extraHours]);
-    const relinked = mergeEventCrewWithManualRows([schedule("Show — Lights (Alex)")], unlinked);
-    expect(relinked).toEqual([schedule("Show — Lights (Alex)"), { ...typed, source: "manual" }, extraHours]);
+    const reread = mergeEventCrewWithManualRows([schedule("Show — Lights (Alex)")], linked);
+    expect(reread).toEqual([schedule("Show — Lights (Alex)"), { ...typed, source: "manual" }, extraHours]);
   });
 
   it("drops a schedule row left on the quote instead of doubling it", () => {

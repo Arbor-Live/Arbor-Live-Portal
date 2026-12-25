@@ -296,8 +296,15 @@ export function BillingTab() {
               primaryInvoiceId={draft.invoiceId}
               additionalInvoiceIds={draft.additionalInvoiceIds}
               options={invoiceOptions}
-              onChange={({ primaryInvoiceId, additionalInvoiceIds }) =>
-                updateDraft({ invoiceId: primaryInvoiceId, additionalInvoiceIds })
+              onChange={({ primaryInvoiceId, additionalInvoiceIds }, bookingInvoiceId) =>
+                updateDraft({
+                  invoiceId: primaryInvoiceId,
+                  additionalInvoiceIds,
+                  // The choice stays with its invoice while that invoice is the primary.
+                  bookingInvoiceId:
+                    bookingInvoiceId ??
+                    (primaryInvoiceId === draft.bookingInvoiceId ? draft.bookingInvoiceId : ""),
+                })
               }
             />
           </Field>

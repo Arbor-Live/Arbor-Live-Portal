@@ -53,3 +53,25 @@ export function makePrimaryInvoice(current: LinkedInvoiceIds, invoiceId: string)
     ],
   };
 }
+
+/** A day of a booking, as far as starting its quote goes. */
+type BookingDay = { _id: string; status: string; invoiceId?: string; sourceEventRequestId?: string };
+
+/**
+ * How a booking with no live invoice gets its quote. Days that came from a
+ * booking request get it from the request, so the client tracks one quote.
+ * Otherwise any day that isn't cancelled stands for the booking: the quote
+ * links every day the old invoice (`replacedInvoiceId`, void or gone) left.
+ */
+export function bookingQuoteStart(
+  days: readonly BookingDay[],
+  replacedInvoiceId: string | undefined,
+): { kind: "request"; requestId: string } | { kind: "create"; eventId: string } | null {
+  const requestId = days.find((day) => day.sourceEventRequestId)?.sourceEventRequestId;
+  if (requestId) return { kind: "request", requestId };
+  const day = days.find(
+    (candidate) =>
+      candidate.status !== "cancelled" && (!candidate.invoiceId || candidate.invoiceId === replacedInvoiceId),
+  );
+  return day ? { kind: "create", eventId: day._id } : null;
+}

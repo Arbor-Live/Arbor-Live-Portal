@@ -439,11 +439,7 @@ export function crewRowsOnLoad(
   return link === "event" ? rows.filter((row) => row.source === "manual") : rows;
 }
 
-/** The rows left when a quote loses its schedule: the hand-added ones. */
-export function withoutScheduleCrewRows<Row extends Pick<InvoiceCrewRow, "source">>(rows: Row[]): Row[] {
-  const kept = rows.filter((row) => row.source !== "event");
-  return kept.length === rows.length ? rows : kept;
-}
+
 
 export function buildInvoiceCrewRowsFromShiftTemplateDrafts(args: {
   drafts: SeriesShiftTemplateDraft[];

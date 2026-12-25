@@ -15,23 +15,17 @@ export function EventSelect({
   onChange,
   placeholder = "Search events…",
   emptyLabel = "Select an event",
-  excludeIds,
-  disabled,
 }: {
   value: string;
   onChange: (eventId: string) => void;
   placeholder?: string;
   emptyLabel?: string;
-  /** Events left out of the list (e.g. already linked). */
-  excludeIds?: readonly string[];
-  disabled?: boolean;
 }) {
   const events = useQuery(api.events.list, {});
 
   const options = useMemo((): SearchableSelectOption[] => {
-    const excluded = new Set(excludeIds ?? []);
     return (events ?? [])
-      .filter((event) => !excluded.has(event._id))
+      .slice()
       .sort((a, b) => b.startAt - a.startAt)
       .map((event) => ({
         value: event._id as string,
@@ -41,7 +35,7 @@ export function EventSelect({
           .join(" · "),
         keywords: [event.venueName, event.status, event.eventType].filter(Boolean).join(" "),
       }));
-  }, [events, excludeIds]);
+  }, [events]);
 
   return (
     <SearchableSelect
@@ -50,7 +44,6 @@ export function EventSelect({
       options={options}
       placeholder={placeholder}
       emptyLabel={emptyLabel}
-      disabled={disabled}
     />
   );
 }

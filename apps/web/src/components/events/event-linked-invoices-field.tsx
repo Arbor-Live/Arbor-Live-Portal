@@ -37,7 +37,11 @@ export function EventLinkedInvoicesField({
   primaryInvoiceId: string;
   additionalInvoiceIds: string[];
   options: SearchableSelectOption[];
-  onChange: (next: LinkedInvoiceIds) => void;
+  /**
+   * `bookingInvoiceId` is set when the user chose to bill this event as a day
+   * of that invoice's booking; the save carries the choice to the server.
+   */
+  onChange: (next: LinkedInvoiceIds, bookingInvoiceId?: string) => void;
 }) {
   const convex = useConvex();
   const bookingLinkPrompt = useBookingLinkPrompt();
@@ -97,7 +101,9 @@ export function EventLinkedInvoicesField({
       const choice = await askHowToLead(invoiceId);
       const links = latestLinks.current;
       const alreadyLinked = links.primaryInvoiceId === invoiceId || links.additionalInvoiceIds.includes(invoiceId);
-      if (choice && !alreadyLinked) onChange(addLinkedInvoice(links, invoiceId, choice));
+      if (choice && !alreadyLinked) {
+        onChange(addLinkedInvoice(links, invoiceId, choice), choice === "day" ? invoiceId : undefined);
+      }
     });
   }
 
@@ -119,7 +125,7 @@ export function EventLinkedInvoicesField({
   function makePrimary(invoiceId: string) {
     void withBookingCheck(async () => {
       if ((await askHowToLead(invoiceId)) === "day") {
-        onChange(makePrimaryInvoice(latestLinks.current, invoiceId));
+        onChange(makePrimaryInvoice(latestLinks.current, invoiceId), invoiceId);
       }
     });
   }

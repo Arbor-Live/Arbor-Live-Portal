@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { ARTIST_TBD_VALUE } from "@/components/bands/artist-select";
 import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
-import type { Id } from "@/lib/convex-api";
 import {
   adoptServerArtistChanges,
-  artistRowsForLinkedDays,
+  artistRowsFromLineup,
   buildInvoiceLineItems,
   crewLineRateUsd,
   emptyDraftLines,
+  isInvoiceDraftDirty,
   layoutArtistBill,
-  mergeLineupIntoArtistRows,
-  pinArtistRowsToDay,
+  pullListNotOnQuote,
   type ArtistRow,
+  type LineupAct,
   type ServerArtistLines,
 } from "./invoice-draft-model";
 
@@ -126,15 +126,7 @@ describe("crewLineRateUsd with day rates", () => {
 });
 
 describe("buildInvoiceLineItems", () => {
-  const context = {
-    packageNameById: () => undefined,
-    typeLabelById: () => undefined,
-    crewRateMode: "normal" as const,
-    customCrewRateUsd: "",
-    settings: { crewNormalRateUsd: 20 },
-  };
-
-  it("saves where each crew line came from, so a reload can tell them apart", () => {
+  it("saves where each crew line came from, so a later link keeps what was typed", () => {
     const lines = {
       ...emptyDraftLines(),
       crewRows: [
@@ -143,77 +135,81 @@ describe("buildInvoiceLineItems", () => {
         { label: "Stage manager", quantity: "4" },
       ],
     };
-    expect(buildInvoiceLineItems(lines, context).map((line) => line.crewSource)).toEqual([
-      "event",
-      "manual",
-      "typed",
-    ]);
-  });
-
-  it("saves an artist line as a plain line once its day left the quote", () => {
-    const friday = "event-friday" as Id<"events">;
-    const lines = {
-      ...emptyDraftLines(),
-      artists: [
-        row({ label: "The Foos", organizationId: "org-a", rateUsd: "100", eventId: friday, needId: "n1" }),
-        row({ label: "The Bars", organizationId: "org-b", rateUsd: "100", eventId: "event-saturday", needId: "n2" }),
-      ],
-    };
-    const saved = buildInvoiceLineItems(lines, { ...context, linkedDayIds: new Set([friday]) });
-    expect(saved.map((line) => [line.label, line.eventId, line.needId])).toEqual([
-      ["The Foos", friday, "n1"],
-      ["The Bars", undefined, undefined],
-    ]);
+    const saved = buildInvoiceLineItems(lines, {
+      packageNameById: () => undefined,
+      typeLabelById: () => undefined,
+      crewRateMode: "normal",
+      customCrewRateUsd: "",
+      settings: { crewNormalRateUsd: 20 },
+    });
+    expect(saved.map((line) => line.crewSource)).toEqual(["event", "manual", "typed"]);
   });
 });
 
-describe("artist rows when an event joins or leaves the quote", () => {
-  const lineupAct = (fields: Partial<ArtistRow>) =>
-    row({ label: "The Foos", organizationId: "org-a", eventId: "friday", needId: "n1", rateUsd: "500", ...fields });
+describe("the first save after Create quote", () => {
+  const act = (fields: Partial<LineupAct>): LineupAct => ({
+    organizationId: "org-a",
+    bandName: "The Foos",
+    eventId: "friday",
+    needId: "n1",
+    price: { pricingMode: "fixed_total", totalUsd: 500 },
+    hasPayout: true,
+    ...fields,
+  });
+  const profiles = new Map([["org-a", { ratePerHourUsd: 90, memberCount: 5 }]]);
+  const restated = (lineup: LineupAct[]) => artistRowsFromLineup(lineup, profiles, { restateOnly: true });
 
-  it("gives a typed act the position it is already booked on, keeping the typed price", () => {
-    const typed = row({ label: "The Foos", organizationId: "org-a", rateUsd: "350", opensPosition: true });
-    expect(mergeLineupIntoArtistRows([typed], [lineupAct({})])).toEqual([
-      { ...typed, needId: "n1", eventId: "friday", opensPosition: undefined },
+  it("restates an act that is booked, priced and has its payout", () => {
+    expect(restated([act({})])).toMatchObject([
+      { organizationId: "org-a", label: "The Foos", eventId: "friday", needId: "n1", rateUsd: "500", fixedTotal: true },
     ]);
   });
 
-  it("keeps a typed act the lineup doesn't know and adds the acts the quote doesn't bill", () => {
-    const guest = row({ label: "Guest DJ", organizationId: "org-guest", rateUsd: "100" });
-    expect(mergeLineupIntoArtistRows([guest], [lineupAct({})])).toEqual([guest, lineupAct({})]);
+  it("leaves out an act with no position, which saving would seat", () => {
+    expect(restated([act({ needId: null })])).toEqual([]);
   });
 
-  it("adds nothing for an act whose position already has a line", () => {
-    const billed = [lineupAct({ rateUsd: "450" })];
-    expect(mergeLineupIntoArtistRows(billed, [lineupAct({})])).toBe(billed);
+  it("leaves out a priced act with no payout, which saving would start", () => {
+    expect(restated([act({ hasPayout: false })])).toEqual([]);
   });
 
-  it("adds the same act again for a second day it plays", () => {
-    const friday = lineupAct({});
-    const saturday = lineupAct({ eventId: "saturday", needId: "n2" });
-    expect(mergeLineupIntoArtistRows([friday], [friday, saturday])).toEqual([friday, saturday]);
-  });
-
-  it("pins rows with no day to the quote's only day before a second day joins", () => {
-    const unpinned = row({ label: "The Foos", organizationId: "org-a", needId: "n1" });
-    const pinned = row({ label: "The Bars", organizationId: "org-b", eventId: "friday" });
-    expect(pinArtistRowsToDay([unpinned, pinned], "friday")).toEqual([{ ...unpinned, eventId: "friday" }, pinned]);
-  });
-
-  it("drops a row whose day left while other days remain, and never moves it to one of them", () => {
-    const friday = lineupAct({});
-    const saturday = lineupAct({ eventId: "saturday", needId: "n2" });
-    expect(artistRowsForLinkedDays([friday, saturday], new Set(["friday"]))).toEqual([friday]);
-  });
-
-  it("keeps a row as a plain line when the quote's last day left", () => {
-    expect(artistRowsForLinkedDays([lineupAct({})], new Set())).toEqual([
-      lineupAct({ eventId: undefined, needId: undefined, opensPosition: undefined }),
+  it("gives an unpriced act a $0 row, which leaves its booking unpriced", () => {
+    expect(restated([act({ price: null, hasPayout: false })])).toMatchObject([
+      { needId: "n1", hours: "1", people: "1", rateUsd: "0" },
     ]);
   });
 
-  it("leaves rows alone while every row's day is on the quote", () => {
-    const rows = [lineupAct({}), row({ label: "Guest DJ", organizationId: "org-guest" })];
-    expect(artistRowsForLinkedDays(rows, new Set(["friday"]))).toBe(rows);
+  it("fills every act, at the profile rate when unpriced, once staff are the ones saving", () => {
+    const rows = artistRowsFromLineup(
+      [act({ needId: null }), act({ organizationId: "org-a", price: null, hasPayout: false })],
+      profiles,
+      { restateOnly: false },
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ people: "5", rateUsd: "90" });
+  });
+
+  it("counts the first line typed into a quote stored with no lines as unsaved", () => {
+    const state = { baselineReady: true, hydrated: true, savedSignature: "" };
+    expect(isInvoiceDraftDirty({ ...state, signature: "" })).toBe(false);
+    expect(isInvoiceDraftDirty({ ...state, signature: '{"lineItems":[1]}' })).toBe(true);
+  });
+
+  it("stays clean when the draft matches what is stored, or before the baseline is known", () => {
+    const signature = '{"lineItems":[1]}';
+    expect(isInvoiceDraftDirty({ baselineReady: true, hydrated: true, signature, savedSignature: signature })).toBe(false);
+    expect(isInvoiceDraftDirty({ baselineReady: false, hydrated: true, signature, savedSignature: "" })).toBe(false);
+  });
+});
+
+describe("pullListNotOnQuote", () => {
+  it("shows while a billed day has gear and the quote bills no equipment, even when only one day has any", () => {
+    expect(pullListNotOnQuote({ daysWithPullListGear: 1, equipmentLineCount: 0 })).toBe(true);
+    expect(pullListNotOnQuote({ daysWithPullListGear: 2, equipmentLineCount: 0 })).toBe(true);
+  });
+
+  it("goes once staff add an equipment line, and never shows without gear", () => {
+    expect(pullListNotOnQuote({ daysWithPullListGear: 1, equipmentLineCount: 1 })).toBe(false);
+    expect(pullListNotOnQuote({ daysWithPullListGear: 0, equipmentLineCount: 0 })).toBe(false);
   });
 });

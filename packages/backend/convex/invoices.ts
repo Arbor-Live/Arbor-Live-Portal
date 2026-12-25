@@ -14,27 +14,13 @@ import {
 } from "./lib/eventStatus";
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
-import {
-  detachInvoiceFromAdditionalLinks,
-  listAdditionalInvoiceIds,
-  listAdditionallyLinkedEvents,
-  replaceAdditionalInvoiceLinks,
-} from "./lib/eventInvoiceLinks";
+import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
 import { requireEventEditAccess } from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
-import { syncMultiDayGroupForInvoice, syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
+import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
 import { invoiceDueDateFromFirstDay } from "./lib/bookingRequestQuote";
-import {
-  attachPullListRowsToQuote,
-  equipmentLinesFromPullListRows,
-  markUnsourcedCrewLinesAsSchedule,
-  pullListRowKind,
-  pullListsMatch,
-  releaseAdoptedPullRows,
-  quoteClientFieldsFromEvent,
-  type QuoteClientFields,
-} from "./lib/quoteFromEvent";
+import { quoteClientFieldsFromEvent, type QuoteClientFields } from "./lib/quoteFromEvent";
 import { unclaimSlot, upsertEventBandParticipation } from "./eventBands";
 import { listEventsByInvoiceId } from "./lib/invoiceEvents";
 import {
@@ -767,22 +753,17 @@ async function replaceLineItems(
     }
   >,
 ) {
-  const artistRows = rows.filter((row) => row.section === "artist" && (row.eventId || row.needId));
-  const linkedEventIds = artistRows.length
-    ? new Set((await listEventsByInvoiceId(ctx, invoiceId)).map((event) => event._id))
-    : new Set<Id<"events">>();
-  // A line that names a position but no day stays on that position's own day
-  // (an editor that held one day posts no day once a second is linked). Posted
-  // as it came it would read as an act moved off the bill, and unbook it. A
-  // position on a day that left the quote is simply no longer this line's.
-  for (const row of artistRows) {
-    if (!row.needId || row.eventId) continue;
-    const position = await ctx.db.get(row.needId);
-    if (position && linkedEventIds.has(position.eventId)) row.eventId = position.eventId;
-    else row.needId = undefined;
-  }
-  const artistEventIds = [...new Set(artistRows.flatMap((row) => (row.eventId ? [row.eventId] : [])))];
+  const artistEventIds = [
+    ...new Set(
+      rows
+        .filter((row) => row.section === "artist" && row.eventId)
+        .map((row) => row.eventId!),
+    ),
+  ];
   if (artistEventIds.length) {
+    const linkedEventIds = new Set(
+      (await listEventsByInvoiceId(ctx, invoiceId)).map((event) => event._id),
+    );
     const orphan = artistEventIds.find((eventId) => !linkedEventIds.has(eventId));
     if (orphan) {
       appError(
@@ -2693,47 +2674,18 @@ async function liveInvoice(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices"
   return invoice && invoice.status !== "void" ? invoice : null;
 }
 
-/** An unsent draft: nobody outside staff has seen it, so it follows its events without a save. */
-function isUnsentDraft(invoice: Doc<"invoices">) {
-  return (
-    invoice.status === "draft" &&
-    (invoice.clientApprovalStatus ?? "pending") !== "approved" &&
-    !invoice.clientReviewReadyAt
-  );
-}
-
-/**
- * Adding or removing a day changes what a quote bills without a save: the
- * client page counts the quote's days when it bills equipment per day. So a
- * final invoice keeps its days until it is reopened, and an approved quote
- * with per-day equipment keeps them until it goes back for approval.
- */
-async function assertQuoteDaysCanChange(ctx: MutationCtx, invoice: Doc<"invoices">) {
-  if (invoice.billingFinalizedAt) {
-    appError("INVOICE_FINAL_REOPEN_TO_CHANGE", "This is the final invoice. Reopen it to change its days.");
-  }
-  if ((invoice.clientApprovalStatus ?? "pending") !== "approved") return;
-  const lines = await ctx.db
-    .query("invoiceLineItems")
-    .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoice._id))
-    .take(500);
-  if (lines.some((line) => isEquipmentSection(line.section) && line.equipmentQuantityBasis === "per_occurrence")) {
-    appError(
-      "QUOTE_APPROVED_DAYS_LOCKED",
-      "This quote is approved and bills equipment per day, so changing its days would change the approved total. Send it back for approval first.",
-    );
-  }
-}
-
 /**
  * Create the quote for an event from the event itself: a draft that is already
- * its primary invoice, with the event's host and billing contact, a due date
- * 30 days after the first day, and an equipment line for each pull-list item.
- * Crew and lineup lines come from the link, exactly as on a series quote: the
- * editor builds them from the Run of Show and the lineup's booking prices.
+ * its primary invoice, with the event's host, the host's billing contact and
+ * a due date 30 days after the first day. It has no lines: crew and lineup
+ * lines come from the link, exactly as on a series quote (the editor builds
+ * them from the Run of Show and the lineup's booking prices), and pull lists
+ * are not read or changed.
  *
- * On a multi-day booking the draft links every day that has no invoice. An
- * occurrence of a recurring series is refused: the series shares one invoice.
+ * On a multi-day booking the draft links every day that has no live invoice.
+ * A void invoice is replaced. Refused for an occurrence of a recurring series
+ * (the series shares one invoice), a cancelled event, a hash, and an event
+ * from a booking request (the request creates its quote).
  */
 export const createDraftForEvent = mutation({
   args: {
@@ -2809,61 +2761,6 @@ export const createDraftForEvent = mutation({
       // that had none or another one.
       if (client.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, id);
 
-      // Gear already on the pull list is what the quote bills. A cancelled day
-      // isn't billed, and a row whose package or type is gone can't be priced.
-      const rowsByDay: Doc<"eventPullListItems">[][] = [];
-      for (const day of days) {
-        if (day.status === "cancelled") continue;
-        const rows = await ctx.db
-          .query("eventPullListItems")
-          .withIndex("by_eventId", (q) => q.eq("eventId", day._id))
-          .take(500);
-        const priced: Doc<"eventPullListItems">[] = [];
-        for (const row of rows) {
-          const itemId = pullListRowKind(row) === "package" ? row.packageId : row.typeId;
-          if (itemId && (await ctx.db.get(itemId))) priced.push(row);
-        }
-        rowsByDay.push(priced);
-      }
-      // A booking's equipment line is split evenly across its days, so it can
-      // only stand for pull lists that match. Days with different gear keep
-      // their lists as they are and the quote starts without equipment lines.
-      const pullRows = pullListsMatch(rowsByDay) ? rowsByDay.flat() : [];
-      const equipmentLines = equipmentLinesFromPullListRows(pullRows);
-      if (equipmentLines.length > 0) {
-        const totals = await computeTotals(
-          ctx,
-          equipmentLines.map((line, order) => ({
-            ...line,
-            order,
-            rateUsd: 0,
-            equipmentQuantityBasis: "total" as const,
-          })),
-          client.equipmentPricingMode,
-          "normal",
-          "amount",
-          0,
-          id,
-        );
-        await ctx.db.patch(id, {
-          discountAmountUsd: totals.discountAmountUsd,
-          discountWarning: totals.discountWarning,
-          equipmentSubtotalUsd: totals.equipmentSubtotalUsd,
-          externalRentalsSubtotalUsd: totals.externalRentalsSubtotalUsd,
-          artistsSubtotalUsd: totals.artistsSubtotalUsd,
-          crewSubtotalUsd: totals.crewSubtotalUsd,
-          feesSubtotalUsd: totals.feesSubtotalUsd,
-          subtotalUsd: totals.subtotalUsd,
-          totalUsd: totals.totalUsd,
-        });
-        await replaceLineItems(ctx, id, totals.normalized);
-        const quoteLines = await ctx.db
-          .query("invoiceLineItems")
-          .withIndex("by_invoiceId", (q) => q.eq("invoiceId", id))
-          .take(500);
-        await attachPullListRowsToQuote(ctx, pullRows, quoteLines, now);
-      }
-
       return { id, publicApprovalToken, linkedEventIds: days.map((day) => day._id) };
     });
   },
@@ -2889,207 +2786,6 @@ export const listPrimaryEvents = query({
       startAt: event.startAt,
       status: event.status,
     }));
-  },
-});
-
-/**
- * Link an event to a quote from the quote editor. "day" makes the quote the
- * event's primary invoice, so it bills as a day of the quote's booking (two
- * days form a multi-day booking, which the caller confirms with
- * `joinBooking`). "extra" adds the quote as one more invoice on an event that
- * keeps its own billing, status and host.
- *
- * A quote with no host takes the event's, since the primary invoice's host is
- * the event's host and an empty one would clear it. The host is returned so
- * the open editor adopts it too instead of saving its empty one back. The
- * same goes for a due date still at its default when an earlier day joins.
- *
- * Gear is never changed here: the quote's equipment lines and every day's
- * pull list stay as they are, and `gearLeftAlone` tells the editor to say so.
- */
-export const linkEvent = mutation({
-  args: {
-    id: v.id("invoices"),
-    eventId: v.id("events"),
-    as: v.union(v.literal("day"), v.literal("extra")),
-    /** The user chose to bill this event with the events the quote already bills. */
-    joinBooking: v.optional(v.boolean()),
-  },
-  returns: v.object({
-    eventHostGroupId: v.union(v.id("invoiceGroups"), v.null()),
-    dueDate: v.union(v.string(), v.null()),
-    gearLeftAlone: v.boolean(),
-  }),
-  handler: async (ctx, args) => {
-    await requireAuth(ctx);
-    await requireArborInternalContext(ctx);
-    return await withReportableErrors("invoices.linkEvent", async () => {
-      const unchanged = { eventHostGroupId: null, dueDate: null, gearLeftAlone: false };
-      const invoice = await ctx.db.get(args.id);
-      if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-      if (invoice.status === "void") {
-        appError("INVOICE_VOID_NO_LINK", "This quote is void. Unvoid it before linking events.");
-      }
-      const event = await requireEventEditAccess(ctx, args.eventId);
-      if (isHashEvent(event)) appError("HASH_NO_INVOICE", "A hash can't have an invoice.");
-      if (event.invoiceId === args.id) {
-        if (args.as === "day") return unchanged;
-        appError("EVENT_ALREADY_ON_INVOICE", "This event already bills through this quote.");
-      }
-
-      if (args.as === "extra") {
-        const extras = await listAdditionalInvoiceIds(ctx, event._id);
-        if (!extras.includes(args.id)) {
-          await replaceAdditionalInvoiceLinks(ctx, event._id, [...extras, args.id]);
-        }
-        return unchanged;
-      }
-
-      const current = await liveInvoice(ctx, event.invoiceId);
-      if (current) {
-        appError(
-          "EVENT_HAS_PRIMARY_INVOICE",
-          `${event.title} already bills through ${current.invoiceNumber}. Add this quote as an extra invoice instead.`,
-        );
-      }
-      const group = event.seriesId ? await ctx.db.get(event.seriesId) : null;
-      if ((group && isRecurringGroup(group)) || (await findSeriesByInvoiceId(ctx, args.id))) {
-        appError(
-          "EVENT_QUOTE_USE_SERIES",
-          "A recurring series shares one invoice. Link it from the series page.",
-        );
-      }
-      const daysBefore = await listEventsByInvoiceId(ctx, args.id);
-      if (daysBefore.length > 0 && args.joinBooking !== true) {
-        appError(
-          "QUOTE_BILLS_ANOTHER_EVENT",
-          "This quote already bills another event. Choose whether to bill them as days of one booking or keep this event separate.",
-        );
-      }
-      await assertQuoteDaysCanChange(ctx, invoice);
-
-      const now = Date.now();
-      const eventHost = invoice.groupId ? null : await quoteClientFieldsFromEvent(ctx, event);
-      // The default due date follows Day 1; one staff set by hand stays.
-      const firstStartBefore = daysBefore[0]?.startAt;
-      const dueDateIsDefault =
-        firstStartBefore === undefined
-          ? !invoice.dueDate
-          : invoice.dueDate === invoiceDueDateFromFirstDay(firstStartBefore);
-      const dueDate =
-        dueDateIsDefault && (firstStartBefore === undefined || event.startAt < firstStartBefore)
-          ? invoiceDueDateFromFirstDay(event.startAt)
-          : null;
-      if (eventHost?.groupId || dueDate) {
-        await ctx.db.patch(args.id, {
-          ...(eventHost?.groupId
-            ? {
-                groupId: eventHost.groupId,
-                clientGroupName: eventHost.clientGroupName,
-                clientGroupType: eventHost.clientGroupType,
-              }
-            : {}),
-          ...(dueDate ? { dueDate } : {}),
-          updatedAt: now,
-        });
-      }
-      await ctx.db.patch(event._id, { invoiceId: args.id, updatedAt: now });
-      await detachInvoiceFromAdditionalLinks(ctx, event._id, args.id);
-      // Every day takes the quote's host, including days already on it when
-      // the quote just took this event's.
-      if (invoice.groupId || eventHost?.groupId) {
-        await syncLinkedEventsPrimaryHostFromInvoice(ctx, args.id);
-      }
-      await syncEventStatusForLinkedInvoice(ctx, event._id, args.id, event.status);
-      await syncMultiDayGroupsForInvoices(ctx, [event.invoiceId, args.id], now);
-
-      const released = await releaseAdoptedPullRows(ctx, args.id, now);
-      const eventPullRow = await ctx.db
-        .query("eventPullListItems")
-        .withIndex("by_eventId", (q) => q.eq("eventId", event._id))
-        .first();
-      return {
-        eventHostGroupId: eventHost?.groupId ?? null,
-        dueDate,
-        gearLeftAlone: released > 0 || eventPullRow !== null,
-      };
-    });
-  },
-});
-
-/**
- * Take an event off a quote from the quote editor, as a day or as an extra
- * invoice. The event keeps its host, lineup and Run of Show; its other
- * invoices stay as they are, so no other quote becomes its primary by itself.
- *
- * An unsent draft follows at once: the day's schedule crew lines come off,
- * and its artist lines come off too while other days remain (with no day
- * left they stay as plain lines). Deleting a line here never touches the
- * event's lineup. A quote the client can see keeps its lines until staff save.
- */
-export const unlinkEvent = mutation({
-  args: { id: v.id("invoices"), eventId: v.id("events") },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await requireAuth(ctx);
-    await requireArborInternalContext(ctx);
-    return await withReportableErrors("invoices.unlinkEvent", async () => {
-      const event = await requireEventEditAccess(ctx, args.eventId);
-      if (event.invoiceId !== args.id) {
-        await detachInvoiceFromAdditionalLinks(ctx, event._id, args.id);
-        return null;
-      }
-      const group = event.seriesId ? await ctx.db.get(event.seriesId) : null;
-      if (group && isRecurringGroup(group)) {
-        appError(
-          "EVENT_QUOTE_USE_SERIES",
-          "A recurring series shares one invoice. Unlink it from the series page.",
-        );
-      }
-      const invoice = await ctx.db.get(args.id);
-      if (invoice) await assertQuoteDaysCanChange(ctx, invoice);
-      // Calendar order, as the editor numbers the days in its crew labels.
-      const daysBefore = await listEventsByInvoiceId(ctx, args.id);
-      const dayNumber = daysBefore.findIndex((day) => day._id === event._id) + 1;
-      const isLastDay = daysBefore.length <= 1;
-
-      const now = Date.now();
-      await ctx.db.patch(event._id, { invoiceId: undefined, updatedAt: now });
-      await syncMultiDayGroupForInvoice(ctx, args.id, now);
-
-      // With no day left, a crew line with no recorded source can only have
-      // come from the schedule that just left.
-      if (isLastDay) await markUnsourcedCrewLinesAsSchedule(ctx, args.id, now);
-      if (!invoice || !isUnsentDraft(invoice)) return null;
-
-      const lines = await ctx.db
-        .query("invoiceLineItems")
-        .withIndex("by_invoiceId", (q) => q.eq("invoiceId", args.id))
-        .take(500);
-      let changed = false;
-      for (const line of lines) {
-        const scheduleCrew =
-          line.section === "crew" && (line.crewSource === "event" || line.crewSource === undefined);
-        const ofThisDay = isLastDay || line.label.startsWith(`Day ${dayNumber} — `);
-        if (scheduleCrew && ofThisDay) {
-          await ctx.db.delete(line._id);
-          changed = true;
-        } else if (line.section === "artist" && line.eventId === event._id) {
-          if (isLastDay) {
-            const plain = { ...line, updatedAt: now };
-            delete plain.eventId;
-            delete plain.needId;
-            delete plain.positionRemoved;
-            await ctx.db.replace(line._id, plain);
-          } else {
-            await ctx.db.delete(line._id);
-            changed = true;
-          }
-        }
-      }
-      if (changed) await patchTotalsFromStoredLines(ctx, invoice);
-      return null;
-    });
   },
 });
 

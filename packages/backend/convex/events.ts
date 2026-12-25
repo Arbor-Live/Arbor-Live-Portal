@@ -27,11 +27,7 @@ import {
   replaceAdditionalInvoiceLinks,
   splitPrimaryAndAdditional,
 } from "./lib/eventInvoiceLinks";
-import {
-  invoiceHasPrimaryEvent,
-  markUnsourcedCrewLinesAsSchedule,
-  releaseAdoptedPullRows,
-} from "./lib/quoteFromEvent";
+import { invoiceHasPrimaryEvent, markUnsourcedCrewLinesAsSchedule } from "./lib/quoteFromEvent";
 import { listSiblingDayEvents } from "./lib/siblingDays";
 import { RENTAL_EVENT_TYPES, enrichPullListItems, summarizePullList } from "./eventPullLists";
 import { deleteEventRecord } from "./lib/bookingChainDelete";
@@ -126,8 +122,6 @@ export const list = query({
       venueName: v.optional(v.string()),
       status: eventStatusValue,
       eventType: v.optional(v.string()),
-      /** The event's primary invoice, so a picker can tell billed events apart. */
-      invoiceId: v.optional(v.id("invoices")),
     }),
   ),
   handler: async (ctx, args) => {
@@ -164,7 +158,6 @@ export const list = query({
       venueName: row.venueName,
       status: row.status,
       eventType: row.eventType,
-      invoiceId: row.invoiceId,
     }));
   },
 });
@@ -586,6 +579,21 @@ export const getByInvoiceId = query({
         otPremium: row.otPremium === true,
       })),
       series: await resolveSeriesMetadataForInvoice(ctx, args.invoiceId),
+      // How many billed days have gear on their pull list. The quote editor
+      // says so while the quote bills no equipment; pull lists are never read
+      // into a quote.
+      daysWithPullListGear: (
+        await Promise.all(
+          linkedEvents
+            .filter((row) => normalizeEventStatus(row.status) !== "cancelled")
+            .map((row) =>
+              ctx.db
+                .query("eventPullListItems")
+                .withIndex("by_eventId", (q) => q.eq("eventId", row._id))
+                .first(),
+            ),
+        )
+      ).filter((item) => item !== null).length,
       // Summed across all linked occurrences — used for the net-profit surface
       // on non-series invoices (series invoices use eventSeries.get's
       // projected costSummary instead, which accounts for recurring costs).
@@ -740,6 +748,7 @@ const PER_DAY_UPDATE_KEYS = new Set<string>([
   "status",
   "visibility",
   "additionalInvoiceIds",
+  "joinBooking",
   "actualTurnout",
   "crewCostUsd",
   "otPremium",
@@ -759,6 +768,8 @@ export const update = mutation({
     visibility: v.optional(eventVisibilityValue),
     invoiceId: v.optional(v.union(v.id("invoices"), v.null())),
     additionalInvoiceIds: v.optional(v.array(v.id("invoices"))),
+    /** The user chose to bill this event as a day of the booking its new primary invoice already bills. */
+    joinBooking: v.optional(v.boolean()),
     startAt: v.optional(v.number()),
     endAt: v.optional(v.number()),
     requiresShowWindow: v.optional(v.boolean()),
@@ -820,6 +831,22 @@ export const update = mutation({
       const split = splitPrimaryAndAdditional(undefined, await listAdditionalInvoiceIds(ctx, args.id));
       nextInvoiceId = split.primary;
       nextAdditionalInvoiceIds = split.additional;
+    }
+    // Taking an invoice that already bills other events makes this a day of
+    // their booking. That is the user's call (the Billing tab asks), so a save
+    // that doesn't carry it is refused rather than grouping the events unasked.
+    if (nextInvoiceId && nextInvoiceId !== existing.invoiceId && args.joinBooking !== true) {
+      const billed = await listEventsByInvoiceId(ctx, nextInvoiceId);
+      const formsBooking = billed.some(
+        (other) =>
+          other._id !== args.id && !(existing.seriesId && other.seriesId === existing.seriesId),
+      );
+      if (formsBooking) {
+        appError(
+          "EVENT_INVOICE_BILLS_ANOTHER_EVENT",
+          "This invoice already bills another event. Reload the page, then choose whether to bill them as days of one booking or keep this event separate.",
+        );
+      }
     }
     const nextStatus = normalizeEventStatus(args.status ?? existing.status);
     const prevStatus = normalizeEventStatus(existing.status);
@@ -1119,11 +1146,6 @@ export const update = mutation({
       !(await invoiceHasPrimaryEvent(ctx, existing.invoiceId))
     ) {
       await markUnsourcedCrewLinesAsSchedule(ctx, existing.invoiceId, now);
-    }
-    // A day joining a quote that bills others: the pull-list rows the quote
-    // took over stay as staff typed them.
-    if (nextInvoiceId && nextInvoiceId !== existing.invoiceId) {
-      await releaseAdoptedPullRows(ctx, nextInvoiceId, now);
     }
 
     if (prevStatus !== nextStatus) {

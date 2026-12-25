@@ -13,7 +13,6 @@ import {
   applyCrewDayRates,
   crewRowsOnLoad,
   mergeEventCrewWithManualRows,
-  withoutScheduleCrewRows,
   type CrewAssigneeRate,
   type CrewOtherShift,
   type InvoiceCrewRow,
@@ -38,15 +37,13 @@ import {
   artistLineKey,
   adoptServerArtistChanges,
   artistRowFromLineItem,
-  artistRowPriceFields,
-  artistRowsForLinkedDays,
-  mergeLineupIntoArtistRows,
-  pinArtistRowsToDay,
+  artistRowsFromLineup,
   buildInvoiceLineItems,
   buildInvoicePayload,
   emptyDraftFields,
   emptyDraftLines,
   formatInvoiceDiscountInputValue,
+  isInvoiceDraftDirty,
   isTbdArtist,
   serverArtistLinesByNeed,
   type CrewRow,
@@ -83,9 +80,9 @@ export function useInvoiceDraft({
   invoiceId?: Id<"invoices">;
   initialIssueDate?: string;
   /**
-   * The quote was just created from an event or series and has no lines of its
-   * own yet: save the lines the link fills in once they are ready, so the
-   * quote lists and sends with what the editor shows.
+   * The quote was just created from an event and has no lines of its own yet:
+   * save the lines its link fills in once they are ready, so the quote lists
+   * and sends with what the editor shows.
    */
   savePrefill?: boolean;
 }) {
@@ -118,10 +115,9 @@ export function useInvoiceDraft({
   const baselineSignaturePendingRef = useRef(false);
   const serverArtistLinesRef = useRef<ReturnType<typeof serverArtistLinesByNeed> | null>(null);
   const savedCrewSnapshotRef = useRef<Array<{ row: CrewRow; source: SavedCrewSource }>>([]);
+  const prefillSpentRef = useRef(false);
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
-  const prefillSavedRef = useRef(false);
-  const serverChangedOutsideSaveRef = useRef(false);
 
   const {
     managerList,
@@ -150,12 +146,6 @@ export function useInvoiceDraft({
     lines,
   });
 
-  // Null until the linked event has loaded (or while a new quote has none to load).
-  const linkedDayIds = useMemo(
-    () =>
-      linkedEvent === undefined ? null : new Set<string>(linkedDayEvents.map((day) => day._id)),
-    [linkedDayEvents, linkedEvent],
-  );
   const primaryLinkedEventIds = new Set<string>(linkedDayEvents.map((day) => day._id));
   if (linkedEvent?._id) primaryLinkedEventIds.add(linkedEvent._id);
   const otherLinkedEvents = (invoiceData?.additionallyLinkedEvents ?? []).filter(
@@ -301,12 +291,11 @@ export function useInvoiceDraft({
 
   useEffect(() => {
     if (!activeInvoiceId || !linkedEvent || linkedSeries) return;
-    const days = linkedEvent.linkedEvents ?? [];
-    const dayIds = days.length > 0 ? days.map((day) => day._id) : [linkedEvent._id];
-    // The days are part of the key: linking or unlinking one re-reads the schedule.
-    const hydrateKey = `${activeInvoiceId}:${dayIds.join(",")}:${crewRatesByUserId.size}:${defaultCrewHourlyRateUsd}`;
+    const hydrateKey = `${activeInvoiceId}:${crewRatesByUserId.size}:${defaultCrewHourlyRateUsd}`;
     if (crewBucketsHydratedInvoiceRef.current === hydrateKey) return;
 
+    const days = linkedEvent.linkedEvents ?? [];
+    const dayIds = days.length > 0 ? days.map((day) => day._id) : [linkedEvent._id];
     const blocksByEvent = new Map<string, typeof linkedEvent.blocks>();
     const shiftsByEvent = new Map<string, typeof linkedEvent.shifts>();
     for (const block of linkedEvent.blocks) {
@@ -577,54 +566,6 @@ export function useInvoiceDraft({
     }
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
 
-  /**
-   * The server changed what this quote bills outside a save (an event was
-   * linked or taken off). Whatever the editor shows next is unsaved until it
-   * is saved, even when it matches an earlier save.
-   */
-  const markUnsaved = useCallback(() => {
-    serverChangedOutsideSaveRef.current = true;
-    setLastSavedSignature("");
-  }, []);
-
-  /**
-   * An event is about to join the quote in the editor: its lineup adds the
-   * acts the quote doesn't bill yet, once, as it does when a quote first
-   * loads. Call before linking, so the lineup that then loads is read.
-   */
-  const prepareForLinkedDay = useCallback(() => {
-    artistsHydratedFromInvoiceRef.current = false;
-    artistsBootstrappedFromEventRef.current = false;
-    const onlyDayId = linkedDayEvents.length === 1 ? linkedDayEvents[0]!._id : undefined;
-    if (onlyDayId) setSection("artists", (rows) => pinArtistRowsToDay(rows, onlyDayId));
-  }, [linkedDayEvents, setSection]);
-
-  /**
-   * An event came off the quote in the editor. Schedule crew lines follow the
-   * linked days, so the last day takes them with it. (Its artist lines follow
-   * the linked days below.)
-   */
-  const forgetLinkedDay = useCallback(
-    (eventId: Id<"events">, isLastDay: boolean) => {
-      crewRowsByEventRef.current.delete(eventId);
-      crewBucketsHydratedInvoiceRef.current = null;
-      if (isLastDay) setCrewRows(withoutScheduleCrewRows);
-    },
-    [setCrewRows],
-  );
-
-  const { artists: artistRows } = lines;
-  useEffect(() => {
-    if (!invoiceFieldsHydrated || !linkedDayIds) return;
-    const next = artistRowsForLinkedDays(artistRows, linkedDayIds);
-    if (next === artistRows) return;
-    // The saved quote still has these lines on a day it no longer bills.
-    /* eslint-disable react-hooks/set-state-in-effect -- the draft follows the quote's days */
-    markUnsaved();
-    setSection("artists", next);
-    /* eslint-enable react-hooks/set-state-in-effect */
-  }, [artistRows, invoiceFieldsHydrated, linkedDayIds, markUnsaved, setSection]);
-
   useEffect(() => {
     if (!invoiceFieldsHydrated) return;
     if (artistsHydratedFromInvoiceRef.current) return;
@@ -635,31 +576,22 @@ export function useInvoiceDraft({
     artistsBootstrappedFromEventRef.current = true;
     if (eventPerformers.length === 0) return;
 
-    const rateByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.performerHourlyRateUsd]));
-    const membersByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.memberCount]));
-    const lineupRows = eventPerformers.map((performer) => {
-      const base = {
-        organizationId: performer.organizationId,
-        label: performer.bandName,
-        eventId: performer.eventId,
-        needId: performer.needId ?? undefined,
-      };
-      // The booking's price is the one the quote bills.
-      if (performer.price) return { ...base, ...artistRowPriceFields(performer.price) };
-      const profileRate = rateByOrg.get(performer.organizationId) ?? 0;
-      const profileMembers = membersByOrg.get(performer.organizationId) ?? 0;
-      return {
-        ...base,
-        hours: "1",
-        people: profileMembers > 0 ? profileMembers.toString() : "1",
-        rateUsd: profileRate > 0 ? profileRate.toString() : "0",
-      };
-    });
-    // Artist lines typed before the event was linked stay; the lineup adds the
-    // acts the quote doesn't bill yet.
+    const profileByAct = new Map(
+      bandsForArtists.map((band) => [
+        band.organizationId,
+        { ratePerHourUsd: band.performerHourlyRateUsd, memberCount: band.memberCount },
+      ]),
+    );
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
-    setSection("artists", (current) => mergeLineupIntoArtistRows(current, lineupRows));
-  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, setSection]);
+    setSection(
+      "artists",
+      artistRowsFromLineup(
+        eventPerformers.map((act) => ({ ...act, hasPayout: act.payment !== null })),
+        profileByAct,
+        { restateOnly: savePrefill },
+      ),
+    );
+  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, savePrefill, setSection]);
 
   // --- Host, contact, manager ---------------------------------------------
 
@@ -707,7 +639,6 @@ export function useInvoiceDraft({
         return type ? `${type.name} · ${type.model}` : undefined;
       },
       singleDayEventId: linkedDayEvents.length === 1 ? linkedDayEvents[0]!._id : undefined,
-      linkedDayIds: linkedDayIds ?? undefined,
       crewRateMode: fields.crewRateMode,
       customCrewRateUsd: fields.customCrewRateUsd,
       settings,
@@ -724,8 +655,12 @@ export function useInvoiceDraft({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately not on the catalog lookups; see the hook doc
   }, [fields, lines, groups, contacts]);
 
-  const isDraftDirty =
-    editorBaselineReady && invoiceFieldsHydrated && draftSignature !== "" && draftSignature !== lastSavedSignature;
+  const isDraftDirty = isInvoiceDraftDirty({
+    baselineReady: editorBaselineReady,
+    hydrated: invoiceFieldsHydrated,
+    signature: draftSignature,
+    savedSignature: lastSavedSignature,
+  });
 
   // Saving gives a new artist line its bill position on the server. Adopt that
   // id so the next save keeps the same position instead of opening another.
@@ -794,9 +729,7 @@ export function useInvoiceDraft({
       if (index < 0) return row;
       const [need] = free.splice(index, 1);
       adopted = true;
-      // The day goes with the position: "the only day" stops meaning this one
-      // as soon as a second day is linked.
-      return { ...row, needId: need!.needId, eventId: row.eventId ?? singleDayEventId, opensPosition: undefined };
+      return { ...row, needId: need!.needId, opensPosition: undefined };
     });
     if (!adopted) return;
     // The id came from the save that made the draft clean, so it stays clean.
@@ -823,9 +756,8 @@ export function useInvoiceDraft({
     // One-time baseline establishment once all async dependencies (linked
     // event/series, groups, contacts, crew bootstrap) have settled, guarded
     // by baselineSignaturePendingRef so it never re-fires after that.
-    // After a link or unlink changed the stored quote, nothing shown counts as saved.
-    const savedSignature = serverChangedOutsideSaveRef.current ? "" : JSON.stringify(payload);
-    setLastSavedSignature(savedSignature);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLastSavedSignature(JSON.stringify(payload));
     baselineSignaturePendingRef.current = false;
     setEditorBaselineReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- buildPayload is recreated each render; deps are its closed-over fields
@@ -984,7 +916,6 @@ export function useInvoiceDraft({
         setApprovalToken(result.publicApprovalToken ?? "");
         router.replace(`/dashboard/ops-center/invoices/${result.id}`);
       }
-      serverChangedOutsideSaveRef.current = false;
       setLastSavedSignature(signature);
       if (requestId === saveRequestIdRef.current) {
         setSaveState({ status: "saved", error: null });
@@ -1039,36 +970,34 @@ export function useInvoiceDraft({
   // The prefill save writes what the editor shows, so it waits for everything
   // that fills a line in or prices one: the catalog names equipment lines are
   // saved under, the lineup that adds the artist lines, and the crew rates.
-  const catalogLoaded =
-    (packages !== undefined || lines.equipmentPackages.every((row) => !row.refId)) &&
-    (types !== undefined || lines.equipmentTypes.every((row) => !row.refId));
-  const lineupLoaded =
-    !linkedEvent || Boolean(linkedSeries) || (eventPerformers !== undefined && bandsForArtists !== undefined);
-  const linkLoaded = linkedSeries ? seriesCostData !== undefined : linkedEvent !== undefined;
   const prefillInputsLoaded =
     invoiceFieldsHydrated &&
-    linkLoaded &&
-    catalogLoaded &&
-    lineupLoaded &&
+    linkedEvent !== undefined &&
+    (packages !== undefined || lines.equipmentPackages.every((row) => !row.refId)) &&
+    (types !== undefined || lines.equipmentTypes.every((row) => !row.refId)) &&
+    (!linkedEvent || Boolean(linkedSeries) || (eventPerformers !== undefined && bandsForArtists !== undefined)) &&
     managerList !== undefined &&
     settings !== undefined;
   useEffect(() => {
-    if (!savePrefill || prefillSavedRef.current) return;
+    if (!savePrefill || prefillSpentRef.current) return;
     if (!activeInvoiceId || !prefillInputsLoaded || saving) return;
     // Re-armed on every line change, so it acts once the lines have settled.
     const timer = window.setTimeout(() => {
-      const spendFlag = () => router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
+      const dropFlag = () => router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
       if (!buildPayload()) {
-        // Nothing was prefilled. The flag is spent, so the first line staff
-        // type saves like any other instead of at the first keystroke.
-        prefillSavedRef.current = true;
-        spendFlag();
+        // Nothing was prefilled. The stored quote, with no lines, is what is
+        // saved: the first line staff type is unsaved and saves like any other.
+        prefillSpentRef.current = true;
+        baselineSignaturePendingRef.current = false;
+        setLastSavedSignature("");
+        setEditorBaselineReady(true);
+        dropFlag();
         return;
       }
       if (!editorBaselineReady) return;
-      prefillSavedRef.current = true;
+      prefillSpentRef.current = true;
       void persistDraft().then((saved) => {
-        if (saved) spendFlag();
+        if (saved) dropFlag();
       });
     }, 300);
     return () => window.clearTimeout(timer);
@@ -1125,9 +1054,6 @@ export function useInvoiceDraft({
     handleEventCrewRowsChange,
     handleSeriesShiftDraftsChange,
     invalidateCrewBuckets,
-    forgetLinkedDay,
-    prepareForLinkedDay,
-    markUnsaved,
     dueDateTouched,
     setDueDateTouched,
     adoptSavedDueDate,

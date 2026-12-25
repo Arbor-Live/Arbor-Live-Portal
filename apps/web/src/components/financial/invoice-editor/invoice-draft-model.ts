@@ -193,65 +193,82 @@ export function emptyArtistRow(eventId?: string): ArtistRow {
   };
 }
 
+/**
+ * Whether the draft differs from what is stored. A draft with no line has no
+ * signature and is never dirty; a stored quote with no line has the empty
+ * signature, so the first valid line typed into it is unsaved.
+ */
+export function isInvoiceDraftDirty(args: {
+  baselineReady: boolean;
+  hydrated: boolean;
+  signature: string;
+  savedSignature: string;
+}) {
+  return args.baselineReady && args.hydrated && args.signature !== "" && args.signature !== args.savedSignature;
+}
+
+/**
+ * Whether to say that a billed day's pull list isn't on the quote. A quote
+ * never reads pull lists, so gear planned on the event is only billed once
+ * staff add equipment lines. The note shows until they have added one, even
+ * when only one day of a booking has gear.
+ */
+export function pullListNotOnQuote(args: { daysWithPullListGear: number; equipmentLineCount: number }) {
+  return args.daysWithPullListGear > 0 && args.equipmentLineCount === 0;
+}
+
+/** An act on a linked event's lineup, as the quote editor reads it. */
+export type LineupAct = {
+  organizationId: string;
+  bandName: string;
+  eventId: string;
+  needId: string | null;
+  price: Parameters<typeof artistRowPriceFields>[0] | null;
+  /** The act already has a payout on this event. */
+  hasPayout: boolean;
+};
+
+/**
+ * The artist rows a quote starts with from its event's lineup: each act at its
+ * booking's price, else at the act's profile rate.
+ *
+ * `restateOnly` is for a quote the editor saves without a staff edit (opened
+ * by Create quote). Saving a line can seat its act, price its booking and
+ * start its payout, so those rows only restate what the lineup already says:
+ * - an act with no position gets no row (saving one would give it a position);
+ * - a priced act gets a row only once its payout exists (saving would start it);
+ * - an unpriced act gets a $0 row, which leaves the booking's price alone.
+ * Acts left out still show on the bill as positions staff price with a click.
+ */
+export function artistRowsFromLineup(
+  lineup: readonly LineupAct[],
+  profileByAct: ReadonlyMap<string, { ratePerHourUsd: number; memberCount: number }>,
+  options: { restateOnly: boolean },
+): ArtistRow[] {
+  return lineup
+    .filter((act) => !options.restateOnly || (act.needId && (!act.price || act.hasPayout)))
+    .map((act) => {
+      const base = {
+        organizationId: act.organizationId,
+        label: act.bandName,
+        eventId: act.eventId,
+        needId: act.needId ?? undefined,
+      };
+      // The booking's price is the one the quote bills.
+      if (act.price) return { ...base, ...artistRowPriceFields(act.price) };
+      if (options.restateOnly) return { ...base, hours: "1", people: "1", rateUsd: "0" };
+      const profile = profileByAct.get(act.organizationId);
+      return {
+        ...base,
+        hours: "1",
+        people: profile && profile.memberCount > 0 ? profile.memberCount.toString() : "1",
+        rateUsd: profile && profile.ratePerHourUsd > 0 ? profile.ratePerHourUsd.toString() : "0",
+      };
+    });
+}
+
 export function isTbdArtist(row: Pick<ArtistRow, "organizationId">) {
   return !row.organizationId || row.organizationId === ARTIST_TBD_VALUE;
-}
-
-/**
- * The artist rows after an event's lineup joins the quote. A row staff typed
- * for an act the lineup already books takes that act's position (and keeps its
- * typed price) instead of opening a second one; acts the quote doesn't bill
- * yet are added. Rows that already stand for a position are left alone.
- */
-export function mergeLineupIntoArtistRows(current: ArtistRow[], lineup: ArtistRow[]): ArtistRow[] {
-  const taken = new Set(current.flatMap((row) => (row.needId ? [row.needId] : [])));
-  let changed = false;
-  const rows = current.map((row) => {
-    if (row.needId || isTbdArtist(row)) return row;
-    const position = lineup.find(
-      (act) =>
-        act.needId !== undefined &&
-        !taken.has(act.needId) &&
-        act.organizationId === row.organizationId &&
-        (!row.eventId || row.eventId === act.eventId),
-    );
-    if (!position?.needId) return row;
-    taken.add(position.needId);
-    changed = true;
-    return { ...row, needId: position.needId, eventId: position.eventId, opensPosition: undefined };
-  });
-  const added = lineup.filter((act) =>
-    act.needId !== undefined
-      ? !taken.has(act.needId)
-      : !rows.some(
-          (row) => row.organizationId === act.organizationId && (!row.eventId || row.eventId === act.eventId),
-        ),
-  );
-  return changed || added.length > 0 ? [...rows, ...added] : current;
-}
-
-/**
- * The artist rows once the quote's days are known. A row belongs to its day:
- * when that day is no longer on the quote, the row goes with it while other
- * days remain, and stays as a plain line when none do. It is never moved to
- * another day, which would book its act there on the next save.
- */
-export function artistRowsForLinkedDays(rows: ArtistRow[], linkedDayIds: ReadonlySet<string>): ArtistRow[] {
-  const dayLeft = (row: ArtistRow) => Boolean(row.eventId) && !linkedDayIds.has(row.eventId!);
-  if (!rows.some(dayLeft)) return rows;
-  if (linkedDayIds.size > 0) return rows.filter((row) => !dayLeft(row));
-  return rows.map((row) =>
-    dayLeft(row) ? { ...row, eventId: undefined, needId: undefined, opensPosition: undefined } : row,
-  );
-}
-
-/**
- * Before a second day joins a quote that bills one: rows with no day of their
- * own belong to that one day and say so, since "the only day" stops meaning
- * anything once there are two.
- */
-export function pinArtistRowsToDay(rows: ArtistRow[], eventId: string): ArtistRow[] {
-  return rows.some((row) => !row.eventId) ? rows.map((row) => (row.eventId ? row : { ...row, eventId })) : rows;
 }
 
 export function artistPersonHours(row: Pick<ArtistRow, "hours" | "people">) {
@@ -488,12 +505,6 @@ export type LineItemContext = {
   typeLabelById: (id: string) => string | undefined;
   /** The only linked day, when there is exactly one (artist lines default to it). */
   singleDayEventId?: Id<"events">;
-  /**
-   * The days the quote bills, once known. An artist line still pointing at a
-   * day that left the quote saves as a plain line: the server refuses a line
-   * for an event that isn't on the invoice.
-   */
-  linkedDayIds?: ReadonlySet<string>;
   crewRateMode: CrewRateMode;
   customCrewRateUsd: string;
   settings: CrewRateSettings;
@@ -550,7 +561,6 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
     if (!label || personHours <= 0) continue;
     const people = Math.max(0, Number(row.people || "0"));
     const hours = Math.max(0, Number(row.hours || "0"));
-    const dayLeftQuote = Boolean(row.eventId && ctx.linkedDayIds && !ctx.linkedDayIds.has(row.eventId));
     rows.push({
       section: "artist",
       order: order++,
@@ -558,9 +568,9 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       quantity: personHours,
       rateUsd: Number(row.rateUsd || "0"),
       organizationId: isTbdArtist(row) ? undefined : row.organizationId,
-      eventId: dayLeftQuote ? undefined : ((row.eventId as Id<"events"> | undefined) ?? ctx.singleDayEventId),
-      needId: dayLeftQuote ? undefined : (row.needId as Id<"eventArtistNeeds"> | undefined),
-      opensPosition: !dayLeftQuote && !row.needId && row.opensPosition ? true : undefined,
+      eventId: (row.eventId as Id<"events"> | undefined) ?? ctx.singleDayEventId,
+      needId: row.needId as Id<"eventArtistNeeds"> | undefined,
+      opensPosition: !row.needId && row.opensPosition ? true : undefined,
       // A fixed total bills as one line with no split, so the booking keeps it fixed.
       memberCount: !row.fixedTotal && people > 0 ? people : undefined,
       performanceHours: !row.fixedTotal && hours > 0 ? hours : undefined,

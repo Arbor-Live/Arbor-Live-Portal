@@ -23,6 +23,7 @@ import { eventSeriesCostsSchema, type EventSeriesCostsFormValues } from "@/lib/v
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 import { useEventGroup } from "@/components/events/group/event-group-context";
 import { CreateQuoteButton } from "@/components/events/create-quote-button";
+import { bookingQuoteStart } from "@/lib/event-linked-invoices";
 
 type GroupDoc = NonNullable<ReturnType<typeof useEventGroup>["data"]>["series"];
 
@@ -122,11 +123,7 @@ export function EventGroupBudgetTab({
   const linkedInvoiceNumber = data.invoiceNumber ?? "Linked invoice";
   // A void invoice bills nothing, so the booking can get a new quote.
   const hasLiveInvoice = Boolean(series.invoiceId) && !(multiDay && data.invoiceIsVoid);
-  // Any day that isn't cancelled stands for the booking: the quote links every
-  // day the old invoice left unbilled.
-  const quoteDayId = data.occurrences.find(
-    (day) => day.status !== "cancelled" && (!day.invoiceId || day.invoiceId === series.invoiceId),
-  )?._id;
+  const quoteStart = bookingQuoteStart(data.occurrences, series.invoiceId);
   // Admins and Operations edit every event; a booking's quote covers all its days.
   const canCreateQuote = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
 
@@ -219,9 +216,16 @@ export function EventGroupBudgetTab({
               <p className="text-sm text-muted-foreground">
                 {series.invoiceId ? `${linkedInvoiceNumber} is void.` : "No invoice is linked to these days."}
               </p>
-              {canCreateQuote && quoteDayId ? (
+              {canCreateQuote && quoteStart?.kind === "request" ? (
+                <Button type="button" size="sm" asChild data-testid="create-quote-from-request">
+                  <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
+                    <ReceiptIcon />
+                    Create quote from the booking request
+                  </Link>
+                </Button>
+              ) : canCreateQuote && quoteStart?.kind === "create" ? (
                 <>
-                  <CreateQuoteButton eventId={quoteDayId} disabled={costsDirty} />
+                  <CreateQuoteButton eventId={quoteStart.eventId as Id<"events">} disabled={costsDirty} />
                   {costsDirty ? (
                     <span className="text-xs text-muted-foreground">Save your changes first.</span>
                   ) : null}
