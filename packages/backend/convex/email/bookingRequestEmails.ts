@@ -82,6 +82,7 @@ export async function scheduleBookingRequestDeclinedEmail(
     | "eventDateText"
     | "publicToken"
     | "declinedAt"
+    | "declineClientMessage"
   >,
 ) {
   const publicToken = request.publicToken;
@@ -97,6 +98,7 @@ export async function scheduleBookingRequestDeclinedEmail(
       requestNumber,
       eventName: request.eventName?.trim() || undefined,
       eventDateText: request.eventDateText,
+      clientMessage: request.declineClientMessage?.trim() || undefined,
       trackingUrl: requestTrackingUrl(publicToken),
     },
   });

@@ -831,8 +831,16 @@ Update `YEARS` there when the Registrar publishes new dates.
    their token URL — no account needed. Client approval sets the request to
    `converted` (event going ahead). Change requests or withdrawing the quote
    return it to `action_required`. Voiding the linked quote (or a normal staff
-   decline) sets `declined`. The decline reason and note stay with staff; the
-   client's decline email does not include them.
+   decline) sets `declined`. The decline reason and note are team-only: the
+   client's decline email and request page never include them. The decline
+   dialog has a separate optional **Message to the client** (max 1000
+   characters, stored as `declineClientMessage`). It is the only decline text
+   the client sees: in the declined email, on the request page's declined card
+   (`getPublicRequestByToken` returns this field and nothing else about the
+   decline), and, for staff, as "Message sent to the client" in the request's
+   Notes. It is never prefilled from the reason or note, and reopening the
+   request (`syncBookingRequestStatusFromInvoice`) clears it with the rest of
+   the decline fields. A decline caused by voiding the quote sends no message.
 5. When the client asked for changes, `eventRequests.get` and `list` return
    `clientApprovalStatus` and `changeRequest` (their note, when and who, read
    from the `changes_requested` revision). The request page shows a "Client

@@ -1,6 +1,10 @@
 import { v } from "convex/values";
 import { syncMultiDayGroupForInvoice, syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
-import { pacificDateAndTimeToMs, pacificDayIndexFromAnchor } from "@arbor/format";
+import {
+  BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH,
+  pacificDateAndTimeToMs,
+  pacificDayIndexFromAnchor,
+} from "@arbor/format";
 import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -190,6 +194,7 @@ const publicRequestShape = {
   submittedAt: v.number(),
   convertedEventId: v.optional(v.id("events")),
   linkedInvoiceId: v.optional(v.id("invoices")),
+  declineClientMessage: v.optional(v.string()),
   quote: v.optional(
     v.object({
       invoiceNumber: v.string(),
@@ -602,6 +607,8 @@ export const getPublicRequestByToken = query({
       submittedAt: request.submittedAt,
       convertedEventId: request.convertedEventId,
       linkedInvoiceId: request.linkedInvoiceId,
+      declineClientMessage:
+        request.status === "declined" ? request.declineClientMessage : undefined,
       quote,
     };
   },
@@ -1220,6 +1227,7 @@ export const get = query({
       declinedAt: v.optional(v.number()),
       declineReasonCode: v.optional(bookingDeclineReasonCodeValue),
       declineReasonNote: v.optional(v.string()),
+      declineClientMessage: v.optional(v.string()),
       assigneeUserId: v.optional(v.string()),
       assigneeName: v.union(v.string(), v.null()),
       submittedAt: v.number(),
@@ -1338,6 +1346,7 @@ export const updateStatus = mutation({
     staffNotes: v.optional(v.string()),
     declineReasonCode: v.optional(bookingDeclineReasonCodeValue),
     declineReasonNote: v.optional(v.string()),
+    declineClientMessage: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -1355,6 +1364,17 @@ export const updateStatus = mutation({
     if (args.status === "declined" && !args.declineReasonCode) {
       appError("REQUEST_DECLINE_REASON_REQUIRED", "Select a decline reason.");
     }
+    const clientMessage = trimOptional(args.declineClientMessage);
+    if (
+      args.status === "declined" &&
+      clientMessage &&
+      clientMessage.length > BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH
+    ) {
+      appError(
+        "REQUEST_DECLINE_MESSAGE_TOO_LONG",
+        `Keep the message to the client under ${BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH} characters.`,
+      );
+    }
     const now = Date.now();
     const actorUserId = getUserId(user);
     const patch: {
@@ -1366,6 +1386,7 @@ export const updateStatus = mutation({
       declinedAt?: number;
       declineReasonCode?: typeof args.declineReasonCode;
       declineReasonNote?: string;
+      declineClientMessage?: string;
     } = {
       status: args.status,
       staffNotes: trimOptional(args.staffNotes),
@@ -1379,6 +1400,7 @@ export const updateStatus = mutation({
       patch.declinedAt = now;
       patch.declineReasonCode = args.declineReasonCode;
       patch.declineReasonNote = trimOptional(args.declineReasonNote);
+      patch.declineClientMessage = clientMessage;
     }
     await ctx.db.patch(args.id, patch);
     await recordEventRequestStatusTransition(ctx, args.id, existing.status, args.status, {

@@ -268,9 +268,17 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
               </CardHeader>
               <CardContent className="space-y-3">
                 {isDeclined ? (
-                  <p className="text-sm text-muted-foreground">
-                    This request was declined. Contact {ARBOR_CONTACT_EMAIL} if you have questions.
-                  </p>
+                  <>
+                    <p className="text-sm text-muted-foreground">
+                      This request was declined. Contact {ARBOR_CONTACT_EMAIL} if you have questions.
+                    </p>
+                    {request.declineClientMessage ? (
+                      <div className="space-y-1" data-testid="decline-client-message">
+                        <p className="text-sm font-medium">A note from our team</p>
+                        <p className="whitespace-pre-wrap text-sm">{request.declineClientMessage}</p>
+                      </div>
+                    ) : null}
+                  </>
                 ) : isQuoteVoided ? (
                   <>
                     <p className="text-sm text-muted-foreground">

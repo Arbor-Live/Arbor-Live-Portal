@@ -130,6 +130,8 @@ export type BookingRequestDeclinedEmailProps = {
   requestNumber: string;
   eventName?: string;
   eventDateText: string;
+  /** What staff chose to tell the client. Plain text; blank lines split paragraphs. */
+  clientMessage?: string;
   trackingUrl: string;
 };
 
