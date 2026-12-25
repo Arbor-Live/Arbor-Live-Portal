@@ -4,11 +4,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import {
   findAuthUsersByIds,
   getUserId,
+  hasOperationsAccess,
   requireArborInternalContext,
   requireAuth,
   type AuthUser,
 } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
+import { canEditEventForUser } from "./lib/eventAccess";
 import {
   eligibleCrewProfilesForEvent,
   getActiveCrewProfiles,
@@ -244,7 +246,10 @@ export const listForAdminOverview = query({
     }),
   ),
   handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
+    // Notes are written to the scheduler, so to the people who staff every event.
+    const canSeeNotes = await hasOperationsAccess(ctx, user);
 
     const unconfirmedOnly = args.unconfirmedOnly ?? true;
     if (args.rangeEnd < args.rangeStart) {
@@ -345,9 +350,10 @@ export const listForAdminOverview = query({
           },
           sections: sectionStaffing(blocks, shifts, backupUserIds),
           traineeCount: shifts.filter(isTraineeShift).length,
-          responders: responses.map((response) =>
-            toResponsePerson(response, userByKey, imageByUserId, profiles),
-          ),
+          responders: responses.map((response) => {
+            const person = toResponsePerson(response, userByKey, imageByUserId, profiles);
+            return canSeeNotes ? person : { ...person, notes: undefined };
+          }),
           assignedCrew: assignedUserIds.map((userId) =>
             toUserSummary(userId, userByKey, imageByUserId, profiles),
           ),
@@ -416,10 +422,12 @@ export const getSummaryForEvent = query({
     v.null(),
   ),
   handler: async (ctx, args) => {
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
 
     const event = await ctx.db.get(args.eventId);
     if (!event) return null;
+    const canEdit = await canEditEventForUser(ctx, user, event);
     const [blocks, shifts] = await Promise.all([
       ctx.db
         .query("eventScheduleBlocks")
@@ -448,10 +456,17 @@ export const getSummaryForEvent = query({
     const imageByUserId = await buildUserProfileImageByUserId(ctx, responderUserIds, userByKey);
 
     const responders = responses
-      .map((response) => ({
-        ...toResponsePerson(response, userByKey, imageByUserId),
-        isAssigned: assignedUserIds.has(response.userId),
-      }))
+      .map((response) => {
+        const isAssigned = assignedUserIds.has(response.userId);
+        const person = toResponsePerson(response, userByKey, imageByUserId);
+        return {
+          ...person,
+          // The crew board shows everyone the notes of people on a shift. The rest
+          // were written to the scheduler and are on no crew screen.
+          notes: canEdit || isAssigned ? person.notes : undefined,
+          isAssigned,
+        };
+      })
       .sort((a, b) => {
         const priorityDiff =
           ASSIGNMENT_PRIORITY[a.responseStatus] - ASSIGNMENT_PRIORITY[b.responseStatus];

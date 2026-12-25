@@ -2,7 +2,13 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { requireArborInternalContext, requireAuth, findAuthUsersByIds } from "./lib/auth";
+import {
+  findAuthUsersByIds,
+  hasOperationsAccess,
+  requireArborInternalContext,
+  requireAuth,
+  type AuthUser,
+} from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
 import { isAlumniStatus, resolveUserStatus } from "./lib/userStatus";
@@ -15,7 +21,7 @@ import {
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
-import { requireEventEditAccess } from "./lib/eventAccess";
+import { canSeeInvoiceForUser, requireEventEditAccess } from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
@@ -1072,17 +1078,23 @@ async function patchTotalsFromStoredLines(ctx: MutationCtx, invoice: Doc<"invoic
   });
 }
 
+/**
+ * Assignable staff for every people picker. Pay rates come only for admins and
+ * Operations, who bill crew from them in the invoice editor.
+ */
 export const listManagers = query({
   args: {},
   handler: async (ctx) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     const orgContext = await requireArborInternalContext(ctx);
     const orgUserIds = await loadActiveOrgMemberUserIds(ctx, orgContext.organizationId);
     const userByKey = await findAuthUsersByIds(ctx, [...orgUserIds]);
     // Arbor staff quoting events need per-person Normal/Lead/Custom rates so
     // assigned leads bill at lead rate on the invoice (not only global Normal).
     const settings = await loadInvoiceCrewRateSettings(ctx);
-    const rateRows = await loadCompensationRatesByUserIds(ctx, orgUserIds);
+    const rateRows = (await hasOperationsAccess(ctx, user))
+      ? await loadCompensationRatesByUserIds(ctx, orgUserIds)
+      : [];
     const rateByUserId = new Map(
       rateRows.map((rate) => [
         rate.userId,
@@ -1275,10 +1287,11 @@ export const list = query({
 export const get = query({
   args: { id: v.id("invoices") },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
-    if (!invoice) return null;
+    // Null, not an error: the event page of a crew member's open tab asks for this.
+    if (!invoice || !(await canSeeInvoiceForUser(ctx, user, args.id))) return null;
     const lineItems = await ctx.db
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.id))
@@ -1497,6 +1510,17 @@ export const recordPublicQuoteView = mutation({
   },
 });
 
+/**
+ * Who may save a quote from the editor. It prices crew from the pay rates
+ * `listManagers` sends, and falls back to the default rate without them, so a
+ * save from anyone who doesn't get them would carry the wrong total.
+ */
+async function requireInvoiceEditor(ctx: MutationCtx, viewer: AuthUser) {
+  if (!(await hasOperationsAccess(ctx, viewer))) {
+    appError("INVOICE_EDIT_FORBIDDEN", "Only Operations and admins can edit invoices.");
+  }
+}
+
 export const createDraft = mutation({
   args: {
     issueDate: v.string(),
@@ -1526,9 +1550,10 @@ export const createDraft = mutation({
     lineItems: v.array(lineItemInput),
   },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.createDraft", async () => {
+    await requireInvoiceEditor(ctx, viewer);
     const publicApprovalToken = await generateUniquePublicApprovalToken(ctx);
     const normalizedTermsIds = normalizeTermsIds(args.termsIds);
     const totals = await computeTotals(
@@ -1636,6 +1661,7 @@ export const updateDraft = mutation({
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.updateDraft", async () => {
+    await requireInvoiceEditor(ctx, viewer);
     const existing = await ctx.db.get(args.id);
     if (!existing) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     const publicApprovalToken = existing.sourceEventRequestId

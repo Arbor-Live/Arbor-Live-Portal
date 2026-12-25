@@ -44,7 +44,7 @@ export function EventGroupDaysTab() {
   const [newDayDate, setNewDayDate] = useState("");
 
   if (!data) return null;
-  const { series, occurrences } = data;
+  const { series, occurrences, canEdit } = data;
   const multiDay = kind === "multi_day";
   const noun = groupDayNoun(kind);
   const nouns = groupDayNoun(kind, true);
@@ -186,9 +186,11 @@ export function EventGroupDaysTab() {
                           Detached
                         </span>
                       ) : null}
-                      <RowCell className="w-24" hideBelow="md">
-                        {formatUsd(row.costSummary.totalUsd)}
-                      </RowCell>
+                      {row.costSummary ? (
+                        <RowCell className="w-24" hideBelow="md">
+                          {formatUsd(row.costSummary.totalUsd)}
+                        </RowCell>
+                      ) : null}
                       <RowCell className="w-28">
                         <StatusPill tone={eventStatusBadgeTone(status)}>
                           {formatEventStatusLabel(status)}
@@ -203,79 +205,81 @@ export function EventGroupDaysTab() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <PlusIcon className="size-4 text-muted-foreground" aria-hidden />
-            {multiDay ? "Add or cancel days" : "Add or cancel occurrences"}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
-          {multiDay ? (
+      {canEdit ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <PlusIcon className="size-4 text-muted-foreground" aria-hidden />
+              {multiDay ? "Add or cancel days" : "Add or cancel occurrences"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            {multiDay ? (
+              <div className="space-y-2">
+                <Label id="group-add-day-label">Add a day</Label>
+                <div className="flex gap-2" role="group" aria-labelledby="group-add-day-label">
+                  <DatePickerField
+                    value={newDayDate}
+                    onChange={setNewDayDate}
+                    placeholder="Pick a date"
+                    className="flex-1"
+                  />
+                  <Button type="button" onClick={() => void handleAddDay()} disabled={!newDayDate}>
+                    Add day
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label htmlFor="group-add-occurrences">Add occurrences</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="group-add-occurrences"
+                    type="number"
+                    min={1}
+                    value={additionalCount}
+                    onChange={(event) => setAdditionalCount(event.target.value)}
+                  />
+                  <Button type="button" onClick={() => void handleAddOccurrences()}>
+                    Add
+                  </Button>
+                </div>
+                {series.academicSkipMode ? (
+                  <p className="text-xs text-muted-foreground">
+                    Skips Arbor closures and Stanford breaks
+                    {series.academicSkipMode === "breaks_and_finals" ? ", holidays, and finals" : " and holidays"}.
+                  </p>
+                ) : null}
+              </div>
+            )}
             <div className="space-y-2">
-              <Label id="group-add-day-label">Add a day</Label>
-              <div className="flex gap-2" role="group" aria-labelledby="group-add-day-label">
-                <DatePickerField
-                  value={newDayDate}
-                  onChange={setNewDayDate}
-                  placeholder="Pick a date"
-                  className="flex-1"
-                />
-                <Button type="button" onClick={() => void handleAddDay()} disabled={!newDayDate}>
-                  Add day
+              <Label id="group-cancel-from-label">Cancel from</Label>
+              <div className="flex gap-2" role="group" aria-labelledby="group-cancel-from-label">
+                <div className="min-w-0 flex-1">
+                  <SearchableSelect
+                    value={cancelFromIndex}
+                    onChange={setCancelFromIndex}
+                    options={occurrences.map((row, position) => ({
+                      value: String(row.occurrenceIndex ?? 0),
+                      label: `${groupDayLabel(kind, position)} · ${formatOccurrencePreview(row.startAt)}`,
+                    }))}
+                    placeholder={`Select ${noun}...`}
+                    emptyLabel={`Select ${noun}`}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!cancelFromIndex}
+                  onClick={() => void handleCancelFrom()}
+                >
+                  Cancel {nouns}
                 </Button>
               </div>
             </div>
-          ) : (
-            <div className="space-y-2">
-              <Label htmlFor="group-add-occurrences">Add occurrences</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="group-add-occurrences"
-                  type="number"
-                  min={1}
-                  value={additionalCount}
-                  onChange={(event) => setAdditionalCount(event.target.value)}
-                />
-                <Button type="button" onClick={() => void handleAddOccurrences()}>
-                  Add
-                </Button>
-              </div>
-              {series.academicSkipMode ? (
-                <p className="text-xs text-muted-foreground">
-                  Skips Arbor closures and Stanford breaks
-                  {series.academicSkipMode === "breaks_and_finals" ? ", holidays, and finals" : " and holidays"}.
-                </p>
-              ) : null}
-            </div>
-          )}
-          <div className="space-y-2">
-            <Label id="group-cancel-from-label">Cancel from</Label>
-            <div className="flex gap-2" role="group" aria-labelledby="group-cancel-from-label">
-              <div className="min-w-0 flex-1">
-                <SearchableSelect
-                  value={cancelFromIndex}
-                  onChange={setCancelFromIndex}
-                  options={occurrences.map((row, position) => ({
-                    value: String(row.occurrenceIndex ?? 0),
-                    label: `${groupDayLabel(kind, position)} · ${formatOccurrencePreview(row.startAt)}`,
-                  }))}
-                  placeholder={`Select ${noun}...`}
-                  emptyLabel={`Select ${noun}`}
-                />
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!cancelFromIndex}
-                onClick={() => void handleCancelFrom()}
-              >
-                Cancel {nouns}
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }

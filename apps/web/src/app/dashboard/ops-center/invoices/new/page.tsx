@@ -1,4 +1,5 @@
 import { InvoiceEditor } from "@/components/financial/invoice-editor";
+import { OperationsOrAdminGuard } from "@/components/org-context-guard";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -7,5 +8,9 @@ export const metadata: Metadata = {
 
 export default function NewInvoicePage() {
   const today = new Date().toISOString().slice(0, 10);
-  return <InvoiceEditor initialIssueDate={today} />;
+  return (
+    <OperationsOrAdminGuard>
+      <InvoiceEditor initialIssueDate={today} />
+    </OperationsOrAdminGuard>
+  );
 }

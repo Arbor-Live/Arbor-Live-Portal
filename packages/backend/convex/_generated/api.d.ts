@@ -217,6 +217,7 @@ import type * as lib_eventSeriesGeneration from "../lib/eventSeriesGeneration.js
 import type * as lib_eventSeriesPositions from "../lib/eventSeriesPositions.js";
 import type * as lib_eventStatus from "../lib/eventStatus.js";
 import type * as lib_eventTeams from "../lib/eventTeams.js";
+import type * as lib_eventViewer from "../lib/eventViewer.js";
 import type * as lib_eventVisibility from "../lib/eventVisibility.js";
 import type * as lib_globalRole from "../lib/globalRole.js";
 import type * as lib_globalSearch from "../lib/globalSearch.js";
@@ -583,6 +584,7 @@ declare const fullApi: ApiFromModules<{
   "lib/eventSeriesPositions": typeof lib_eventSeriesPositions;
   "lib/eventStatus": typeof lib_eventStatus;
   "lib/eventTeams": typeof lib_eventTeams;
+  "lib/eventViewer": typeof lib_eventViewer;
   "lib/eventVisibility": typeof lib_eventVisibility;
   "lib/globalRole": typeof lib_globalRole;
   "lib/globalSearch": typeof lib_globalSearch;

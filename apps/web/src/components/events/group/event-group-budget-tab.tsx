@@ -117,7 +117,7 @@ export function EventGroupBudgetTab({
     [invoices],
   );
 
-  if (!data || !series) return null;
+  if (!data?.costSummary || !series) return null;
   const { costSummary } = data;
   const multiDay = kind === "multi_day";
   const noun = groupDayNoun(kind);
@@ -126,7 +126,7 @@ export function EventGroupBudgetTab({
   // A void invoice bills nothing, so the booking can get a new quote.
   const hasLiveInvoice = Boolean(series.invoiceId) && !(multiDay && data.invoiceIsVoid);
   const quoteStart = bookingQuoteStart(data.occurrences, series.invoiceId);
-  // Admins and Operations edit every event; a booking's quote covers all its days.
+  // Admins and Operations edit every event, and work on its invoice.
   const canCreateQuote = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
 
   const onSaveCosts = costsForm.submitMutation(async (values) => {
@@ -173,9 +173,11 @@ export function EventGroupBudgetTab({
               <p className="text-sm">
                 Linked invoice: <span className="font-medium">{linkedInvoiceNumber}</span>
               </p>
-              <Button type="button" variant="outline" size="sm" asChild>
-                <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
-              </Button>
+              {canCreateQuote ? (
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
+                </Button>
+              ) : null}
               {!multiDay ? (
                 <>
                   <Button
@@ -245,26 +247,28 @@ export function EventGroupBudgetTab({
             </div>
           ) : (
             <div className="flex flex-wrap items-end gap-2">
-              <Button
-                type="button"
-                disabled={!viewer?.userId}
-                onClick={() => {
-                  const userId = viewer?.userId;
-                  if (!userId) return;
-                  void createDraftForSeries({
-                    seriesId: groupId,
-                    managerUserId: userId,
-                    managerName: shell?.account?.name ?? "Manager",
-                    managerEmail: shell?.account?.email ?? undefined,
-                  })
-                    .then((result) => router.push(`/dashboard/ops-center/invoices/${result.id}`))
-                    .catch((error) =>
-                      notify.error(getConvexErrorMessage(error, "Failed to create invoice.")),
-                    );
-                }}
-              >
-                Create invoice for series
-              </Button>
+              {canCreateQuote ? (
+                <Button
+                  type="button"
+                  disabled={!viewer?.userId}
+                  onClick={() => {
+                    const userId = viewer?.userId;
+                    if (!userId) return;
+                    void createDraftForSeries({
+                      seriesId: groupId,
+                      managerUserId: userId,
+                      managerName: shell?.account?.name ?? "Manager",
+                      managerEmail: shell?.account?.email ?? undefined,
+                    })
+                      .then((result) => router.push(`/dashboard/ops-center/invoices/${result.id}`))
+                      .catch((error) =>
+                        notify.error(getConvexErrorMessage(error, "Failed to create invoice.")),
+                      );
+                  }}
+                >
+                  Create invoice for series
+                </Button>
+              ) : null}
               <div
                 className="min-w-64 flex-1 space-y-2"
                 role="group"
