@@ -185,18 +185,29 @@ from the Studio's **Starting file** card:
   the building applies to every room in it unless a room has its own.
   Operations or an admin sets it, since it changes every show there.
 
-The file is used exactly like the built-in blueprint: its FX engines and their
-settings, desk setup (`cfg`, solo, talkback, meters, GPIO/MIDI/OSC) and bus and
-main processing ride into every download; the patch, names, DCAs, monitor
-buses, fader layers and vocal inserts are rebuilt from the riders as always.
+What the file brings: its FX engines and their settings, desk setup (`cfg`,
+solo, talkback, meters, GPIO/MIDI/OSC) and bus, main and matrix processing. An
+engine the house runs on a bus or the mains stays there and is never lent to a
+vocal (`reservedFxSlots`).
+
+What it must **not** bring: a house file is usually a console save from a real
+show, so its channels hold that night's gains, faders, sends and mutes.
+`blueprintFromStartingFile` swaps channels 1–32, preamps A.1–32 and the DCAs for
+Arbor's clean defaults, opens the mute groups, and clears channel safes and
+recall scopes before the riders are patched on. Channels 33–40 stay the file's
+(a host mic on a local input, talkback) unless one is fed from a stage-box
+socket. Talkback keeps the house's own wiring; the built-in file's is channel 40
+from local input 24.
 
 `checkStartingFile` (`starting-file.ts`) accepts only a full console snapshot
 (input sockets, all 40 channels, buses, DCAs, FX engines) and refuses a `.show`
 index or an X32 scene with a message saying what to upload instead. It runs in
 the browser before upload and again in `showTemplates.attach`; a file that
-fails is deleted, never stored. It also notes what the file lacks (no PCORR or
-DE-S2 engine, no WING Compact surface for the fader pages), and the build
-copes with each. Files live in Convex storage on `events.showTemplate` /
+fails is deleted, never stored, and only an upload from the last hour can be
+attached, so `attach` can't be pointed at a file that belongs to something else.
+It also notes what the file lacks (no PCORR or DE-S2 engine, nothing on the
+reverb return buses 13/14, no WING Compact surface for the fader pages, another
+snapshot format), and the build copes with each. Files live in Convex storage on `events.showTemplate` /
 `venues.showTemplate`; the download actions resolve event → venue chain →
 built-in (`showTemplates.effectiveStorageId`).
 

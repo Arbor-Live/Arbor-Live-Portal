@@ -6,6 +6,7 @@ import {
   buildShowPackage,
   checkStartingFile,
   fileStem,
+  loadStartingBlueprint,
   type PatchPlan,
   type ShowBandInput,
   type ShowTarget,
@@ -52,7 +53,7 @@ async function startingTemplate(
   if (!check?.ok) {
     return { warnings: ["The starting file couldn't be read, so Arbor's default was used."] };
   }
-  return { template: check.snap, warnings: [] };
+  return { template: loadStartingBlueprint(check.snap), warnings: [] };
 }
 
 /** Riders with inputs, in show order, as the show-file builders consume them. */

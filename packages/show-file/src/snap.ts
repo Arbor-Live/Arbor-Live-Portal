@@ -15,6 +15,7 @@ import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
 import { planVocalFx } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
+import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
 import type {
   EventPatchAllocation,
@@ -232,10 +233,18 @@ function applyProcessing(
  * Talkback is rig furniture, not content: it lives on its own channel strip
  * patched from the desk's **local** input 24, and `cfg.talk.assign` points the
  * talk key at it. Keep that fixed every build so a bill can never strand it.
+ * A house file that talks from another strip, or another local input, keeps its
+ * own wiring.
  */
 function pinTalkback(snap: WingSnap): void {
+  const assign = (snap.ae_data.cfg as { talk?: { assign?: unknown } } | undefined)?.talk?.assign;
+  if (typeof assign === "string" && assign !== `CH${TALKBACK_STRIP}`) return;
   const channel = snap.ae_data.ch[TALKBACK_STRIP];
   if (!channel) return;
+  if (channel.in?.conn?.grp === "LCL") {
+    channel.name = "TALKBACK";
+    return;
+  }
   channel.in = channel.in ?? {};
   channel.in.conn = {
     grp: "LCL",
@@ -354,7 +363,16 @@ function rebuildMonitorBuses(
       if (!bus) continue;
       const monitor = byBus.get(key);
       if (!monitor) {
-        buses[key] = { ...bus, name: "", col: 1, icon: 0, tags: "" };
+        // Nothing monitors here tonight, so an insert on it frees its engine too.
+        buses[key] = {
+          ...bus,
+          name: "",
+          col: 1,
+          icon: 0,
+          tags: "",
+          preins: { on: false, ins: "NONE" },
+          postins: { on: false, ins: "NONE" },
+        };
         continue;
       }
       buses[key] = {
@@ -461,14 +479,19 @@ function applyVocalFx(snap: WingSnap, allocation: EventPatchAllocation): void {
     channel.postins = { on: false, mode: "FX", ins: "NONE", w: 0 };
   }
 
-  // Read the blueprint's loaded engines (slot + model) — not hardcoded.
+  // Read the blueprint's loaded engines (slot + model) — not hardcoded. An
+  // engine already on a bus or the mains keeps its slot but is not on offer.
   const fx = snap.ae_data.fx ?? {};
+  const reserved = reservedFxSlots(snap.ae_data);
   const engines: BlueprintEngine[] = Object.entries(fx)
     .map(([slot, engine]) => ({
       slot: Number(slot),
       model: (engine as { mdl?: string }).mdl ?? "",
     }))
     .filter((engine) => engine.model && engine.model !== "NONE")
+    .map((engine) =>
+      reserved.has(engine.slot) ? { ...engine, model: `${engine.model} (in use)` } : engine,
+    )
     .sort((a, b) => a.slot - b.slot);
 
   const vocals = allocation.ports
@@ -509,8 +532,8 @@ function applyVocalFx(snap: WingSnap, allocation: EventPatchAllocation): void {
 /**
  * Blank every FX engine the rebuilt show never points at.
  *
- * An engine is kept only when a channel or bus insert still references its slot
- * (`ins: "FX5"`). The blueprint's spare PCORR and its unused amp sims are set
+ * An engine is kept only when an insert still references its slot
+ * (`ins: "FX5"`) — on a channel, a bus, an aux, a main or a matrix. The blueprint's spare PCORR and its unused amp sims are set
  * back to NONE, freeing the slot — and the DSP behind it — for the bill.
  */
 function clearUnusedFx(snap: WingSnap): void {
@@ -537,6 +560,9 @@ function clearUnusedFx(snap: WingSnap): void {
     | Record<string, { preins?: unknown; postins?: unknown }>
     | undefined;
   for (const bus of Object.values(buses ?? {})) scan(bus);
+  for (const group of [snap.ae_data.aux, snap.ae_data.main, snap.ae_data.mtx]) {
+    for (const holder of Object.values((group ?? {}) as Record<string, unknown>)) scan(holder);
+  }
 
   for (const [slot, engine] of Object.entries(fx)) {
     if (used.has(Number(slot))) continue;

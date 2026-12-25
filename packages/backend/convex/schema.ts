@@ -259,7 +259,9 @@ export const showTemplateValue = v.object({
   /** What `checkStartingFile` read off it, for the Studio to show. */
   summary: v.object({
     format: v.string(),
-    fxEngines: v.array(v.object({ slot: v.number(), model: v.string() })),
+    fxEngines: v.array(
+      v.object({ slot: v.number(), model: v.string(), reserved: v.optional(v.boolean()) }),
+    ),
     hasCompactSurface: v.boolean(),
     namedBuses: v.array(v.string()),
   }),

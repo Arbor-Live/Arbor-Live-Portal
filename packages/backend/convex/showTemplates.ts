@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { checkStartingFile } from "@arbor/show-file";
+import { MAX_STARTING_FILE_BYTES, checkStartingFile } from "@arbor/show-file";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -46,16 +46,15 @@ const info = (template: ShowTemplate) => ({
 /** Parent venues are a short chain; this only guards a cycle in bad data. */
 const MAX_VENUE_DEPTH = 8;
 
-async function venueChainTemplate(
-  ctx: QueryCtx,
-  venueId: Id<"venues"> | undefined,
-): Promise<{ venue: Doc<"venues">; template: ShowTemplate } | null> {
+/** The event's venue and the places it sits inside, nearest first. */
+async function venueChain(ctx: QueryCtx, venueId: Id<"venues"> | undefined): Promise<Doc<"venues">[]> {
+  const chain: Doc<"venues">[] = [];
   let current = venueId ? await ctx.db.get(venueId) : null;
-  for (let depth = 0; current && depth < MAX_VENUE_DEPTH; depth++) {
-    if (current.showTemplate) return { venue: current, template: current.showTemplate };
+  while (current && chain.length < MAX_VENUE_DEPTH) {
+    chain.push(current);
     current = current.parentId ? await ctx.db.get(current.parentId) : null;
   }
-  return null;
+  return chain;
 }
 
 /** Whether the viewer may set a venue's starting file (it affects every show there). */
@@ -69,15 +68,16 @@ export const forEvent = query({
   args: { eventId: v.id("events") },
   returns: v.object({
     source: v.union(v.literal("event"), v.literal("venue"), v.literal("builtin")),
-    event: v.union(v.null(), infoValue),
-    venue: v.union(
-      v.null(),
+    /** The file in use, or null for Arbor's built-in one. */
+    active: v.union(v.null(), infoValue),
+    /** The venue the file in use comes from, when it is a venue's. */
+    activeVenueName: v.union(v.null(), v.string()),
+    /** The venue and the places it sits inside, nearest first, with their own files. */
+    venues: v.array(
       v.object({
         venueId: v.id("venues"),
-        venueName: v.string(),
-        /** The venue (this one or a parent) whose file applies, if any. */
-        from: v.union(v.null(), v.object({ venueId: v.id("venues"), venueName: v.string() })),
-        template: v.union(v.null(), infoValue),
+        name: v.string(),
+        fileName: v.union(v.null(), v.string()),
       }),
     ),
     canSetVenue: v.boolean(),
@@ -86,22 +86,18 @@ export const forEvent = query({
     await requireArborInternalContext(ctx);
     const event = await ctx.db.get(args.eventId);
     if (!event) throw new Error("Event not found.");
-    const venueDoc = event.venueId ? await ctx.db.get(event.venueId) : null;
-    const inherited = await venueChainTemplate(ctx, event.venueId);
-    const source = event.showTemplate ? "event" : inherited ? "venue" : "builtin";
+    const chain = await venueChain(ctx, event.venueId);
+    const house = chain.find((venue) => venue.showTemplate);
+    const template = event.showTemplate ?? house?.showTemplate;
     return {
-      source,
-      event: event.showTemplate ? info(event.showTemplate) : null,
-      venue: venueDoc
-        ? {
-            venueId: venueDoc._id,
-            venueName: venueDoc.path || venueDoc.name,
-            from: inherited
-              ? { venueId: inherited.venue._id, venueName: inherited.venue.path || inherited.venue.name }
-              : null,
-            template: inherited ? info(inherited.template) : null,
-          }
-        : null,
+      source: event.showTemplate ? "event" : house ? "venue" : "builtin",
+      active: template ? info(template) : null,
+      activeVenueName: !event.showTemplate && house ? house.name : null,
+      venues: chain.map((venue) => ({
+        venueId: venue._id,
+        name: venue.name,
+        fileName: venue.showTemplate?.fileName ?? null,
+      })),
       canSetVenue: await canSetVenueTemplate(ctx),
     } as const;
   },
@@ -115,7 +111,8 @@ export const effectiveStorageId = internalQuery({
     const event = await ctx.db.get(args.eventId);
     if (!event) return null;
     if (event.showTemplate) return event.showTemplate.storageId;
-    return (await venueChainTemplate(ctx, event.venueId))?.template.storageId ?? null;
+    const chain = await venueChain(ctx, event.venueId);
+    return chain.find((venue) => venue.showTemplate)?.showTemplate?.storageId ?? null;
   },
 });
 
@@ -140,13 +137,29 @@ export const generateUploadUrl = mutation({
   },
 });
 
-export const checkCanSet = internalQuery({
-  args: { target: targetValue },
-  returns: v.union(v.null(), v.string()),
+/** An upload is attached right after it lands; anything older is not this upload. */
+const UPLOAD_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Whether the caller may set the target, and whether the stored file is a fresh
+ * upload. `attach` deletes files that fail its check, so it must never be
+ * pointed at an older file that belongs to something else.
+ */
+export const checkUpload = internalQuery({
+  args: { target: targetValue, storageId: v.id("_storage") },
+  returns: v.object({
+    uploadedByName: v.union(v.null(), v.string()),
+    upload: v.union(v.literal("ok"), v.literal("missing"), v.literal("too_big")),
+  }),
   handler: async (ctx, args) => {
     await assertCanSet(ctx, args.target);
     const user = await requireAuth(ctx);
-    return user.name?.trim() || null;
+    const file = await ctx.db.system.get(args.storageId);
+    const fresh = file !== null && Date.now() - file._creationTime < UPLOAD_WINDOW_MS;
+    return {
+      uploadedByName: user.name?.trim() || null,
+      upload: !fresh ? "missing" : file.size > MAX_STARTING_FILE_BYTES ? "too_big" : "ok",
+    } as const;
   },
 });
 
@@ -175,10 +188,20 @@ export const attach = action({
     v.object({ ok: v.literal(true), notes: v.array(v.string()) }),
     v.object({ ok: v.literal(false), error: v.string() }),
   ),
-  handler: async (ctx, args) => {
-    const uploadedByName = await ctx.runQuery(internal.showTemplates.checkCanSet, { target: args.target });
-    const blob = await ctx.storage.get(args.storageId);
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }> => {
+    const { uploadedByName, upload } = await ctx.runQuery(internal.showTemplates.checkUpload, {
+      target: args.target,
+      storageId: args.storageId,
+    });
+    const blob = upload === "missing" ? null : await ctx.storage.get(args.storageId);
     if (!blob) return { ok: false as const, error: "The upload didn't arrive. Try again." };
+    if (upload === "too_big") {
+      await ctx.storage.delete(args.storageId);
+      return { ok: false as const, error: "That file is too big to be a WING snapshot." };
+    }
     const check = checkStartingFile(await blob.text());
     if (!check.ok) {
       await ctx.storage.delete(args.storageId);

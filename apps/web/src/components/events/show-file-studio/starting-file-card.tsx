@@ -11,12 +11,15 @@ import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
 import { useAppDialog } from "@/components/ui/app-dialog";
 
-type Target = { kind: "event"; eventId: Id<"events"> } | { kind: "venue"; venueId: Id<"venues"> };
+type Target = (
+  | { kind: "event"; eventId: Id<"events"> }
+  | { kind: "venue"; venueId: Id<"venues"> }
+) & { name: string };
 
 /**
  * Which WING snapshot the show file is built on: this event's own, the
  * venue's (a room inherits its building's), or Arbor's built-in one. Says in
- * plain words what the file brings and what the riders still rebuild.
+ * plain words what the file brings and what starts clean.
  */
 export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; canEdit: boolean }) {
   const state = useQuery(api.showTemplates.forEvent, { eventId });
@@ -32,12 +35,13 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
     return <div className="border bg-card p-4 text-sm text-muted-foreground">Reading the starting file…</div>;
   }
 
-  const active =
-    state.source === "event" ? state.event : state.source === "venue" ? (state.venue?.template ?? null) : null;
-  const venue = state.venue;
-  const eventTarget: Target = { kind: "event", eventId };
-  const venueTarget: Target | null = venue ? { kind: "venue", venueId: venue.venueId } : null;
-  const venueOwnsFile = venue?.from?.venueId === venue?.venueId;
+  const { active, venues } = state;
+  const eventTarget: Target = { kind: "event", eventId, name: "this event" };
+  /** `name` is only for the screen; the server takes the ids. */
+  const idsOf = (target: Target) =>
+    target.kind === "event"
+      ? { kind: target.kind, eventId: target.eventId }
+      : { kind: target.kind, venueId: target.venueId };
 
   function pick(target: Target) {
     setPending(target);
@@ -53,7 +57,7 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
         notify.error(check.error);
         return;
       }
-      const url = await generateUploadUrl({ target });
+      const url = await generateUploadUrl({ target: idsOf(target) });
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -61,7 +65,7 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
       });
       if (!response.ok) throw new Error("Upload failed.");
       const { storageId } = (await response.json()) as { storageId: Id<"_storage"> };
-      const result = await attach({ target, storageId, fileName: file.name });
+      const result = await attach({ target: idsOf(target), storageId, fileName: file.name });
       if (!result.ok) {
         notify.error(result.error);
         return;
@@ -69,7 +73,7 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
       notify.success(
         target.kind === "event"
           ? `${file.name} is this event's starting file.`
-          : `${file.name} is now ${venue?.venueName ?? "the venue"}'s starting file.`,
+          : `${file.name} is now ${target.name}'s starting file.`,
       );
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Couldn't save the starting file."));
@@ -80,17 +84,17 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
 
   async function remove(target: Target) {
     const ok = await confirm({
-      title: target.kind === "event" ? "Stop using this event's starting file?" : `Remove ${venue?.venueName}'s starting file?`,
+      title: target.kind === "event" ? "Stop using this event's starting file?" : `Remove ${target.name}'s starting file?`,
       description:
         target.kind === "event"
           ? "The show file goes back to the venue's starting file, or Arbor's default."
-          : "Every show at this venue (and rooms inside it) goes back to Arbor's default, unless the event has its own.",
+          : "Every show here, and in the rooms inside it, goes back to the place above it or Arbor's default. Events with their own file keep it.",
       destructive: true,
       confirmLabel: "Remove file",
     });
     if (!ok) return;
     try {
-      await clear({ target });
+      await clear({ target: idsOf(target) });
       notify.success("Starting file removed.");
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Couldn't remove the starting file."));
@@ -119,12 +123,12 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
         <p className="text-sm" data-testid="starting-file-source">
           {state.source === "event" ? (
             <>
-              This event’s own <span className="font-medium">{state.event?.fileName}</span>
+              This event’s own <span className="font-medium">{active?.fileName}</span>
             </>
           ) : state.source === "venue" ? (
             <>
-              <span className="font-medium">{venue?.from?.venueName}</span>’s house file,{" "}
-              <span className="font-medium">{venue?.template?.fileName}</span>
+              <span className="font-medium">{state.activeVenueName}</span>’s house file,{" "}
+              <span className="font-medium">{active?.fileName}</span>
             </>
           ) : (
             "Arbor’s default WING setup"
@@ -140,12 +144,12 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
 
       <div className="space-y-2 px-4 py-3 text-xs text-muted-foreground">
         <p>
-          <span className="font-medium text-foreground">From the file:</span> FX engines and their settings,
-          desk setup (solo, talkback, meters), bus and main processing.
+          <span className="font-medium text-foreground">From the file:</span> effects and their settings, desk
+          setup (solo, talkback, meters), and the EQ on the mains and wedges.
         </p>
         <p>
-          <span className="font-medium text-foreground">Rebuilt from the riders:</span> the patch, channel
-          names, DCAs, monitor mixes, faders and vocal inserts.
+          <span className="font-medium text-foreground">Starts clean every time:</span> gains, faders, sends and
+          mutes. Nothing from the show it was saved on carries over; the riders fill in the patch.
         </p>
         {active && active.summary.fxEngines.length > 0 ? (
           <div className="flex flex-wrap gap-1 pt-1" aria-label="FX engines in the starting file">
@@ -165,31 +169,91 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
       </div>
 
       {canEdit ? (
-        <div className="flex flex-wrap gap-2 border-t px-4 py-3">
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => pick(eventTarget)}>
-            {state.event ? "Replace event file" : "Use a file for this event"}
-          </Button>
-          {state.event ? (
-            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void remove(eventTarget)}>
-              Remove
-            </Button>
-          ) : null}
-          {venueTarget && state.canSetVenue ? (
-            <>
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => pick(venueTarget)}>
-                {venueOwnsFile ? `Replace ${venue?.venueName}’s file` : `Set for ${venue?.venueName}`}
-              </Button>
-              {venueOwnsFile ? (
-                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void remove(venueTarget)}>
-                  Remove venue file
-                </Button>
-              ) : null}
-            </>
-          ) : null}
-          {venue && !state.canSetVenue ? (
-            <p className="w-full text-xs text-muted-foreground">Operations or an admin sets a venue’s house file.</p>
+        <div className="divide-y border-t text-sm">
+          <FileRow
+            label="This event only"
+            fileName={state.source === "event" ? (active?.fileName ?? null) : null}
+            empty={venues.length > 0 ? "Uses the venue’s" : "Uses Arbor’s default"}
+            busy={busy}
+            onPick={() => pick(eventTarget)}
+            onRemove={() => void remove(eventTarget)}
+          />
+          {state.canSetVenue
+            ? venues.map((venue, index) => {
+                const target: Target = { kind: "venue", venueId: venue.venueId, name: venue.name };
+                return (
+                  <FileRow
+                    key={venue.venueId}
+                    label={venue.name}
+                    hint={index === 0 ? "Every show here" : "Every show in the building"}
+                    fileName={venue.fileName}
+                    empty={index < venues.length - 1 ? "Uses the building’s" : "Uses Arbor’s default"}
+                    busy={busy}
+                    onPick={() => pick(target)}
+                    onRemove={() => void remove(target)}
+                  />
+                );
+              })
+            : null}
+          {venues.length > 0 && !state.canSetVenue ? (
+            <p className="px-4 py-2.5 text-xs text-muted-foreground">
+              Operations or an admin sets a venue’s house file.
+            </p>
           ) : null}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** One place a starting file can live, with what is there now. */
+function FileRow({
+  label,
+  hint,
+  fileName,
+  empty,
+  busy,
+  onPick,
+  onRemove,
+}: {
+  label: string;
+  hint?: string;
+  fileName: string | null;
+  /** What applies when this place has no file of its own. */
+  empty: string;
+  busy: boolean;
+  onPick: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 px-4 py-2.5" data-testid="starting-file-row">
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium" title={hint}>
+          {label}
+        </p>
+        <p className="truncate text-xs text-muted-foreground">{fileName ?? empty}</p>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        aria-label={`${fileName ? "Replace" : "Upload"} the starting file for ${label}`}
+        onClick={onPick}
+      >
+        {fileName ? "Replace" : "Upload"}
+      </Button>
+      {fileName ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          aria-label={`Remove the starting file for ${label}`}
+          onClick={onRemove}
+        >
+          Remove
+        </Button>
       ) : null}
     </div>
   );
