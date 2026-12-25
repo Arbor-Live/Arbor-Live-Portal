@@ -29,7 +29,7 @@ describe("editedGroupFields", () => {
         invoiceId: null,
         notes: "Tonight only",
       }),
-    ).toEqual(["title", "otherCostUsd", "startAt", "endAt", "invoiceId"]);
+    ).toEqual(["title", "otherCostUsd", "startAt", "endAt", "hostGroupId", "host", "invoiceId"]);
   });
 
   it("a booking's days keep their own title, times and costs but move together on status", () => {
@@ -57,6 +57,11 @@ describe("editedGroupFields", () => {
     expect(editedGroupFields("multi_day", { eventType: "Dry Rental" })).toEqual([
       "eventType",
       "rentalFulfillmentMode",
+    ]);
+    expect(editedGroupFields("multi_day", { invoiceId: "invoice-2" })).toEqual([
+      "hostGroupId",
+      "host",
+      "invoiceId",
     ]);
   });
 

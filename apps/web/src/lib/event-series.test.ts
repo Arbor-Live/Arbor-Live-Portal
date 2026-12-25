@@ -57,6 +57,14 @@ describe("groupSpreadLabels", () => {
     expect(promptFields(SERIES, { eventType: "Services Only" })).toEqual(["Event type"]);
   });
 
+  it("a fulfillment change does not send or list the event type", () => {
+    const saved: EventDraft = { ...SAVED, eventType: "Dry Hire" };
+    const draft: EventDraft = { ...saved, rentalFulfillmentMode: "will_call" };
+    const patch = buildEventUpdatePatch(draft, changedDraftKeys(draft, saved), OPTIONS);
+    expect(patch).toEqual({ rentalFulfillmentMode: "will_call" });
+    expect(groupSpreadLabels(SERIES, patch)).toEqual(["Fulfillment"]);
+  });
+
   it("asks on a booking only for what its days share", () => {
     expect(promptFields(BOOKING, { title: "Day 2", notes: "Tonight only" })).toEqual([]);
     expect(promptFields(BOOKING, { status: "ready", venueId: "venue-1" })).toEqual([

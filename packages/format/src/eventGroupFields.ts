@@ -56,6 +56,9 @@ const FOLLOWS: ReadonlyArray<readonly [GroupField, GroupField]> = [
   ["venueId", "venueName"],
   ["hostGroupId", "host"],
   ["eventType", "rentalFulfillmentMode"],
+  // The invoice's group is the primary host.
+  ["invoiceId", "hostGroupId"],
+  ["invoiceId", "host"],
 ];
 
 const GROUP_FIELD_LABELS: Record<GroupField, string> = {

@@ -265,3 +265,47 @@ test("an invoice change for the entire series gives every occurrence the invoice
   expect(series.invoiceId).toBe(invoiceId);
   expect(series.hostGroupId).toBe(hostGroupId);
 });
+
+test("a new primary host for the entire series is dropped from each occurrence's co-hosts", async () => {
+  const t = makeTest();
+  const staff = await arborAdmin(t);
+  const { seriesId, eventIds } = await seedWeeklySeries(staff);
+  const [coHost, otherCoHost] = await t.run(async (ctx) => {
+    const ids = [];
+    for (const name of ["Dorm council", "Music club"]) {
+      ids.push(
+        await ctx.db.insert("invoiceGroups", {
+          name,
+          type: "house",
+          active: true,
+          createdAt: NOW,
+          updatedAt: NOW,
+        }),
+      );
+    }
+    return ids as [Id<"invoiceGroups">, Id<"invoiceGroups">];
+  });
+  await staff.mutation(api.events.update, {
+    id: eventIds[1]!,
+    additionalHostGroupIds: [coHost, otherCoHost],
+    editScope: "future",
+  });
+
+  await staff.mutation(api.events.update, {
+    id: eventIds[0]!,
+    hostGroupId: coHost,
+    editScope: "all",
+  });
+
+  const rows = await occurrences(t, eventIds);
+  expect(rows.map((row) => row.hostGroupId)).toEqual(Array(4).fill(coHost));
+  expect(rows.map((row) => row.additionalHostGroupIds)).toEqual([
+    undefined,
+    [otherCoHost],
+    [otherCoHost],
+    [otherCoHost],
+  ]);
+  const series = await seriesOf(t, seriesId);
+  expect(series.hostGroupId).toBe(coHost);
+  expect(series.additionalHostGroupIds).toEqual([otherCoHost]);
+});

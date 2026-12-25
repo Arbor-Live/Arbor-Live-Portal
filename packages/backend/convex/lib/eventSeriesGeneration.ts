@@ -605,7 +605,8 @@ export function buildSharedDayPatchFromGroup(group: Doc<"eventSeries">): Partial
 /**
  * Copy `fields` (the shared ones by default) from `source` onto `target`,
  * dropping any the source doesn't have (for `replace`, so a cleared venue or
- * lead clears everywhere).
+ * lead clears everywhere). The target keeps its own co-hosts unless they are
+ * copied, minus one that is now its primary host.
  */
 export function withSharedDayFields<T extends Partial<TemplateDayFields>>(
   target: T,
@@ -617,6 +618,12 @@ export function withSharedDayFields<T extends Partial<TemplateDayFields>>(
     const value = source[field];
     if (value === undefined) delete next[field];
     else Object.assign(next, { [field]: value });
+  }
+  const coHosts: readonly Id<"invoiceGroups">[] = next.additionalHostGroupIds ?? [];
+  const otherHosts = coHosts.filter((id) => id !== next.hostGroupId);
+  if (otherHosts.length === 0) delete next.additionalHostGroupIds;
+  else if (otherHosts.length < coHosts.length) {
+    Object.assign(next, { additionalHostGroupIds: otherHosts });
   }
   return next;
 }

@@ -320,11 +320,12 @@ export function buildEventUpdatePatch(
   if (changed.has("venueId")) {
     patch.venueId = draft.venueId ? (draft.venueId as Id<"venues">) : null;
   }
-  if (changed.has("eventType") || changed.has("rentalFulfillmentMode")) {
-    patch.eventType = draft.eventType;
-    if (RENTAL_EVENT_TYPES.includes(draft.eventType)) {
-      patch.rentalFulfillmentMode = draft.rentalFulfillmentMode;
-    }
+  if (changed.has("eventType")) patch.eventType = draft.eventType;
+  if (
+    (changed.has("eventType") || changed.has("rentalFulfillmentMode")) &&
+    RENTAL_EVENT_TYPES.includes(draft.eventType)
+  ) {
+    patch.rentalFulfillmentMode = draft.rentalFulfillmentMode;
   }
   if (changed.has("teamsInterested")) patch.teamsInterested = draft.teamsInterested;
   // With an invoice linked, the invoice's group is the primary host.

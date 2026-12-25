@@ -61,7 +61,6 @@ import { resolveVenueLink } from "./lib/venues";
 import {
   resolveAdditionalHostGroupIds,
   resolveEventPrimaryHostLink,
-  syncLinkedEventsPrimaryHostFromInvoice,
 } from "./lib/hostOrgs";
 import { buildUserProfileImageByUserId } from "./lib/userProfileImage";
 import {
@@ -923,10 +922,6 @@ export const update = mutation({
           scope,
           now,
         );
-        // The invoice's group is the primary host of every occurrence it bills.
-        if (!multiDayGroup && nextInvoiceId) {
-          await syncLinkedEventsPrimaryHostFromInvoice(ctx, nextInvoiceId);
-        }
       }
     } else {
       await ctx.db.patch(args.id, {
