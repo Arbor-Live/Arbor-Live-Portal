@@ -8123,3 +8123,265 @@ export const generateRingThumbnailUploadUrl = mutation({
     return { uploadUrl: await ctx.storage.generateUploadUrl() };
   },
 });
+
+/**
+ * Test-only: an event staff have planned but not billed. It has a host with
+ * one billing contact, a staffed-open Run of Show (setup and show sections,
+ * one open crew slot on setup), one pull-list row, and, when a band is given,
+ * a priced headliner. `days: 2` makes a multi-day booking whose invoice is
+ * gone, so its Budget tab offers to create one.
+ */
+export const seedEventReadyToQuote = mutation({
+  args: {
+    title: v.string(),
+    days: v.optional(v.union(v.literal(1), v.literal(2))),
+    bandOrganizationId: v.optional(v.string()),
+    /** Shared by events seeded in the same test, so their quotes bill one host. */
+    hostName: v.optional(v.string()),
+  },
+  returns: v.object({
+    eventIds: v.array(v.id("events")),
+    groupId: v.union(v.id("eventSeries"), v.null()),
+    hostName: v.string(),
+    contactEmail: v.string(),
+    gearName: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const hostName = args.hostName?.trim() || `${args.title} Host`;
+    const contactEmail = "e2e-quote-contact@example.com";
+    const normalizedName = hostName.toLowerCase().replace(/\s+/g, " ");
+    const existingHost = await ctx.db
+      .query("invoiceGroups")
+      .withIndex("by_normalizedName", (q) => q.eq("normalizedName", normalizedName))
+      .first();
+    const hostGroupId =
+      existingHost?._id ??
+      (await ctx.db.insert("invoiceGroups", {
+        name: hostName,
+        normalizedName,
+        type: "vso",
+        equipmentPricingMode: "subsidized",
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+        lastUsedAt: now,
+      }));
+    if (!existingHost) {
+      await ctx.db.insert("invoiceContacts", {
+        groupId: hostGroupId,
+        firstName: "Jordan",
+        lastName: "Rivera",
+        email: contactEmail,
+        phone: "650-555-0100",
+        active: true,
+        lastUsedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const gearName = `${args.title} Speaker`;
+    const typeId = await ctx.db.insert("inventoryTypes", {
+      name: gearName,
+      category: "speakers",
+      model: "E2E-12",
+      subsidizedRentalPriceUsd: 20,
+      nonSubsidizedRentalPriceUsd: 40,
+      manualUrls: [],
+      capabilities: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const dayCount = args.days ?? 1;
+    const windows = Array.from({ length: dayCount }, (_, index) => futureEventWindow(24 + index));
+    const groupId =
+      dayCount > 1
+        ? await ctx.db.insert("eventSeries", {
+            kind: "multi_day",
+            title: args.title,
+            status: "active",
+            anchorStartAt: windows[0]!.startAt,
+            anchorEndAt: windows[0]!.endAt,
+            timezone: "America/Los_Angeles",
+            requiresShowWindow: true,
+            venueName: "E2E Quote Venue",
+            eventType: "Crewed Event",
+            hostGroupId,
+            host: hostName,
+            createdAt: now,
+            updatedAt: now,
+          })
+        : null;
+
+    const eventIds: Id<"events">[] = [];
+    for (const [index, window] of windows.entries()) {
+      const eventId = await ctx.db.insert("events", {
+        title: dayCount > 1 ? `${args.title} — Day ${index + 1}` : args.title,
+        status: "tentative",
+        visibility: "internal",
+        publicToken: makeToken(),
+        startAt: window.startAt,
+        endAt: window.endAt,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: true,
+        venueName: "E2E Quote Venue",
+        eventType: "Crewed Event",
+        hostGroupId,
+        host: hostName,
+        ...(groupId ? { seriesId: groupId, occurrenceIndex: index } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+      eventIds.push(eventId);
+      const setupId = await ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType: "setup",
+        label: "Setup",
+        dayIndex: 0,
+        startsAt: window.startAt - 2 * hour,
+        endsAt: window.startAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType: "show",
+        label: "Show",
+        dayIndex: 0,
+        startsAt: window.startAt,
+        endsAt: window.endAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventCrewShifts", {
+        eventId,
+        scheduleBlockId: setupId,
+        role: "Sound",
+        startsAt: window.startAt - 2 * hour,
+        endsAt: window.startAt,
+        hours: 2,
+        estimatedHourlyRateUsd: 25,
+        postedToExpense: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventPullListItems", {
+        eventId,
+        lineKind: "type",
+        typeId,
+        label: gearName,
+        quantityRequired: 2,
+        quantityPulled: 0,
+        quantityCheckedOut: 0,
+        source: "manual",
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (args.bandOrganizationId && index === 0) {
+        const needId = await ctx.db.insert("eventArtistNeeds", {
+          eventId,
+          sortOrder: 0,
+          label: "Headliner",
+          artistTypes: ["band"],
+          status: "open",
+          price: { pricingMode: "fixed_total", totalUsd: 500 },
+          createdAt: now,
+          updatedAt: now,
+        });
+        await ctx.db.insert("eventBandParticipations", {
+          eventId,
+          organizationId: args.bandOrganizationId,
+          role: "headliner",
+          needId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await syncEventBandsCost(ctx, eventId);
+      }
+    }
+    return { eventIds, groupId, hostName, contactEmail, gearName };
+  },
+});
+
+/** Test-only: how an event is billed, and the lines its primary invoice has saved. */
+export const getEventBillingState = query({
+  args: { eventId: v.id("events") },
+  returns: v.object({
+    invoiceId: v.union(v.id("invoices"), v.null()),
+    groupId: v.union(v.id("eventSeries"), v.null()),
+    extraInvoiceIds: v.array(v.id("invoices")),
+    invoice: v.union(
+      v.null(),
+      v.object({
+        invoiceNumber: v.string(),
+        clientGroupName: v.union(v.string(), v.null()),
+        clientEmail: v.union(v.string(), v.null()),
+        dueDate: v.union(v.string(), v.null()),
+        totalUsd: v.number(),
+        linkedEventIds: v.array(v.id("events")),
+      }),
+    ),
+    lines: v.array(
+      v.object({
+        section: v.string(),
+        label: v.string(),
+        quantity: v.number(),
+        amountUsd: v.number(),
+        crewSource: v.union(v.string(), v.null()),
+      }),
+    ),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const event = await ctx.db.get(args.eventId);
+    if (!event) throw new Error("Event not found.");
+    const invoice = event.invoiceId ? await ctx.db.get(event.invoiceId) : null;
+    const extras = await ctx.db
+      .query("eventInvoiceLinks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(20);
+    const lines = invoice
+      ? await ctx.db
+          .query("invoiceLineItems")
+          .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
+          .take(200)
+      : [];
+    const linkedEvents = invoice
+      ? await ctx.db
+          .query("events")
+          .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoice._id))
+          .take(50)
+      : [];
+    return {
+      invoiceId: invoice?._id ?? null,
+      groupId: event.seriesId ?? null,
+      extraInvoiceIds: extras.map((link) => link.invoiceId),
+      invoice: invoice
+        ? {
+            invoiceNumber: invoice.invoiceNumber,
+            clientGroupName: invoice.clientGroupName ?? null,
+            clientEmail: invoice.clientEmail ?? null,
+            dueDate: invoice.dueDate ?? null,
+            totalUsd: invoice.totalUsd,
+            linkedEventIds: linkedEvents
+              .sort((a, b) => a.startAt - b.startAt)
+              .map((linked) => linked._id),
+          }
+        : null,
+      lines: lines.map((line) => ({
+        section: line.section,
+        label: line.label,
+        quantity: line.quantity,
+        amountUsd: line.amountUsd,
+        crewSource: line.crewSource ?? null,
+      })),
+    };
+  },
+});
