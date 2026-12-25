@@ -23,7 +23,12 @@ export const MAX_REPLY_CHARS = 10_000;
 const COUNTER_FROM = 8_000;
 const DRAFT_SAVE_MS = 400;
 
-type SavedDraft = { body: string; cc: DraftRecipient[]; typing: string };
+/**
+ * `requestId` is the send attempt this draft belongs to. It is kept with the
+ * draft so a send still in flight when the composer closes is retried under the
+ * same id, and the backend queues it once.
+ */
+type SavedDraft = { body: string; cc: DraftRecipient[]; typing: string; requestId?: string };
 
 function draftKey(record: BookingMessagesRecord) {
   const [kind, id] = Object.entries(record)[0]!;
@@ -51,6 +56,7 @@ function loadDraft(key: string): SavedDraft | null {
       body: typeof parsed.body === "string" ? parsed.body : "",
       cc: Array.isArray(parsed.cc) ? parsed.cc.filter(isDraftRecipient) : [],
       typing: typeof parsed.typing === "string" ? parsed.typing : "",
+      requestId: typeof parsed.requestId === "string" && parsed.requestId ? parsed.requestId : undefined,
     };
   } catch {
     return null;
@@ -67,6 +73,18 @@ function saveDraft(key: string, draft: SavedDraft) {
   } catch {
     // Private windows and blocked storage just don't keep drafts.
   }
+}
+
+/**
+ * Clear the saved draft once its send went through, unless it has been edited
+ * since: another composer on the same booking may have saved newer text.
+ */
+function clearSentDraft(key: string, sent: { body: string; requestId: string }) {
+  const stored = loadDraft(key);
+  if (!stored) return;
+  if (stored.requestId && stored.requestId !== sent.requestId) return;
+  if (stored.body !== sent.body) return;
+  saveDraft(key, { body: "", cc: [], typing: "" });
 }
 
 function dedupe(recipients: DraftRecipient[]) {
@@ -140,17 +158,33 @@ export function ReplyComposer(props: {
   const [attachQuote, setAttachQuote] = useState(false);
   const [sending, setSending] = useState(false);
   // One id per attempt: a double click or a retry after a dropped connection queues one email.
-  const [clientRequestId, setClientRequestId] = useState(() => crypto.randomUUID());
+  const [clientRequestId, setClientRequestId] = useState(() => initial?.requestId ?? crypto.randomUUID());
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const ccLabelId = useId();
   const ccHelpId = useId();
   const bodyId = `${props.idPrefix}-body`;
   const ccId = `${props.idPrefix}-cc`;
 
+  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId });
+  const dirty = useRef(false);
+
   useEffect(() => {
-    const timer = window.setTimeout(() => saveDraft(key, { body, cc, typing }), DRAFT_SAVE_MS);
+    latest.current = { body, cc, typing, requestId: clientRequestId };
+    dirty.current = true;
+    const timer = window.setTimeout(() => {
+      dirty.current = false;
+      saveDraft(key, latest.current);
+    }, DRAFT_SAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, body, cc, typing]);
+  }, [key, body, cc, typing, clientRequestId]);
+
+  // Switching conversations unmounts the composer: keep what was typed in the last moment.
+  useEffect(
+    () => () => {
+      if (dirty.current) saveDraft(key, latest.current);
+    },
+    [key],
+  );
 
   const invalid = cc.filter((recipient) => !recipient.valid);
   const added = new Set(cc.filter((r) => r.valid).map((r) => r.email));
@@ -201,12 +235,12 @@ export function ReplyComposer(props: {
         clientRequestId,
         ...sendAs,
       });
+      clearSentDraft(key, { body, requestId: clientRequestId });
       setClientRequestId(crypto.randomUUID());
       setBody("");
       setCc([]);
       setTyping("");
       setAttachQuote(false);
-      saveDraft(key, { body: "", cc: [], typing: "" });
       notify.success(
         all.length > 0
           ? `Reply on its way to ${recipientLabel(props.client)} and ${all.length} more.`

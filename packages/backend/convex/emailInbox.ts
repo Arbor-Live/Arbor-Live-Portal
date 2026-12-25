@@ -38,6 +38,8 @@ const SNIPPET_CHARS = 160;
 const UNMATCHED_LIMIT = 50;
 /** The viewer's own follows read to decide "Mine". */
 const FOLLOW_LIMIT = 500;
+/** Events the viewer manages, read to count their quotes' conversations as "Mine". */
+const MANAGED_EVENT_LIMIT = 500;
 
 type ThreadDocs = {
   request: Doc<"eventRequests"> | null;
@@ -104,21 +106,46 @@ async function readAtFor(ctx: QueryCtx, userId: string, threadId: Id<"emailThrea
   return row?.readAt ?? null;
 }
 
-/** New mail from outside Arbor Live the viewer hasn't opened since it arrived. */
-function isUnread(latest: Doc<"emailMessages">, fromTeam: boolean, readAt: number | null) {
-  return !fromTeam && (readAt === null || readAt < latest.receivedAt);
+/**
+ * When the viewer could first have seen `message`: its send time, or when it was
+ * stored if that was later (inbound mail fetched on a retry keeps the time the
+ * client sent it, which can be before someone last opened the conversation).
+ */
+function seenFrom(message: Doc<"emailMessages">) {
+  return Math.max(message.receivedAt, message._creationTime);
 }
 
+/** New mail from outside Arbor Live the viewer hasn't opened since it arrived. */
+function isUnread(latest: Doc<"emailMessages">, fromTeam: boolean, readAt: number | null) {
+  return !fromTeam && (readAt === null || readAt < seenFrom(latest));
+}
+
+/**
+ * The records the viewer follows, plus the quotes of the events they follow or
+ * manage: a conversation keeps one event of its booking, and following or
+ * running any other day of it still makes the conversation theirs.
+ */
 async function myFollowedIds(ctx: QueryCtx, userId: string) {
   const rows = await ctx.db
     .query("bookingFollows")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
     .take(FOLLOW_LIMIT);
-  return new Set<string>(
+  const ids = new Set<string>(
     rows.map((row) =>
       row.kind === "request" ? row.requestId : row.kind === "invoice" ? row.invoiceId : row.eventId,
     ),
   );
+  const followedEvents = await Promise.all(
+    rows.flatMap((row) => (row.kind === "event" ? [ctx.db.get(row.eventId)] : [])),
+  );
+  const managed = await ctx.db
+    .query("events")
+    .withIndex("by_eventManagerUserId", (q) => q.eq("eventManagerUserId", userId))
+    .take(MANAGED_EVENT_LIMIT);
+  for (const event of [...followedEvents, ...managed]) {
+    if (event?.invoiceId) ids.add(event.invoiceId);
+  }
+  return ids;
 }
 
 function isMine(docs: ThreadDocs, thread: Doc<"emailThreads">, userId: string, followed: Set<string>) {
@@ -359,8 +386,10 @@ export const markRead = mutation({
       .query("emailThreadReads")
       .withIndex("by_userId_and_threadId", (q) => q.eq("userId", userId).eq("threadId", thread._id))
       .unique();
-    if (existing && existing.readAt >= thread.lastMessageAt) return { threadId: thread._id };
-    const readAt = Math.max(Date.now(), thread.lastMessageAt);
+    const latest = await latestMessage(ctx, thread._id);
+    const seen = latest ? seenFrom(latest) : thread.lastMessageAt;
+    if (existing && existing.readAt >= Math.max(seen, thread.lastMessageAt)) return { threadId: thread._id };
+    const readAt = Math.max(Date.now(), seen, thread.lastMessageAt);
     if (existing) await ctx.db.patch(existing._id, { readAt });
     else await ctx.db.insert("emailThreadReads", { userId, threadId: thread._id, readAt });
     return { threadId: thread._id };

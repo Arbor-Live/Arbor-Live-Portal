@@ -75,7 +75,12 @@ export function bookingDirectory(input: {
     return { email, ...(name ? { name } : {}), role: roleOf(email) };
   }
 
-  return { describe, standing };
+  /** Arbor Live's own: a booking address or anything else on the inbound domain. */
+  function isOurs(email: string) {
+    return email === sender || Boolean(parseBookingAddress(email)) || email.endsWith(ourDomain);
+  }
+
+  return { describe, standing, isOurs };
 }
 
 /**
@@ -101,7 +106,8 @@ export function threadPeople(
       const email = normalizePlainAddress(raw);
       if (!email || seen.has(email)) continue;
       seen.add(email);
-      if (email === to || directory.standing.has(email)) continue;
+      // Our own addresses never come up as people, even one saved as a client contact.
+      if (email === to || directory.standing.has(email) || directory.isOurs(email)) continue;
       const person = directory.describe(email);
       if (person.role === "booking" || person.role === "team") continue;
       people.push(person);

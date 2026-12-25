@@ -9178,7 +9178,9 @@ export const seedEmailInbox = mutation({
       const threads = new Set<Id<"emailThreads">>();
       for (const row of rows) {
         if (!row.resendEmailId.startsWith("seed_")) continue;
-        if (row.threadId) threads.add(row.threadId);
+        // Unmatched mail is seeded with no thread; one it was filed onto since is someone
+        // else's booking, so only the threads the seeder made go.
+        if (row.threadId && !row.resendEmailId.startsWith("seed_unmatched_")) threads.add(row.threadId);
         await ctx.db.delete(row._id);
       }
       for (const threadId of threads) {

@@ -142,7 +142,9 @@ from there (see [Staff replies](#staff-replies)).
   and has exactly one live booking gets it filed there. A booking is a request,
   or a quote made without one. It is live when it has an event that is upcoming
   or ended in the last 7 days, or, with no events yet, it is an unconverted
-  request or unpaid quote from the last 180 days. Our own addresses (the shared
+  request or unpaid quote from the last 180 days. A sender with more requests
+  or quotes than one look reads (20 of each) stays Unmatched, since an unread
+  one could be live too. Our own addresses (the shared
   inbox, the bookings sender, anything on the inbound domain) are never matched
   this way (`matchedBy: "sender"`,
   [`lib/emailSenderMatch.ts`](../packages/backend/convex/lib/emailSenderMatch.ts)).
@@ -171,7 +173,8 @@ from there (see [Staff replies](#staff-replies)).
   that no event is on any more keeps its conversation. So each client keeps
   their own conversation and replies. Merging can't be undone, so when in doubt the
   threads stay apart. A read mark survives
-  only for someone who had read both threads (the earlier one wins), so mail
+  only for someone who had read both threads: if they had seen everything in
+  each, the merged thread stays read; otherwise the earlier mark wins, so mail
   they never saw shows as new. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
   notification's current thread). It runs when `eventRequests.convertToEvent`,
@@ -182,8 +185,9 @@ from there (see [Staff replies](#staff-replies)).
   replies to a thread by header, and once
   over existing data (`migrations:mergeSplitBookingThreads`). Opening a thread
   in the inbox merges it too (`emailInbox.markRead` returns the thread it now
-  lives on, and the inbox follows it). A thread with more than 100 messages or
-  booking emails finishes in a scheduled `emailThreadMerge.continueMerge`
+  lives on, and the inbox follows it, even mid-merge). A merge moves at most
+  100 messages and about 4 MB of them per mutation, across every thread it
+  folds in; the rest, or more than 100 booking emails, finishes in a scheduled `emailThreadMerge.continueMerge`
   (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
   each batch. Meanwhile the inbox lists and counts only the thread it merges
   into, and a link to the emptying thread opens that one.
@@ -305,12 +309,16 @@ box as the booking's Email card
   the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager, and not from
   the inbound domain.
 - **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
-  newest email arrived after the viewer last opened it. Opening the
+  newest email arrived after the viewer last opened it. "Arrived" is the later
+  of its send time and when it was stored, so mail fetched late on a retry
+  still shows as new. Opening the
   conversation in the inbox or on any booking page calls `markRead` (no write
   when nothing is new); "Mark unread" deletes the row. The sidebar badge is
   `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).
 - **Mine.** The viewer is the quote's manager, the request's assignee, the
-  event's manager, or follows the request, quote or event.
+  event's manager, or follows the request, quote or event. Following or
+  managing any event on the booking's quote counts, not just the one the
+  thread keeps.
 - **Views and search** filter the loaded rows on the client, so the tab counts
   always match. View, open thread and unmatched email live in the URL
   (`?view=`, `?thread=`, `?email=`). Keys: `j`/`k` move, `r` reply, `/` search,

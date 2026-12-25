@@ -128,6 +128,47 @@ describe("emailInbox.listThreads", () => {
     expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.mine).toBe(true);
   });
 
+  it("shows mail fetched late as unread, even when it was sent before the last open", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const { as } = await opsViewer(t);
+    const [row] = (await as.query(api.emailInbox.listThreads, {})).threads;
+    await as.mutation(api.emailInbox.markRead, { threadId: row!.threadId });
+    const openedAt = Date.now() - 1_000;
+    await t.run(async (ctx) => {
+      const read = await ctx.db.query("emailThreadReads").first();
+      await ctx.db.patch(read!._id, { readAt: openedAt });
+    });
+
+    // Sent before that open, stored after it (a fetch that had to be retried).
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ resendEmailId: "re_2", messageId: "m2@client.test", receivedAt: openedAt - 1_000 }),
+    );
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+
+    await as.mutation(api.emailInbox.markRead, { threadId: row!.threadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+  });
+
+  it("calls a booking Mine for whoever follows or runs any of its days", async () => {
+    const t = makeTest();
+    const ids = await seedBooking(t);
+    const otherDay = await seedEvent(t, { invoiceId: ids.invoiceId, sourceEventRequestId: ids.requestId });
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const { user, as } = await opsViewer(t);
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.mine).toBe(false);
+
+    await as.mutation(api.bookingFollows.follow, { target: { kind: "event", eventId: otherDay } });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.mine).toBe(true);
+
+    await as.mutation(api.bookingFollows.unfollow, { target: { kind: "event", eventId: otherDay } });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.mine).toBe(false);
+    await t.run((ctx) => ctx.db.patch(otherDay, { eventManagerUserId: user._id }));
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.mine).toBe(true);
+  });
+
   it("is only for Operations and admins", async () => {
     const t = makeTest();
     const user = await createUser(t, { email: "crew@arbor.st" });

@@ -30,7 +30,10 @@ export function parseRecipient(text: string): ParsedRecipient | null {
   const raw = text.trim();
   if (!raw) return null;
   const bracketed = raw.match(/^([\s\S]*?)<([^<>]*)>$/);
-  const name = bracketed?.[1]!.trim().replace(/^"([\s\S]*)"$/, "$1").trim();
+  const name = bracketed?.[1]!
+    .trim()
+    .replace(/^"([\s\S]*)"$/, (_, quoted: string) => quoted.replace(/\\(.)/g, "$1"))
+    .trim();
   const address = (bracketed ? bracketed[2]! : raw).trim().replace(/^mailto:/i, "");
   const valid = isValidEmail(address);
   return {
@@ -45,8 +48,14 @@ function inOpenBracket(text: string) {
   return text.lastIndexOf("<") > text.lastIndexOf(">");
 }
 
+/** An odd number of quotes so far, not counting escaped ones (`\"`). */
 function inOpenQuote(text: string) {
-  return (text.match(/"/g)?.length ?? 0) % 2 === 1;
+  let open = false;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === '"') open = !open;
+  }
+  return open;
 }
 
 function isSeparator(char: string) {

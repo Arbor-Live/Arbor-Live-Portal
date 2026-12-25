@@ -108,12 +108,23 @@ export async function bookingsForSender(
   now: number,
   limit = SENDER_SCAN_LIMIT,
 ): Promise<SenderBooking[]> {
+  return (await scanSender(ctx, fromEmail, now, limit)).bookings;
+}
+
+/** `complete` is false when the sender has more records than were read. */
+async function scanSender(
+  ctx: QueryCtx | MutationCtx,
+  fromEmail: string,
+  now: number,
+  limit: number,
+): Promise<{ bookings: SenderBooking[]; complete: boolean }> {
   const address = normalizePlainAddress(fromEmail);
-  if (!address || isTeamAddress(address)) return [];
+  if (!address || isTeamAddress(address)) return { bookings: [], complete: true };
   const spellings = [...new Set([address, fromEmail.trim()])];
 
   const requests = new Map<string, Doc<"eventRequests">>();
   const invoices = new Map<string, Doc<"invoices">>();
+  let complete = true;
   for (const email of spellings) {
     const [requestRows, invoiceRows] = await Promise.all([
       ctx.db
@@ -127,6 +138,7 @@ export async function bookingsForSender(
         .order("desc")
         .take(limit),
     ]);
+    if (requestRows.length === limit || invoiceRows.length === limit) complete = false;
     for (const row of requestRows) requests.set(row._id, row);
     for (const row of invoiceRows) invoices.set(row._id, row);
   }
@@ -140,15 +152,21 @@ export async function bookingsForSender(
     const booking = await standaloneQuoteBooking(ctx, invoice, now);
     if (booking) bookings.push(booking);
   }
-  return bookings.sort((a, b) => Number(b.live) - Number(a.live) || b.createdAt - a.createdAt);
+  bookings.sort((a, b) => Number(b.live) - Number(a.live) || b.createdAt - a.createdAt);
+  return { bookings, complete };
 }
 
-/** The sender's one live booking, or null when they have none or several. */
+/**
+ * The sender's one live booking, or null when they have none or several, or
+ * have more records than one scan reads: an unread one could be live too.
+ */
 export async function liveBookingForSender(
   ctx: MutationCtx,
   fromEmail: string,
   now: number,
 ): Promise<BookingRef | null> {
-  const live = (await bookingsForSender(ctx, fromEmail, now)).filter((booking) => booking.live);
+  const scan = await scanSender(ctx, fromEmail, now, SENDER_SCAN_LIMIT);
+  if (!scan.complete) return null;
+  const live = scan.bookings.filter((booking) => booking.live);
   return live.length === 1 ? live[0]!.ref : null;
 }

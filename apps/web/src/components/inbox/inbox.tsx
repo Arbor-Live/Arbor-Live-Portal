@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
 import { ChatsCircleIcon, MagnifyingGlassIcon, TrayIcon } from "@phosphor-icons/react";
@@ -140,9 +140,14 @@ export function Inbox() {
   const list = useQuery(api.emailInbox.listThreads, {});
   const unmatched = useQuery(api.emailInbox.listUnmatched, { now: unmatchedNow });
 
+  // Pane actions finish after an await: they read the URL as it is then, not as it was.
+  const latestParams = useRef(params);
+  useLayoutEffect(() => {
+    latestParams.current = params;
+  }, [params]);
   const setParams = useCallback(
     (next: Record<string, string | null>) => {
-      const merged = new URLSearchParams(params.toString());
+      const merged = new URLSearchParams(latestParams.current.toString());
       for (const [key, value] of Object.entries(next)) {
         if (value === null) merged.delete(key);
         else merged.set(key, value);
@@ -150,7 +155,14 @@ export function Inbox() {
       const query = merged.toString();
       router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     },
-    [params, pathname, router],
+    [pathname, router],
+  );
+  /** Apply a pane's completion only while that pane is still the one open. */
+  const ifStillOpen = useCallback(
+    (key: "thread" | "email", id: string, next: Record<string, string | null>) => {
+      if (latestParams.current.get(key) === id) setParams(next);
+    },
+    [setParams],
   );
 
   const threads = useMemo(() => list?.threads ?? [], [list]);
@@ -265,6 +277,7 @@ export function Inbox() {
   }, [view, shown, shownUnmatched, threadParam, emailParam, setParams]);
 
   const loading = view === "unmatched" ? unmatched === undefined : list === undefined;
+  const truncated = view !== "unmatched" && Boolean(list?.truncated);
   const rowsEmpty = view === "unmatched" ? shownUnmatched.length === 0 : shown.length === 0;
 
   return (
@@ -310,7 +323,13 @@ export function Inbox() {
             </div>
           ) : rowsEmpty ? (
             <p className="m-3 border border-dashed px-3 py-8 text-center text-sm text-muted-foreground" data-testid="inbox-empty">
-              {search.trim() ? `Nothing matches “${search.trim()}”.` : EMPTY_COPY[view]}
+              {search.trim()
+                ? truncated
+                  ? `Nothing in the 100 most recent conversations matches “${search.trim()}”.`
+                  : `Nothing matches “${search.trim()}”.`
+                : truncated && view !== "all"
+                  ? `${EMPTY_COPY[view]} That covers the 100 most recent conversations.`
+                  : EMPTY_COPY[view]}
             </p>
           ) : view === "unmatched" ? (
             <ul className="divide-y">
@@ -343,13 +362,13 @@ export function Inbox() {
                   />
                 </li>
               ))}
-              {list?.truncated && view === "all" && !search ? (
-                <li className="px-4 py-3 text-center text-xs text-muted-foreground">
-                  Showing the 100 most recent conversations. Older ones are on their booking pages.
-                </li>
-              ) : null}
             </ul>
           )}
+          {truncated && !loading ? (
+            <p className="px-4 py-3 text-center text-xs text-muted-foreground" data-testid="inbox-truncated">
+              Showing the 100 most recent conversations. Older ones are on their booking pages.
+            </p>
+          ) : null}
         </div>
         <ShortcutHints />
       </aside>
@@ -362,16 +381,16 @@ export function Inbox() {
             key={openEmail._id}
             email={openEmail}
             onBack={() => setParams({ email: null })}
-            onFiled={(threadId) => setParams({ view: null, email: null, thread: threadId })}
-            onDismissed={() => setParams({ email: null })}
+            onFiled={(threadId) => ifStillOpen("email", openEmail._id, { view: null, email: null, thread: threadId })}
+            onDismissed={() => ifStillOpen("email", openEmail._id, { email: null })}
           />
         ) : view !== "unmatched" && openThread ? (
           <InboxThreadPane
             key={openThread.threadId}
             summary={openThread}
             onBack={() => setParams({ thread: null })}
-            onMarkedUnread={() => setParams({ thread: null })}
-            onMerged={(threadId) => setParams({ thread: threadId })}
+            onMarkedUnread={() => ifStillOpen("thread", openThread.threadId, { thread: null })}
+            onMerged={(threadId) => ifStillOpen("thread", openThread.threadId, { thread: threadId })}
           />
         ) : view !== "unmatched" && threadLoading ? (
           <div className="space-y-3 p-4" aria-busy="true" aria-label="Loading the conversation">

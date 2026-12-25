@@ -26,6 +26,23 @@ const THREADS_PER_RECORD = 5;
 const EVENT_SCAN_LIMIT = 25;
 /** Rows moved per table per mutation; a bigger thread finishes in a scheduled follow-up. */
 const MOVE_BATCH = 100;
+/**
+ * Roughly how much message data one mutation moves, across every thread it
+ * merges. Each move reads and rewrites the whole row, and a message can carry a
+ * long body, so this stays well under Convex's per-transaction limits.
+ */
+const MOVE_BYTES = 4_000_000;
+
+/** What one mutation may still move; shared by every thread it merges. */
+export type MoveBudget = { messages: number; bytes: number };
+
+export function newMoveBudget(): MoveBudget {
+  return { messages: MOVE_BATCH, bytes: MOVE_BYTES };
+}
+
+function approxBytes(doc: object) {
+  return JSON.stringify(doc).length;
+}
 /** Read marks per thread: one per staff member who opened it. */
 const READ_MARK_LIMIT = 200;
 
@@ -206,9 +223,10 @@ export async function mergeThreadsInto(
   others: Doc<"emailThreads">[],
 ): Promise<Doc<"emailThreads">> {
   let current = into;
+  const budget = newMoveBudget();
   for (const from of others) {
     if (from._id === current._id) continue;
-    await moveThread(ctx, from, current);
+    await moveThread(ctx, from, current, budget);
     current = (await ctx.db.get(current._id)) ?? current;
   }
   return current;
@@ -216,10 +234,15 @@ export async function mergeThreadsInto(
 
 /**
  * Read marks for the merged thread, settled before any message moves. A mark
- * survives only where the person had read both threads (the earlier one wins);
- * someone who never opened one of them has mail they have not seen, so the
- * merged thread reads as new for them.
+ * survives only where the person had read both threads: one that covers both
+ * if they had seen everything in each, else the earlier one, which leaves the
+ * merged thread unread. Someone who never opened one of them has mail they
+ * have not seen, so the merged thread reads as new for them.
  */
+function covers(readAt: number, thread: Doc<"emailThreads">) {
+  return thread.messageCount === 0 || readAt >= thread.lastMessageAt;
+}
+
 async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into: Doc<"emailThreads">) {
   const [fromReads, intoReads] = await Promise.all([
     ctx.db
@@ -236,7 +259,9 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
   for (const read of fromReads) {
     const kept = intoByUser.get(read.userId);
     if (kept) {
-      if (read.readAt < kept.readAt) await ctx.db.patch(kept._id, { readAt: read.readAt });
+      const sawAll = covers(read.readAt, from) && covers(kept.readAt, into);
+      const readAt = sawAll ? Math.max(read.readAt, kept.readAt) : Math.min(read.readAt, kept.readAt);
+      if (readAt !== kept.readAt) await ctx.db.patch(kept._id, { readAt });
       await ctx.db.delete(read._id);
     } else if (into.messageCount > 0) {
       await ctx.db.delete(read._id);
@@ -252,30 +277,53 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
 }
 
 /**
- * Move one thread's rows into another, a batch at a time, keeping both
- * threads' counts true after every batch; deletes `from` once it is empty.
+ * Move one thread's rows into another, as many as `budget` allows, keeping both
+ * threads' counts true after every batch; deletes `from` once it is empty and
+ * schedules the rest otherwise.
  */
 export async function moveThread(
   ctx: MutationCtx,
   from: Doc<"emailThreads">,
   into: Doc<"emailThreads">,
+  budget: MoveBudget = newMoveBudget(),
 ): Promise<"merged" | "continuing"> {
   if (!from.mergingIntoId) {
     await mergeReadMarks(ctx, from, into);
     await ctx.db.patch(from._id, { mergingIntoId: into._id });
   }
 
-  const messages = await ctx.db
+  // Read one message at a time so a thread of long emails stops before the limit, not after.
+  const messages: Doc<"emailMessages">[] = [];
+  let more = false;
+  for await (const message of ctx.db
     .query("emailMessages")
-    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", from._id))
-    .take(MOVE_BATCH);
+    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", from._id))) {
+    if (budget.messages <= 0 || budget.bytes <= 0) {
+      more = true;
+      break;
+    }
+    messages.push(message);
+    budget.messages -= 1;
+    budget.bytes -= approxBytes(message);
+  }
   for (const message of messages) await ctx.db.patch(message._id, { threadId: into._id });
 
-  const notifications = await ctx.db
-    .query("emailNotifications")
-    .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
-    .take(MOVE_BATCH);
+  const notifications =
+    budget.bytes > 0
+      ? await ctx.db
+          .query("emailNotifications")
+          .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
+          .take(MOVE_BATCH)
+      : [];
+  if (budget.bytes <= 0 && !more) {
+    more =
+      (await ctx.db
+        .query("emailNotifications")
+        .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
+        .first()) !== null;
+  }
   for (const notification of notifications) {
+    budget.bytes -= approxBytes(notification);
     if (!notification.booking) continue;
     await ctx.db.patch(notification._id, {
       booking: { ...notification.booking, threadId: into._id },
@@ -293,7 +341,7 @@ export async function moveThread(
     await ctx.db.patch(from._id, { messageCount: Math.max(0, from.messageCount - moved) });
   }
 
-  if (moved === MOVE_BATCH || notifications.length === MOVE_BATCH) {
+  if (more || notifications.length === MOVE_BATCH) {
     await ctx.scheduler.runAfter(0, internal.emailThreadMerge.continueMerge, {
       fromId: from._id,
       intoId: into._id,
@@ -348,6 +396,9 @@ export async function mergeThreadWithBooking(
   const ref = threadBookingRef(thread);
   if (!ref) return thread;
   const primary = await mergeBookingThreads(ctx, ref);
+  const still = await ctx.db.get(threadId);
+  // Still emptying into the booking's thread: that is where its messages now live.
+  if (still?.mergingIntoId) return (await ctx.db.get(still.mergingIntoId)) ?? primary ?? still;
   // Still here: it was the primary, or another booking's thread it couldn't join.
-  return (await ctx.db.get(threadId)) ?? primary;
+  return still ?? primary;
 }

@@ -48,6 +48,14 @@ describe("parseRecipient", () => {
 });
 
 describe("splitRecipients", () => {
+  it("keeps a comma inside a name with escaped quotes", () => {
+    const parsed = splitRecipients('"Doe \\"Jane, Smith\\"" <jane@example.com>, sam@y.com');
+    expect(parsed.map((r) => [r.email, r.name, r.valid])).toEqual([
+      ["jane@example.com", 'Doe "Jane, Smith"', true],
+      ["sam@y.com", undefined, true],
+    ]);
+  });
+
   it("splits on commas, semicolons, newlines and spaces", () => {
     expect(emails(splitRecipients("a@x.com, b@x.com;c@x.com\nd@x.com e@x.com"))).toEqual([
       "a@x.com",

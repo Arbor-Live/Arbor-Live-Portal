@@ -1,5 +1,5 @@
 // @vitest-environment edge-runtime
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { bookingAddressFor } from "./lib/emailAddresses";
@@ -456,6 +456,66 @@ describe("merging a booking's email threads", () => {
     ]);
   });
 
+  it("keeps a conversation read when its viewer had read both halves", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    const { as } = await opsViewer(t);
+    await as.mutation(api.emailInbox.markRead, { threadId: ids.quoteThreadId });
+    // Newer mail on the event's thread, read after the quote's was.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ to: [bookingAddressFor({ kind: "event", id: ids.eventId })], receivedAt: Date.now() + 60_000 }),
+    );
+    await as.mutation(api.emailInbox.markRead, { threadId: ids.eventThreadId });
+
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+
+    const [row] = (await as.query(api.emailInbox.listThreads, {})).threads;
+    expect(row).toMatchObject({ threadId: ids.quoteThreadId, messageCount: 3, unread: false });
+  });
+
+  it("sends someone opening a thread mid-merge to the one it is emptying into", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      // Six long emails: more than one mutation moves, so the merge goes on in the background.
+      await t.run(async (ctx) => {
+        const message = (await ctx.db.query("emailMessages").collect()).find(
+          (row) => row.threadId === ids.eventThreadId,
+        )!;
+        const { _id, _creationTime, ...copy } = message;
+        for (let index = 0; index < 6; index += 1) {
+          await ctx.db.insert("emailMessages", {
+            ...copy,
+            resendEmailId: `re_long_${index}`,
+            messageId: `long${index}@client.test`,
+            fullText: "x".repeat(900_000),
+            receivedAt: copy.receivedAt + index + 1,
+          });
+        }
+        await ctx.db.patch(ids.eventThreadId, { messageCount: 7 });
+      });
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      const { as } = await opsViewer(t);
+
+      expect(await as.mutation(api.emailInbox.markRead, { threadId: ids.eventThreadId })).toEqual({
+        threadId: ids.quoteThreadId,
+      });
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toMatchObject({
+        mergingIntoId: ids.quoteThreadId,
+      });
+
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toEqual([
+        expect.objectContaining({ _id: ids.quoteThreadId, messageCount: 8 }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves two bookings' threads apart", async () => {
     const t = makeTest();
     const ids = await seedSplitBooking(t);
@@ -505,6 +565,18 @@ describe("matching mail by its sender", () => {
       "ALREQ-CCCCCCC",
     ]);
     expect(row!.suggestions[0]).toMatchObject({ label: expect.any(String), detail: "2026-12-01", live: true });
+  });
+
+  it("leaves mail unmatched when the sender has more bookings than one look reads", async () => {
+    const t = makeTest();
+    await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await liveRequest(t, "ALREQ-CCCCCCC", "Winter Formal");
+    // Nineteen newer, declined requests: one look reads Winter Formal but not Spring Gala.
+    for (let index = 0; index < 19; index += 1) {
+      const requestId = await seedRequest(t, { requestNumber: `ALREQ-D${String(index).padStart(6, "0")}` });
+      await t.run((ctx) => ctx.db.patch(requestId, { status: "declined" }));
+    }
+    expect(await t.mutation(internal.emailInbound.recordInboundEmail, inbound())).toBe("unmatched");
   });
 
   it("never files mail from our own addresses by sender", async () => {

@@ -55,6 +55,7 @@ export const InboxRow = forwardRef<
       )}
     >
       <UnreadDot show={thread.unread} />
+      {thread.unread ? <span className="sr-only">Unread: </span> : null}
       <BoringUserAvatar
         email={last.direction === "inbound" ? last.fromEmail : undefined}
         name={thread.clientName ?? thread.title}
