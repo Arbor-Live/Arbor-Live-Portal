@@ -116,12 +116,19 @@ export function EventSeriesScheduleEditor({
   const resolvedFulfillment = normalizeFulfillment(rentalFulfillmentMode);
   const hideSchedule = resolvedEventType === "Services Only";
 
+  // Keyed on content, not identity: the series query re-runs on any occurrence
+  // change and must not wipe unsaved edits.
+  const blockTemplatesSignature = JSON.stringify(blockTemplates ?? []);
   const initialBlocks = useMemo(
-    () => blocksFromTemplates(blockTemplates, anchorStartAt),
-    [blockTemplates, anchorStartAt],
+    () =>
+      blocksFromTemplates(
+        JSON.parse(blockTemplatesSignature) as SeriesBlockTemplate[],
+        anchorStartAt,
+      ),
+    [blockTemplatesSignature, anchorStartAt],
   );
 
-  // Reset local block edits whenever the template identity changes (adjusting
+  // Reset local block edits whenever the saved template changes (adjusting
   // state in response to a prop change, computed during render rather than in
   // an effect). Keeps form.reset — a library call, not React state — in the
   // effect below.

@@ -134,6 +134,35 @@ test.describe("series template apply keeps crew", () => {
     });
   });
 
+  test("a crew change while the warning is open asks again and keeps the unsaved template", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const { seeded, first: sam } = seedStaffedSeries("E2E Stale Series");
+    const nextDay = seeded.days[1];
+    const warning = page.getByTestId("app-dialog");
+
+    await page.goto(seeded.runOfShowTemplatePath);
+    const runOfShow = page.getByTestId("event-group-panel-run-of-show");
+    const removeButtons = runOfShow
+      .getByTestId("run-of-show")
+      .getByRole("button", { name: /^Remove / });
+    await expect(removeButtons).toHaveCount(3, { timeout: 45_000 });
+    await runOfShow.getByRole("button", { name: "Remove Strike" }).click();
+    await runOfShow.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+    await expect(warning).toContainText("Change shift times for 1 person?", { timeout: 30_000 });
+
+    runConvex("e2eHelpers:clearCrewShifts", { userId: sam.userId });
+    const before = crewOn(nextDay.eventId);
+    await warning.getByRole("button", { name: "Apply" }).click();
+    await expect(warning).toContainText("Nobody's shift times change now.", { timeout: 30_000 });
+    expect(crewOn(nextDay.eventId)).toEqual(before);
+
+    await dismissAppDialog(page);
+    await expect(removeButtons).toHaveCount(2);
+    await expect(page.getByText("Unsaved changes").first()).toBeVisible();
+  });
+
   test("a section added in front adds no open slots when the crew template is applied again", async ({
     page,
   }) => {

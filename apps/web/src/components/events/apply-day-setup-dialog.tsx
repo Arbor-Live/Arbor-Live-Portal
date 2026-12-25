@@ -110,6 +110,8 @@ export function ApplyDaySetupDialog({
     });
 
   function handleOpenChange(next: boolean) {
+    // While it checks or applies, the dialog stays: the answer may be a warning.
+    if (busy && !review) return;
     if (!next) review?.answer(false);
     onOpenChange(next);
   }
@@ -149,7 +151,7 @@ export function ApplyDaySetupDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent data-testid="apply-day-setup-dialog">
+      <DialogContent data-testid="apply-day-setup-dialog" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CopyIcon className="size-4" aria-hidden />

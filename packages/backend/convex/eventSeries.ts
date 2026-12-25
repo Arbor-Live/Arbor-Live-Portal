@@ -979,16 +979,17 @@ export const reattachOccurrence = mutation({
     });
 
     const blockTemplates = series.blockTemplates ?? undefined;
+    let crewTimeChanges: CrewTimeChange[] = [];
     if (blockTemplates && blockTemplates.length > 0) {
-      const { crewTimeChanges } = await replaceScheduleBlocksFromTemplates(
+      ({ crewTimeChanges } = await replaceScheduleBlocksFromTemplates(
         ctx,
         args.eventId,
         startAt,
         blockTemplates,
         now,
-      );
-      await requireCrewTimesShown(ctx, crewTimeChanges, args.crewTimesShown);
+      ));
     }
+    await requireCrewTimesShown(ctx, crewTimeChanges, args.crewTimesShown);
 
     const shiftTemplates = series.shiftTemplates ?? undefined;
     if (shiftTemplates && shiftTemplates.length > 0) {

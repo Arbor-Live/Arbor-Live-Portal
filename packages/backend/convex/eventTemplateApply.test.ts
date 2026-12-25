@@ -1198,6 +1198,19 @@ test("resetting a day to its template shows, then makes, the same crew time chan
   ).toEqual(preview);
   expect(await storedState(t, groupId, day.eventId)).toEqual(before);
 
+  await t.run(async (ctx) => ctx.db.patch(groupId, { blockTemplates: [] }));
+  expect(
+    await refusalOf(
+      staff.mutation(api.eventSeries.reattachOccurrence, {
+        eventId: day.eventId,
+        crewTimesShown: preview,
+      }),
+    ),
+  ).toEqual([]);
+  await t.run(async (ctx) =>
+    ctx.db.patch(groupId, { blockTemplates: before.group!.blockTemplates }),
+  );
+
   await staff.mutation(api.eventSeries.reattachOccurrence, {
     eventId: day.eventId,
     crewTimesShown: preview,
