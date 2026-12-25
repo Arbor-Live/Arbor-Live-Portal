@@ -59,6 +59,13 @@ type RentalFulfillmentSheetProps = {
   onError?: (message: string) => void;
 };
 
+// Everything the sheet says about a scan or a settle shares one toast, so the newest replaces the last.
+const SHEET_TOAST_ID = "rental-fulfillment-sheet";
+
+function say(message: string) {
+  notify.success(message, { id: SHEET_TOAST_ID });
+}
+
 const UNDOABLE_RETURN_STATUSES = new Set(["scanned", "manual", "no_tag"]);
 
 function ProgressBar({ value, max }: { value: number; max: number }) {
@@ -128,7 +135,6 @@ export function RentalFulfillmentSheet({
   onOpenChange,
   eventId,
   direction,
-  onMessage,
   onError,
 }: RentalFulfillmentSheetProps) {
   const dialog = useAppDialog();
@@ -353,7 +359,7 @@ export function RentalFulfillmentSheet({
   async function undoScan(unitIds: Id<"eventRentalUnits">[]) {
     try {
       await Promise.all(unitIds.map((unitId) => undoOutboundUnit({ unitId })));
-      onMessage?.("Scan undone.");
+      say("Scan undone.");
     } catch (err) {
       reportError(err);
     }
@@ -364,7 +370,7 @@ export function RentalFulfillmentSheet({
       const target = replaceTarget;
       const result = await replaceOutboundUnit({ unitId: target._id, raw });
       setReplaceTarget(null);
-      onMessage?.(`${target.label} replaced with ${result.assetId}.`);
+      say(`${target.label} replaced with ${result.assetId}.`);
       return;
     }
     if (!outbound) await startOutbound({ eventId });
@@ -379,12 +385,12 @@ export function RentalFulfillmentSheet({
         result.checkedOffCount === 0
           ? `${extras} isn’t on the list. Added as an extra.`
           : `Checked ${result.checkedOffCount}. ${extras} isn’t on the list, so it was added as an extra.`,
-        { action: { label: "Undo", onClick: () => undoScan(result.unitIds) } },
+        { id: SHEET_TOAST_ID, action: { label: "Undo", onClick: () => undoScan(result.unitIds) } },
       );
       return;
     }
     const total = result.checkedOffCount;
-    onMessage?.(
+    say(
       total > 1
         ? `${result.assetId}: checked ${total} (incl. contents)`
         : `Checked ${result.assetId}`,
@@ -394,7 +400,7 @@ export function RentalFulfillmentSheet({
   async function scanForReturn(raw: string) {
     if (returnWs?.status === "completed") {
       const result = await lateCheckIn({ eventId, raw });
-      onMessage?.(
+      say(
         result.checkedInCount > 1
           ? `${result.assetId}: found and checked in ${result.checkedInCount} (incl. contents)`
           : `${result.label} found and checked in.`,
@@ -402,7 +408,7 @@ export function RentalFulfillmentSheet({
       return;
     }
     const result = await scanReturn({ eventId, raw });
-    onMessage?.(
+    say(
       result.checkedInCount > 1
         ? `${result.assetId}: checked in ${result.checkedInCount} (incl. contents)`
         : `Checked in ${result.assetId}`,
@@ -442,9 +448,8 @@ export function RentalFulfillmentSheet({
         setPhase("pack");
         if (result.emailWarning) {
           setCompleteWarning(result.emailWarning);
-          notify.warning(result.emailWarning);
         } else {
-          onMessage?.(
+          say(
             `Delivery complete. ${result.rentedCount} item(s) rented. Client notified.`,
           );
         }
@@ -453,13 +458,13 @@ export function RentalFulfillmentSheet({
         setPhase("pack");
         if (result.emailWarning) {
           setCompleteWarning(result.emailWarning);
-          notify.warning(result.emailWarning);
         } else {
-          onMessage?.("Return complete. Client notified.");
+          say("Return complete. Client notified.");
         }
         if (result.missingCount > 0) {
           notify.warning(
             `${result.missingCount} item${result.missingCount === 1 ? "" : "s"} missing. Scan or mark them found here if they turn up.`,
+            { id: SHEET_TOAST_ID },
           );
         } else if (!result.emailWarning) {
           closeSheet();
@@ -494,10 +499,9 @@ export function RentalFulfillmentSheet({
           : await resendReturnClientEmail({ eventId });
       if (result.emailWarning) {
         setCompleteWarning(result.emailWarning);
-        notify.warning(result.emailWarning);
       } else {
         setCompleteWarning(null);
-        onMessage?.("Client notification sent.");
+        say("Client notification sent.");
       }
     } catch (err) {
       reportError(err);
@@ -516,7 +520,7 @@ export function RentalFulfillmentSheet({
           ? await resolveRemainingOutbound({ eventId, status: "no_tag" })
           : await resolveRemainingReturn({ eventId, outcome: "came_back" });
       const noun = `${resolvedCount} item${resolvedCount === 1 ? "" : "s"}`;
-      onMessage?.(
+      say(
         direction === "outbound" ? `${noun} sent without scanning.` : `${noun} marked as back.`,
       );
     } catch (err) {
@@ -533,7 +537,7 @@ export function RentalFulfillmentSheet({
     try {
       await replaceOutboundUnit({ unitId: target._id });
       setReplaceTarget(null);
-      onMessage?.(`${target.label} marked replaced.`);
+      say(`${target.label} marked replaced.`);
     } catch (err) {
       reportError(err);
     } finally {
@@ -546,7 +550,7 @@ export function RentalFulfillmentSheet({
     setBusy(true);
     try {
       await markMissingFound({ unitId });
-      onMessage?.(`${label} marked found.`);
+      say(`${label} marked found.`);
     } catch (err) {
       reportError(err);
     } finally {
@@ -567,7 +571,7 @@ export function RentalFulfillmentSheet({
     setBusy(true);
     try {
       await retireItem({ id: missing.inventoryItemId, reason: "lost", includeContents: false });
-      onMessage?.(`${name} retired as lost.`);
+      say(`${name} retired as lost.`);
     } catch (err) {
       reportError(err);
     } finally {
@@ -618,7 +622,7 @@ export function RentalFulfillmentSheet({
       >
         <SheetContent
           side="right"
-          className="w-full gap-0 p-0 sm:max-w-xl"
+          className="w-full gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
         >
           <SheetHeader className="shrink-0 border-b">
             <SheetTitle>{title}</SheetTitle>
@@ -1177,7 +1181,7 @@ export function RentalFulfillmentSheet({
               setDamageItemId(undefined);
               setPhase("exceptions");
               setListFilter("remaining");
-              onMessage?.("Damage reported and unit marked damaged.");
+              say("Damage reported and unit marked damaged.");
             })
             .catch((err) => setLocalError(getConvexErrorMessage(err)));
         }}
