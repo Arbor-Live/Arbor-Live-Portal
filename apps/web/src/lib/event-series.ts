@@ -120,6 +120,15 @@ export function setupApplyOutcome(
   return `${count} assigned shift${count === 1 ? " is" : "s are"} not on a section. ${count === 1 ? "It is" : "They are"} kept as unlinked on the crew board.`;
 }
 
+/**
+ * Saving a Run of Show template without a section takes that section's slots
+ * off the crew template. The sentence that says so, or nothing.
+ */
+export function removedCrewSlotsNote(count: number) {
+  if (count === 0) return "";
+  return ` ${count} crew template slot${count === 1 ? " was" : "s were"} on a removed section and ${count === 1 ? "was" : "were"} taken off the crew template.`;
+}
+
 /** What one member is called: "occurrence" on a series, "day" on a booking. */
 export function groupDayNoun(kind: EventGroupKind, plural = false) {
   if (kind === "multi_day") return plural ? "days" : "day";

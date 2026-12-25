@@ -181,6 +181,7 @@ import type * as lib_crewShiftKinds from "../lib/crewShiftKinds.js";
 import type * as lib_crewShiftOverlap from "../lib/crewShiftOverlap.js";
 import type * as lib_crewShiftWindow from "../lib/crewShiftWindow.js";
 import type * as lib_crewTeams from "../lib/crewTeams.js";
+import type * as lib_crewTemplateSections from "../lib/crewTemplateSections.js";
 import type * as lib_crewTraineeIntro from "../lib/crewTraineeIntro.js";
 import type * as lib_crewTraineeTraining from "../lib/crewTraineeTraining.js";
 import type * as lib_crewedEvents from "../lib/crewedEvents.js";
@@ -529,6 +530,7 @@ declare const fullApi: ApiFromModules<{
   "lib/crewShiftOverlap": typeof lib_crewShiftOverlap;
   "lib/crewShiftWindow": typeof lib_crewShiftWindow;
   "lib/crewTeams": typeof lib_crewTeams;
+  "lib/crewTemplateSections": typeof lib_crewTemplateSections;
   "lib/crewTraineeIntro": typeof lib_crewTraineeIntro;
   "lib/crewTraineeTraining": typeof lib_crewTraineeTraining;
   "lib/crewedEvents": typeof lib_crewedEvents;

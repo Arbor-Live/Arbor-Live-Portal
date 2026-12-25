@@ -291,9 +291,12 @@ export function reconcileShiftsForReplacedBlocks<T extends ShiftBlockLink & Even
 }
 
 /**
- * Take the empty unlinked slots the server just deleted out of a draft. A
- * deleted row the draft has since changed (someone assigned, or moved onto a
- * section) stays without its id, so the next save adds it again.
+ * Take the empty unlinked slots the server just deleted out of a draft, along
+ * with ones that were never saved. A saved slot the server kept stays: someone
+ * may have been put on it elsewhere, and dropping it here would delete their
+ * shift on the next save. A deleted row the draft has since changed (someone
+ * assigned, or moved onto a section) stays without its id, so the next save
+ * adds it again.
  */
 export function dropDeletedEmptySlots<T extends { id?: string }>(
   shifts: T[],
@@ -302,8 +305,9 @@ export function dropDeletedEmptySlots<T extends { id?: string }>(
 ): T[] {
   const deleted = new Set(deletedShiftIds);
   return shifts.flatMap((shift) => {
-    if (isEmptyUnlinkedSlot(shift)) return [];
-    return shift.id && deleted.has(shift.id) ? [{ ...shift, id: undefined }] : [shift];
+    const deletedOnServer = shift.id !== undefined && deleted.has(shift.id);
+    if (!isEmptyUnlinkedSlot(shift)) return deletedOnServer ? [{ ...shift, id: undefined }] : [shift];
+    return shift.id === undefined || deletedOnServer ? [] : [shift];
   });
 }
 
@@ -325,6 +329,9 @@ export function dropDeletedShiftsFromSnapshot(snapshot: string, deletedShiftIds:
  * off the draft, and the unlinked shifts with someone assigned that it left.
  */
 export function emptySlotCleanupMessage(deleted: number, kept: number) {
+  if (deleted === 0) {
+    return "No empty slots were deleted. This page may be out of date. Save or reload, then try again.";
+  }
   const deletedText = `Deleted ${deleted} empty slot${deleted === 1 ? "" : "s"}.`;
   if (kept === 0) return deletedText;
   return `${deletedText} Kept ${kept} unlinked shift${kept === 1 ? "" : "s"} with someone assigned.`;

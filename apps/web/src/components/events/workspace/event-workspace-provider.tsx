@@ -537,7 +537,9 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
       const count = result.updatedCount;
       const kind = eventGroupKind(seriesMeta);
       const applied = `Applied this day's setup to ${count} other ${groupDayNoun(kind, count !== 1)}.`;
-      notify.success(args.schedule ? `${applied} ${setupApplyOutcome(kind, result)}` : applied);
+      notify.success(
+        result.scheduleApplied ? `${applied} ${setupApplyOutcome(kind, result)}` : applied,
+      );
       return true;
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
@@ -604,9 +606,13 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
       setScheduleBaseline((prev) =>
         prev ? dropDeletedShiftsFromSnapshot(prev, result.deletedShiftIds) : prev,
       );
-      const unlinked = shifts.filter(isShiftUnlinked);
-      const empty = unlinked.filter(isOpenSlot).length;
-      notify.success(emptySlotCleanupMessage(empty, unlinked.length - empty));
+      const remaining = dropDeletedEmptySlots(shifts, result.deletedShiftIds, isEmptyUnlinked);
+      notify.success(
+        emptySlotCleanupMessage(
+          shifts.length - remaining.length,
+          remaining.filter((shift) => isShiftUnlinked(shift) && !isOpenSlot(shift)).length,
+        ),
+      );
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

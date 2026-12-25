@@ -4,7 +4,7 @@ import {
   dropDeletedShiftsFromSnapshot,
   emptySlotCleanupMessage,
 } from "./event-schedule-draft";
-import { groupSetupScopeLabels, setupApplyOutcome } from "./event-series";
+import { groupSetupScopeLabels, removedCrewSlotsNote, setupApplyOutcome } from "./event-series";
 
 type DraftShift = { id?: string; userId?: string; section?: string };
 const isEmptyUnlinked = (shift: DraftShift) => !shift.userId && !shift.section;
@@ -22,6 +22,13 @@ describe("dropDeletedEmptySlots", () => {
       { id: "on-show", userId: "maya", section: "show" },
       { id: "open-on-show", section: "show" },
       { id: "unlinked-sam", userId: "sam" },
+    ]);
+  });
+
+  it("keeps a saved empty slot the server did not delete", () => {
+    const shifts: DraftShift[] = [{ id: "filled-in-another-tab" }, { id: "deleted" }, {}];
+    expect(dropDeletedEmptySlots(shifts, ["deleted"], isEmptyUnlinked)).toEqual([
+      { id: "filled-in-another-tab" },
     ]);
   });
 
@@ -57,6 +64,9 @@ describe("emptySlotCleanupMessage", () => {
     expect(emptySlotCleanupMessage(2, 1)).toBe(
       "Deleted 2 empty slots. Kept 1 unlinked shift with someone assigned.",
     );
+    expect(emptySlotCleanupMessage(0, 1)).toBe(
+      "No empty slots were deleted. This page may be out of date. Save or reload, then try again.",
+    );
   });
 });
 
@@ -79,6 +89,13 @@ describe("setup apply copy", () => {
     );
     expect(setupApplyOutcome("multi_day", { updatedCount: 0, unplacedCrewCount: 0 })).toBe(
       "No days were changed. Past, detached and cancelled days are left alone.",
+    );
+  });
+
+  it("says when crew template slots went with a removed section", () => {
+    expect(removedCrewSlotsNote(0)).toBe("");
+    expect(removedCrewSlotsNote(2)).toBe(
+      " 2 crew template slots were on a removed section and were taken off the crew template.",
     );
   });
 });

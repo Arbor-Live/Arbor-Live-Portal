@@ -556,10 +556,19 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   submitted inquiry, or stands for an invoice artist line; it only adds, moves
   or removes open template positions and unfilled crew slots, and re-applying
   is idempotent. Replacing a day's sections never drops crew: each shift moves
-  to the section that stands for its old one (same type and name, else same
-  place in the order, else the next of that type; `lib/replacedSections.ts`)
-  and takes its times unless the shift's own times were customized. A shift
-  with no counterpart stays on the day, unlinked. A position
+  to the section that stands for its old one and takes its times (its call time
+  moves by as much), unless the shift's own times were customized. Sections
+  pair within one block type, strongest signal first: same name and times, same
+  name, same times, same place among sections of that type, then the next
+  unclaimed one (`lib/replacedSections.ts`). An ambiguous rename can therefore
+  land crew on the nearest section of the same type. A shift with no
+  counterpart stays on the day, unlinked. Crew template slots name their
+  section by its place in offset order, so saving or importing a Run of Show
+  template moves them with their sections (`lib/crewTemplateSections.ts`); a
+  slot whose section was removed is taken off the crew template, and the save
+  says how many. When the crew template is applied, a staffed shift fills a
+  slot of its role: on the slot's section at its times, then at its times, then
+  on its section. A position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated

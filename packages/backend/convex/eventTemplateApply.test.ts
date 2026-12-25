@@ -23,6 +23,7 @@ const FIRST_DAY = Math.floor(Date.now() / HOUR) * HOUR + 5 * DAY;
 type SectionSeed = { blockType: ScheduleBlockType; label: string; from: number; to: number };
 type ShiftSeed = {
   on?: string;
+  callAt?: number;
   role?: string;
   userId?: string;
   crewApplicationId?: Id<"crewApplications">;
@@ -151,6 +152,7 @@ async function seedDay(
         userId: shift.userId,
         personName: shift.userId ?? (shift.crewApplicationId ? "Trainee" : undefined),
         crewApplicationId: shift.crewApplicationId,
+        callTime: shift.callAt === undefined ? undefined : startAt + shift.callAt * HOUR,
         startsAt: startAt + from * HOUR,
         endsAt: startAt + to * HOUR,
         hours: to - from,
@@ -271,7 +273,7 @@ test("applying the Run of Show template keeps crew on their sections at the new 
     { who: "sam", section: "Setup", from: -1.5, to: 0, hours: 1.5 },
     { who: "trainee", section: "Show", from: 0, to: 3, hours: 3 },
   ]);
-  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 0 });
+  expect(result).toMatchObject({ updatedCount: 1, unplacedCrewCount: 0 });
   expect((await sectionsOnDay(t, day.eventId)).map((block) => block.id)).toContain(actBlockId);
 });
 
@@ -298,7 +300,7 @@ test("crew whose section the template drops stay on the day, unlinked", async ()
     { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
     { who: "open", section: null, from: 3, to: 4, hours: 1 },
   ]);
-  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1 });
+  expect(result).toMatchObject({ updatedCount: 1, unplacedCrewCount: 1 });
 });
 
 test("applying the crew template keeps a staffed section at its headcount", async () => {
@@ -355,33 +357,237 @@ test("a crew template whose slot times are stale still counts the person on the 
   ]);
 });
 
-test("someone off a section never fills another section's slot", async () => {
+const crewSlot = (blockTemplateIndex: number, section: SectionSeed) => ({
+  role: "Crew",
+  blockTemplateIndex,
+  offsetMs: section.from * HOUR,
+  durationMs: (section.to - section.from) * HOUR,
+});
+const LOAD_IN: SectionSeed = { blockType: "setup", label: "Load in", from: -4, to: -2 };
+
+async function groupTemplates(t: Test, groupId: Id<"eventSeries">) {
+  return await t.run(async (ctx) => {
+    const group = await ctx.db.get(groupId);
+    return {
+      sections: group?.blockTemplates?.map((row) => row.label),
+      slots: group?.shiftTemplates?.map((row) => [row.blockTemplateIndex, row.offsetMs / HOUR]),
+    };
+  });
+}
+
+test("adding a section in front keeps the crew template on its sections", async () => {
   const t = makeTest();
   const staff = await staffMember(t);
   const groupId = await seedGroup(t, {
     blockTemplates: [template(SETUP), template(SHOW)],
-    shiftTemplates: [
-      { role: "Crew", blockTemplateIndex: 0, offsetMs: -2 * HOUR, durationMs: 2 * HOUR },
-    ],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, SHOW)],
   });
   const day = await seedDay(t, {
     groupId,
     index: 0,
-    sections: [SETUP, SHOW, { blockType: "custom", label: "Load in", from: -2, to: 0 }],
-    shifts: [{ on: "Load in", userId: "sam" }, { on: "Setup" }],
+    sections: [SETUP, SHOW],
+    shifts: [
+      { on: "Setup", userId: "sam" },
+      { on: "Show", userId: "maya" },
+    ],
   });
 
-  const result = await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template(LOAD_IN), template(SETUP), template(SHOW)],
+  });
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
   });
 
   expect(await crewOnDay(t, day)).toEqual([
-    { who: "open", section: "Setup", from: -2, to: 0, hours: 2 },
-    { who: "sam", section: null, from: -2, to: 0, hours: 2 },
+    { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
+    { who: "sam", section: "Setup", from: -2, to: 0, hours: 2 },
   ]);
-  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1 });
+  expect(await groupTemplates(t, groupId)).toEqual({
+    sections: ["Load in", "Setup", "Show"],
+    slots: [
+      [1, -2],
+      [2, 0],
+    ],
+  });
+  expect(saved.removedCrewSlotCount).toBe(0);
+});
+
+test("importing sections from a day keeps the crew template on its sections", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(SETUP), template(SHOW)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, SHOW)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [LOAD_IN, SETUP, SHOW],
+    shifts: [],
+  });
+
+  const imported = await staff.mutation(api.eventSeries.importScheduleFromOccurrence, {
+    id: groupId,
+    eventId: day.eventId,
+  });
+
+  expect(await groupTemplates(t, groupId)).toEqual({
+    sections: ["Load in", "Setup", "Show"],
+    slots: [
+      [1, -2],
+      [2, 0],
+    ],
+  });
+  expect(imported).toEqual({ templateCount: 3, removedCrewSlotCount: 0 });
+});
+
+test("removing a section takes its slots off the crew template and says so", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(SETUP), template(SHOW), template(STRIKE)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, SHOW), crewSlot(2, STRIKE), crewSlot(2, STRIKE)],
+  });
+  await seedDay(t, { groupId, index: 0, sections: [SETUP, SHOW, STRIKE], shifts: [] });
+
+  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template(SHOW), template(SETUP)],
+  });
+
+  expect(await groupTemplates(t, groupId)).toEqual({
+    sections: ["Show", "Setup"],
+    slots: [
+      [0, -2],
+      [1, 0],
+    ],
+  });
+  expect(saved.removedCrewSlotCount).toBe(2);
+});
+
+test("a slot lands on its own section when two sections start together", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const foh: SectionSeed = { blockType: "custom", label: "FOH", from: -2, to: 0 };
+  const stage: SectionSeed = { blockType: "custom", label: "Stage", from: -2, to: 2 };
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(foh), template(stage)],
+    shiftTemplates: [crewSlot(0, foh), crewSlot(1, stage)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [foh, stage],
+    shifts: [{ on: "FOH", userId: "sam" }],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "open", section: "Stage", from: -2, to: 2, hours: 4 },
+    { who: "sam", section: "FOH", from: -2, to: 0, hours: 2 },
+  ]);
+});
+
+test("a crew template saved with stale section numbers adds no slots to a staffed day", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(LOAD_IN), template(SETUP), template(SHOW)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, SHOW)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [LOAD_IN, SETUP, SHOW],
+    shifts: [
+      { on: "Setup", userId: "sam" },
+      { on: "Show", userId: "maya" },
+    ],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
+    { who: "sam", section: "Setup", from: -2, to: 0, hours: 2 },
+  ]);
+});
+
+test("a person on their section keeps their slot when another section shares its times", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const loadIn: SectionSeed = { blockType: "custom", label: "Load in", from: -2, to: 0 };
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(SETUP), template(loadIn)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, loadIn)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, loadIn],
+    shifts: [{ on: "Load in", userId: "maya" }],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "maya", section: "Load in", from: -2, to: 0, hours: 2 },
+    { who: "open", section: "Setup", from: -2, to: 0, hours: 2 },
+  ]);
+});
+
+test("a call time moves with the shift when its section moves", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const trainee = await seedTrainee(t);
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [{ on: "Setup", crewApplicationId: trainee, callAt: -2.5 }],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -6, to: -4 }), template(SHOW)],
+  });
+
+  const callTimes = await t.run(async (ctx) =>
+    (
+      await ctx.db
+        .query("eventCrewShifts")
+        .withIndex("by_eventId", (q) => q.eq("eventId", day.eventId))
+        .take(10)
+    ).map((shift) => [
+      (shift.startsAt - day.startAt) / HOUR,
+      shift.callTime === undefined ? null : (shift.callTime - day.startAt) / HOUR,
+    ]),
+  );
+  expect(callTimes).toEqual([[-6, -6.5]]);
 });
 
 test("an apply reports assigned crew who were already off a section", async () => {
@@ -409,7 +615,7 @@ test("an apply reports assigned crew who were already off a section", async () =
     { who: "kay", section: null, from: 3, to: 4, hours: 1 },
     { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
   ]);
-  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1 });
+  expect(result).toMatchObject({ updatedCount: 1, unplacedCrewCount: 1 });
 });
 
 test("moving a section re-prices the other event that shared the person's time", async () => {
@@ -511,7 +717,12 @@ test("applying a day's setup keeps the other days' crew on their sections", asyn
     { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
     { who: "sam", section: "Setup", from: -3, to: 0, hours: 3 },
   ]);
-  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1, eventIds: [target.eventId] });
+  expect(result).toEqual({
+    updatedCount: 1,
+    unplacedCrewCount: 1,
+    eventIds: [target.eventId],
+    scheduleApplied: true,
+  });
   expect(await sectionsOnDay(t, ended.eventId)).toEqual(endedSections);
 });
 

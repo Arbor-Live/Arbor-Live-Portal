@@ -1139,6 +1139,7 @@ function ShiftRow<S extends ShiftDraftForAssign>({
               options={sectionOptions}
               placeholder="Move to section…"
               emptyLabel="Move to section…"
+              contentClassName="w-96 max-w-[calc(100vw-2rem)]"
             />
           </div>
         ) : null}

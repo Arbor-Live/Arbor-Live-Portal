@@ -8,6 +8,7 @@ const HOUR = 3_600_000;
 type CrewRow = { userId: string | null; section: string | null; startsAt: number; endsAt: number };
 type Seeded = {
   runOfShowTemplatePath: string;
+  crewTemplatePath: string;
   days: Array<{ eventId: string; schedulePath: string }>;
 };
 
@@ -17,28 +18,31 @@ const onSection = (rows: CrewRow[] | null, userId: string | null, section: strin
 const crewOn = (eventId: string) =>
   runConvex("e2eHelpers:getEventCrewBySection", { eventId }) as CrewRow[];
 
+function seedStaffedSeries(title: string, options: { fullyStaffed?: boolean } = {}) {
+  const stamp = Date.now();
+  const [first, second] = ["one", "two"].map((label) => {
+    const name = `E2E Template Crew ${label} ${stamp}`;
+    const user = runConvex("e2eHelpers:ensureCrewUser", {
+      email: `e2e-template-crew-${label}-${stamp}@arborlive.test`,
+      password: e2eEnv.crewPassword,
+      name,
+    }) as { userId: string };
+    return { userId: user.userId, name };
+  });
+  const seeded = runConvex("e2eHelpers:seedStaffedSeries", {
+    title: `${title} ${stamp}`,
+    crew: [first, second],
+    ...options,
+  }) as Seeded;
+  return { seeded, first, second };
+}
+
 test.describe("series template apply keeps crew", () => {
   test("crew move with their sections, and the cleanup only removes empty slots", async ({
     page,
   }) => {
     test.setTimeout(180_000);
-    const sam = runConvex("e2eHelpers:ensureCrewUser", {
-      email: e2eEnv.crewEmail,
-      password: e2eEnv.crewPassword,
-      name: e2eEnv.crewName,
-    }) as { userId: string };
-    const maya = runConvex("e2eHelpers:ensureCrewUser", {
-      email: "e2e-crew-two@arborlive.test",
-      password: e2eEnv.crewPassword,
-      name: "E2E Crew Two",
-    }) as { userId: string };
-    const seeded = runConvex("e2eHelpers:seedStaffedSeries", {
-      title: `E2E Staffed Series ${Date.now()}`,
-      crew: [
-        { userId: sam.userId, name: e2eEnv.crewName },
-        { userId: maya.userId, name: "E2E Crew Two" },
-      ],
-    }) as Seeded;
+    const { seeded, first: sam, second: maya } = seedStaffedSeries("E2E Staffed Series");
     const [pastDay, nextDay] = seeded.days;
     const before = crewOn(nextDay.eventId);
     const pastBefore = crewOn(pastDay.eventId);
@@ -60,7 +64,7 @@ test.describe("series template apply keeps crew", () => {
       await expect(
         page
           .getByText(
-            /updated the Run of Show on 2 occurrences\. 2 assigned shifts are not on a section/,
+            /updated the Run of Show on 2 occurrences\. 2 assigned shifts are not on a section.*2 crew template slots were on a removed section/,
           )
           .first(),
       ).toBeVisible({ timeout: 30_000 });
@@ -115,5 +119,45 @@ test.describe("series template apply keeps crew", () => {
       );
       expect(moved.filter((row) => row.section === null)).toEqual([]);
     });
+  });
+
+  test("a section added in front adds no open slots when the crew template is applied again", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const { seeded } = seedStaffedSeries("E2E Full Series", { fullyStaffed: true });
+    const nextDay = seeded.days[1];
+    const before = crewOn(nextDay.eventId);
+    expect(before.filter((row) => row.userId === null)).toEqual([]);
+
+    await page.goto(seeded.runOfShowTemplatePath);
+    const runOfShow = page.getByTestId("event-group-panel-run-of-show");
+    const template = runOfShow.getByTestId("run-of-show");
+    await expect(template.getByRole("button", { name: /^Remove / })).toHaveCount(3, {
+      timeout: 45_000,
+    });
+    await template.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitem", { name: /Early setup/ }).click();
+    await page.getByRole("button", { name: "Add early setup" }).click();
+    await expect(template.getByRole("button", { name: /^Remove / })).toHaveCount(4);
+    await runOfShow.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+    await expect(
+      page.getByText(/updated the Run of Show on 2 occurrences\. Assigned crew are on their sections/).first(),
+    ).toBeVisible({ timeout: 30_000 });
+
+    await page.goto(seeded.crewTemplatePath);
+    await page
+      .getByTestId("event-group-panel-crew")
+      .getByRole("button", { name: /Save template.*apply shifts/ })
+      .first()
+      .click();
+    await expect(page.getByText(/applied open slots on 2 occurrences/).first()).toBeVisible({
+      timeout: 30_000,
+    });
+
+    const after = crewOn(nextDay.eventId);
+    expect(after.map((row) => [row.userId, row.section])).toEqual(
+      before.map((row) => [row.userId, row.section]),
+    );
   });
 });

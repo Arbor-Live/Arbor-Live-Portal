@@ -265,7 +265,7 @@ function CrewScheduleEditor({ draft }: { draft: InvoiceDraft }) {
       draft.invalidateCrewBuckets();
       const applied = `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`;
       notify.success(
-        args.schedule ? `${applied} ${setupApplyOutcome("multi_day", result)}` : applied,
+        result.scheduleApplied ? `${applied} ${setupApplyOutcome("multi_day", result)}` : applied,
       );
       return true;
     } catch (error) {

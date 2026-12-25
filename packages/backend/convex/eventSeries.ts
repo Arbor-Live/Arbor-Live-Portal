@@ -26,6 +26,7 @@ import {
   replaceScheduleBlocksFromTemplates,
   resolveDefaultCrewHourlyRateUsd,
   shiftsToTemplates,
+  type EventSeriesBlockTemplate,
 } from "./lib/eventSeriesGeneration";
 import {
   assertValidPositionTemplates,
@@ -42,6 +43,7 @@ import {
   planDaySetup,
   selectDaysForSetupApply,
 } from "./lib/eventGroupTemplates";
+import { remapShiftTemplates } from "./lib/crewTemplateSections";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
 import { requireEventEditAccess } from "./lib/eventAccess";
@@ -398,6 +400,30 @@ async function requireGroupDay(ctx: MutationCtx, id: Id<"eventSeries">, eventId:
   return event;
 }
 
+/**
+ * Save a group's Run of Show template and keep its crew template pointing at
+ * the same sections (`remapShiftTemplates`). Returns how many crew slots were
+ * taken off the crew template because their section is gone.
+ */
+async function saveBlockTemplates(
+  ctx: MutationCtx,
+  group: Doc<"eventSeries">,
+  blockTemplates: EventSeriesBlockTemplate[],
+  now: number,
+) {
+  const remapped = remapShiftTemplates(
+    group.blockTemplates ?? undefined,
+    blockTemplates,
+    group.shiftTemplates ?? undefined,
+  );
+  await ctx.db.patch(group._id, {
+    blockTemplates,
+    shiftTemplates: remapped.shiftTemplates,
+    updatedAt: now,
+  });
+  return remapped.removedCount;
+}
+
 export const regenerateFutureBlocks = mutation({
   args: {
     id: v.id("eventSeries"),
@@ -405,7 +431,7 @@ export const regenerateFutureBlocks = mutation({
     fromOccurrenceIndex: v.number(),
     blockTemplates: v.optional(v.array(blockTemplateValue)),
   },
-  returns: groupApplyResultValue,
+  returns: groupApplyResultValue.extend({ removedCrewSlotCount: v.number() }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -417,15 +443,16 @@ export const regenerateFutureBlocks = mutation({
       appError("SERIES_NO_BLOCK_TEMPLATES", "No schedule block templates to apply.");
     }
     const now = Date.now();
-    if (args.blockTemplates) {
-      await ctx.db.patch(args.id, { blockTemplates: args.blockTemplates, updatedAt: now });
-    }
-    return await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
+    const removedCrewSlotCount = args.blockTemplates
+      ? await saveBlockTemplates(ctx, series, args.blockTemplates, now)
+      : 0;
+    const applied = await applyGroupTemplates(ctx, await requireGroup(ctx, args.id), {
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { schedule: true },
       now,
     });
+    return { ...applied, removedCrewSlotCount };
     });
   },
 });
@@ -435,20 +462,20 @@ export const importScheduleFromOccurrence = mutation({
     id: v.id("eventSeries"),
     eventId: v.id("events"),
   },
-  returns: v.object({ templateCount: v.number() }),
+  returns: v.object({ templateCount: v.number(), removedCrewSlotCount: v.number() }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.importScheduleFromOccurrence", async () => {
-    await requireGroup(ctx, args.id);
+    const series = await requireGroup(ctx, args.id);
     const event = await requireGroupDay(ctx, args.id, args.eventId);
     const now = Date.now();
     const { blockTemplates = [] } = await captureDayTemplates(ctx, event, { schedule: true }, now);
     if (blockTemplates.length === 0) {
       appError("SERIES_IMPORT_NO_BLOCKS", "Selected occurrence has no schedule blocks to import.");
     }
-    await ctx.db.patch(args.id, { blockTemplates, updatedAt: now });
-    return { templateCount: blockTemplates.length };
+    const removedCrewSlotCount = await saveBlockTemplates(ctx, series, blockTemplates, now);
+    return { templateCount: blockTemplates.length, removedCrewSlotCount };
     });
   },
 });
@@ -598,8 +625,9 @@ export const importPositionsFromOccurrence = mutation({
  * `future` also excludes days before the source index or with starts before now.
  * Assigned crew on a target day move with their section, and stay on the day
  * unlinked when the new sections have no counterpart. Returns the target count
- * and ids, and how many assigned shifts are on no section afterwards. Legacy
- * invoice days may be grouped first.
+ * and ids, whether sections were applied (`scheduleApplied`: the source day may
+ * have none), and how many assigned shifts are on no section afterwards.
+ * Legacy invoice days may be grouped first.
  *
  * Requires Arbor internal context and edit access to the source and targets.
  * Throws for missing records, recurring groups, no eligible targets, or no
@@ -614,7 +642,10 @@ export const applyDaySetup = mutation({
     positions: v.optional(v.boolean()),
     pullList: v.optional(v.boolean()),
   },
-  returns: groupApplyResultValue.extend({ eventIds: v.array(v.id("events")) }),
+  returns: groupApplyResultValue.extend({
+    eventIds: v.array(v.id("events")),
+    scheduleApplied: v.boolean(),
+  }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -727,6 +758,7 @@ export const applyDaySetup = mutation({
       updatedCount: targets.length,
       unplacedCrewCount,
       eventIds: targets.map((day) => day._id),
+      scheduleApplied: parts.schedule === true,
     };
     });
   },

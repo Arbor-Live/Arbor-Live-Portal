@@ -24,6 +24,7 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
+  removedCrewSlotsNote,
   setupApplyOutcome,
   type EventGroupKind,
 } from "@/lib/event-series";
@@ -187,10 +188,12 @@ export function EventSeriesScheduleEditor({
       fromOccurrenceIndex: parsedFromIndex,
       blockTemplates: templates,
     });
-    onMessage(
+    const saved =
       result.updatedCount === 0
-        ? `Saved template. ${setupApplyOutcome(kind, result)}`
-        : `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. ${setupApplyOutcome(kind, result)}`,
+        ? "Saved template."
+        : `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}.`;
+    onMessage(
+      `${saved} ${setupApplyOutcome(kind, result)}${removedCrewSlotsNote(result.removedCrewSlotCount)}`,
     );
     setBlocksDirty(false);
     form.reset(values);
@@ -210,7 +213,7 @@ export function EventSeriesScheduleEditor({
         eventId: importOccurrenceId as Id<"events">,
       });
       onMessage(
-        `Imported ${result.templateCount} block${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.`,
+        `Imported ${result.templateCount} block${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.${removedCrewSlotsNote(result.removedCrewSlotCount)}`,
       );
     });
   }

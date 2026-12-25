@@ -202,7 +202,15 @@ describe("shiftsToTemplates for copying a day", () => {
   const HOUR = 60 * 60 * 1000;
   const start = 1_000_000_000;
   const blockId = "block" as Id<"eventScheduleBlocks">;
-  const blocks = [{ _id: blockId, startsAt: start }];
+  const blocks = [
+    {
+      _id: blockId,
+      blockType: "setup" as const,
+      label: "Setup",
+      startsAt: start,
+      endsAt: start + 2 * HOUR,
+    },
+  ];
   const blockTemplates = [
     { blockType: "setup" as const, label: "Setup", dayIndex: 0, offsetMs: 0, durationMs: 2 * HOUR },
   ];

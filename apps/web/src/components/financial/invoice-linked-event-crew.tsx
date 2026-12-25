@@ -374,19 +374,19 @@ export function InvoiceLinkedEventCrewSection({
       const result = await deleteUnassignedShifts({ eventId });
       const isUnlinked = (shift: (typeof shifts)[number]) =>
         !isTraineeShift(shift) && !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block));
-      setShifts((prev) =>
-        dropDeletedEmptySlots(
-          prev,
-          result.deletedShiftIds,
-          (shift) => isOpenSlot(shift) && isUnlinked(shift),
-        ),
-      );
+      const isEmptyUnlinked = (shift: (typeof shifts)[number]) =>
+        isOpenSlot(shift) && isUnlinked(shift);
+      setShifts((prev) => dropDeletedEmptySlots(prev, result.deletedShiftIds, isEmptyUnlinked));
       setLastSavedSignature((prev) =>
         prev ? dropDeletedShiftsFromSnapshot(prev, result.deletedShiftIds) : prev,
       );
-      const unlinked = shifts.filter(isUnlinked);
-      const empty = unlinked.filter(isOpenSlot).length;
-      onMessage?.(emptySlotCleanupMessage(empty, unlinked.length - empty));
+      const remaining = dropDeletedEmptySlots(shifts, result.deletedShiftIds, isEmptyUnlinked);
+      onMessage?.(
+        emptySlotCleanupMessage(
+          shifts.length - remaining.length,
+          remaining.filter((shift) => isUnlinked(shift) && !isOpenSlot(shift)).length,
+        ),
+      );
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

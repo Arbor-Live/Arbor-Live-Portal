@@ -2992,16 +2992,19 @@ export const seedOrphanedOpenShifts = mutation({
  * Test-only: a weekly series with staffed days and a template that has moved
  * on from them. The first occurrence is over, the next two are upcoming. Every
  * day has Setup (first crew member), Show (second) and Strike (first, plus an
- * open slot). The template starts Setup an hour earlier.
+ * open slot, or the second crew member with `fullyStaffed`). The template
+ * starts Setup an hour earlier, and the crew template has one slot per shift.
  */
 export const seedStaffedSeries = mutation({
   args: {
     title: v.string(),
     crew: v.array(v.object({ userId: v.string(), name: v.string() })),
+    fullyStaffed: v.optional(v.boolean()),
   },
   returns: v.object({
     seriesId: v.id("eventSeries"),
     runOfShowTemplatePath: v.string(),
+    crewTemplatePath: v.string(),
     days: v.array(v.object({ eventId: v.id("events"), schedulePath: v.string() })),
   }),
   handler: async (ctx, args) => {
@@ -3017,6 +3020,9 @@ export const seedStaffedSeries = mutation({
       { blockType: "show" as const, label: "Show", offsetMs: 0, durationMs: showMs },
       { blockType: "strike" as const, label: "Strike", offsetMs: showMs, durationMs: HOUR },
     ];
+    const templateSections = sections.map((section) =>
+      section.label === "Setup" ? { ...section, offsetMs: -3 * HOUR, durationMs: 3 * HOUR } : section,
+    );
     const seriesId = await ctx.db.insert("eventSeries", {
       kind: "recurring",
       title: args.title,
@@ -3029,14 +3035,21 @@ export const seedStaffedSeries = mutation({
       requiresShowWindow: true,
       eventType: "Crewed Event",
       teamsInterested: ["Sound"],
-      blockTemplates: sections.map((section) => ({
+      blockTemplates: templateSections.map((section) => ({
         blockType: section.blockType,
         label: section.label,
         dayIndex: 0,
-        ...(section.label === "Setup"
-          ? { offsetMs: -3 * HOUR, durationMs: 3 * HOUR }
-          : { offsetMs: section.offsetMs, durationMs: section.durationMs }),
+        offsetMs: section.offsetMs,
+        durationMs: section.durationMs,
       })),
+      shiftTemplates: templateSections.flatMap((section, blockTemplateIndex) =>
+        Array.from({ length: section.label === "Strike" ? 2 : 1 }, () => ({
+          role: section.label,
+          blockTemplateIndex,
+          offsetMs: section.offsetMs,
+          durationMs: section.durationMs,
+        })),
+      ),
       createdAt: now,
       updatedAt: now,
     });
@@ -3077,7 +3090,7 @@ export const seedStaffedSeries = mutation({
         });
         const onSection = [
           section.label === "Show" ? showCrew : setupCrew,
-          ...(section.label === "Strike" ? [undefined] : []),
+          ...(section.label === "Strike" ? [args.fullyStaffed ? showCrew : undefined] : []),
         ];
         for (const person of onSection) {
           await ctx.db.insert("eventCrewShifts", {
@@ -3100,6 +3113,7 @@ export const seedStaffedSeries = mutation({
     return {
       seriesId,
       runOfShowTemplatePath: `/dashboard/events/series/${seriesId}/run-of-show`,
+      crewTemplatePath: `/dashboard/events/series/${seriesId}/crew`,
       days,
     };
   },
