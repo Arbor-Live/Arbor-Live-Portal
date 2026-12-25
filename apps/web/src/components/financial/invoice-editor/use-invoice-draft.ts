@@ -574,6 +574,16 @@ export function useInvoiceDraft({
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
 
   /**
+   * An event is about to join the quote in the editor: its lineup adds the
+   * acts the quote doesn't bill yet, once, as it does when a quote first
+   * loads. Call before linking, so the lineup that then loads is read.
+   */
+  const expectLinkedLineup = useCallback(() => {
+    artistsHydratedFromInvoiceRef.current = false;
+    artistsBootstrappedFromEventRef.current = false;
+  }, []);
+
+  /**
    * An event came off the quote in the editor. Schedule crew lines follow the
    * linked days, so the last day takes them with it. Its artist lines go too
    * while other days remain (they'd otherwise bill on a remaining day); with
@@ -630,8 +640,13 @@ export function useInvoiceDraft({
     // acts the quote doesn't bill yet.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
     setSection("artists", (current) => {
-      const billedActs = new Set(current.map((row) => row.organizationId));
-      const added = lineupRows.filter((row) => !billedActs.has(row.organizationId));
+      const billed = (act: (typeof lineupRows)[number]) =>
+        current.some(
+          (row) =>
+            (act.needId !== undefined && row.needId === act.needId) ||
+            (row.organizationId === act.organizationId && (!row.eventId || row.eventId === act.eventId)),
+        );
+      const added = lineupRows.filter((act) => !billed(act));
       return added.length > 0 ? [...current, ...added] : current;
     });
   }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, setSection]);
@@ -1082,6 +1097,7 @@ export function useInvoiceDraft({
     handleSeriesShiftDraftsChange,
     invalidateCrewBuckets,
     forgetLinkedDay,
+    expectLinkedLineup,
     dueDateTouched,
     setDueDateTouched,
     adoptSavedDueDate,

@@ -79,6 +79,7 @@ export function InvoiceEventsCard({ draft }: { draft: InvoiceDraft }) {
     }
     setBusy(true);
     try {
+      if (as === "day") draft.expectLinkedLineup();
       const result = await linkEvent({ id: invoiceId, eventId: picked._id, as });
       // The quote took the event's host on the server. Only the host: picking
       // one by hand also resets the contact and pricing, which linking must not.
@@ -89,7 +90,7 @@ export function InvoiceEventsCard({ draft }: { draft: InvoiceDraft }) {
         as === "day"
           ? linkedDayEvents.length > 0
             ? `${picked.title} is now a day of this booking.`
-            : `${picked.title} linked. Its crew lines fill in below.`
+            : `${picked.title} linked. Its crew and lineup fill in below.`
           : billedElsewhere
             ? `${picked.title} has its own invoice, so this quote was added as an extra invoice.`
             : `${picked.title} linked as a separate event.`,
