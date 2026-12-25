@@ -410,6 +410,25 @@ test("crew can't preview the decisions only admins and Operations make", async (
   }
 });
 
+test("an admin viewing an artist's organization can't preview a reply, as they can't send one", async () => {
+  const t = makeTest();
+  const admin = await createUser(t, { role: "admin", name: "Sam Staff" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  const band = await createOrg(t, { type: "band" });
+  await addMembership(t, admin._id, arbor.organizationId, "org_admin", true);
+  await addMembership(t, admin._id, band.organizationId, "org_admin", true);
+  const invoiceId = await seedRequestQuote(t);
+  const frame = () =>
+    asUser(t, admin).query(api.emailPreviews.frame, {
+      source: { kind: "booking_reply", invoiceId, attachQuote: false },
+    });
+
+  await setActiveOrg(t, admin._id, band.organizationId);
+  await expect(frame()).rejects.toThrow(/Arbor internal/);
+  await setActiveOrg(t, admin._id, arbor.organizationId);
+  expect(await frame()).toMatchObject({ problem: null });
+});
+
 test("the frame follows who the quote is sent as", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);

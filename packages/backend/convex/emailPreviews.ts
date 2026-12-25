@@ -12,6 +12,7 @@ import { buildQuoteUpdatedEmail } from "./email/quoteUpdatedEmails";
 import {
   requireAdmin,
   requireAdminOrOperations,
+  requireOperationsAccess,
   requireArborInternalContext,
   requireAuth,
 } from "./lib/auth";
@@ -203,7 +204,7 @@ async function draftArtistDecline(
 }
 
 async function draftBookingReply(ctx: QueryCtx, source: SourceOf<"booking_reply">, message: string): Promise<Draft> {
-  const viewer = await requireAdminOrOperations(ctx);
+  const viewer = await requireOperationsAccess(ctx);
   try {
     const email = await buildReplyEmail(ctx, viewer, { ...source, body: message });
     // Never queued, so no send attempt to name.
