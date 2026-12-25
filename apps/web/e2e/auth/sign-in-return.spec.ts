@@ -33,7 +33,8 @@ test.describe("signed-out dashboard visits", () => {
     await page.locator('input[type="password"]').fill(e2eEnv.adminPassword);
     await page.getByRole("button", { name: "Sign in to dashboard" }).click();
 
-    await page.waitForURL(/\/dashboard/, { timeout: 30_000 });
+    await page.waitForURL((url) => url.pathname.startsWith("/dashboard"), { timeout: 30_000 });
+    expect(new URL(page.url()).hostname).not.toBe("evil.example");
     expect(page.url()).not.toContain("evil.example");
   });
 });
