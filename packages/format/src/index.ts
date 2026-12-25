@@ -591,4 +591,6 @@ export * from "./cartCrew";
 
 export * from "./emailSummaryBlock";
 
+export * from "./eventGroupFields";
+
 export * from "./rainForecast";
