@@ -6,8 +6,11 @@ import { parseStoredR2Asset } from "./lib/inventoryUpload";
 
 /** Console saves the Show File Studio can read back (WING snapshot, X32 scene). */
 const READABLE_DESK_FILE = /\.(snap|scn)$/i;
-/** A full WING snapshot is a few MB of JSON; anything far bigger is not one. */
-const MAX_DESK_FILE_BYTES = 25 * 1024 * 1024;
+/**
+ * A full WING snapshot is about 1 MB of JSON. The cap also keeps the reply well
+ * under the 16 MiB a Convex function may return.
+ */
+const MAX_DESK_FILE_BYTES = 8 * 1024 * 1024;
 
 const deskFileValue = v.object({
   artifactId: v.id("eventArtifacts"),

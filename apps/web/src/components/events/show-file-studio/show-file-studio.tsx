@@ -41,7 +41,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ChannelInspector } from "@/components/events/show-file-studio/channel-inspector";
 import { ChannelList } from "@/components/events/show-file-studio/channel-list";
-import { DeskImportDialog } from "@/components/events/show-file-studio/desk-import-dialog";
+import { DeskImportDialog, type DeskFileText } from "@/components/events/show-file-studio/desk-import-dialog";
 import { DeskLayersPreview, NightPanel } from "@/components/events/show-file-studio/night-panel";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
 import {
@@ -82,7 +82,7 @@ export function ShowFileStudio({
     target: null,
   });
   const [target, setTarget] = useState<ShowTarget>("wing");
-  const [deskImport, setDeskImport] = useState<{ open: boolean; file: File | null }>({
+  const [deskImport, setDeskImport] = useState<{ open: boolean; file: DeskFileText | null }>({
     open: false,
     file: null,
   });
@@ -179,7 +179,7 @@ export function ShowFileStudio({
         if (!file) return;
         event.preventDefault();
         setFileOver(false);
-        setDeskImport({ open: true, file });
+        void file.text().then((text) => setDeskImport({ open: true, file: { name: file.name, text } }));
       }}
     >
       <div className="flex flex-wrap items-center gap-2 border bg-card px-3 py-2">

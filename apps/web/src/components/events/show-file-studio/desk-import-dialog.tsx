@@ -28,6 +28,17 @@ import { FileDropzone } from "@/components/file-dropzone";
 
 type UploadedDeskFile = { artifactId: Id<"eventArtifacts">; title: string; fileName: string; createdAt: number };
 type Read = { source: string; changes: DeskChange[] } | { source: string; error: string };
+/** A desk file already read into memory (dropped on the Studio). */
+export type DeskFileText = { name: string; text: string };
+
+/** What a desk file would change, or why it can't be read. */
+function readDesk({ name, text }: DeskFileText, allocation: EventPatchAllocation): Read {
+  try {
+    return { source: name, changes: deskChanges(readDeskFile(text), allocation, newCustomInputId) };
+  } catch (error) {
+    return { source: name, error: error instanceof Error ? error.message : "Couldn't read that file." };
+  }
+}
 
 const KIND_ORDER: DeskChange["kind"][] = ["name", "color", "phantom", "stereo", "add"];
 const KIND_LABEL: Record<DeskChange["kind"], string> = {
@@ -56,7 +67,7 @@ export function DeskImportDialog({
   allocation: EventPatchAllocation;
   apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => void;
   /** A file dropped straight onto the Studio. */
-  initialFile: File | null;
+  initialFile: DeskFileText | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -85,14 +96,16 @@ function DeskImportBody({
   eventId: Id<"events">;
   allocation: EventPatchAllocation;
   apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => void;
-  initialFile: File | null;
+  initialFile: DeskFileText | null;
   onDone: () => void;
 }) {
   const listFiles = useAction(api.eventDeskFiles.list);
   const readUploaded = useAction(api.eventDeskFiles.read);
   const [uploaded, setUploaded] = useState<UploadedDeskFile[] | null>(null);
-  const [file, setFile] = useState<File | null>(initialFile);
-  const [result, setResult] = useState<Read | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [result, setResult] = useState<Read | null>(() =>
+    initialFile ? readDesk(initialFile, allocation) : null,
+  );
   const [skipped, setSkipped] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
 
@@ -110,33 +123,21 @@ function DeskImportBody({
     };
   }, [eventId, listFiles]);
 
-  function readText(source: string, text: string) {
-    try {
-      const changes = deskChanges(readDeskFile(text), allocation, newCustomInputId);
-      setResult({ source, changes });
-      setSkipped(new Set());
-    } catch (error) {
-      setResult({ source, error: error instanceof Error ? error.message : "Couldn't read that file." });
-    }
+  function show(next: DeskFileText) {
+    setResult(readDesk(next, allocation));
+    setSkipped(new Set());
   }
 
-  function choose(next: File | null) {
+  async function choose(next: File | null) {
     setFile(next);
-    if (next) void next.text().then((text) => readText(next.name, text));
-  }
-
-  // A file dropped on the Studio opens the dialog already read.
-  const [started, setStarted] = useState(false);
-  if (initialFile && !started) {
-    setStarted(true);
-    void initialFile.text().then((text) => readText(initialFile.name, text));
+    if (next) show({ name: next.name, text: await next.text() });
   }
 
   async function readFromFiles(entry: UploadedDeskFile) {
     setBusy(true);
     try {
       const { fileName, text } = await readUploaded({ eventId, artifactId: entry.artifactId });
-      readText(entry.title || fileName, text);
+      show({ name: entry.title || fileName, text });
     } catch (error) {
       setResult({ source: entry.title, error: getConvexErrorMessage(error, "Couldn't read that file.") });
     } finally {
@@ -173,7 +174,7 @@ function DeskImportBody({
             description="A WING .snap saved on the console, or an X32 / M32 .scn."
             accept=".snap,.scn"
             file={file}
-            onFileChange={choose}
+            onFileChange={(next) => void choose(next)}
             icon={FileArrowUpIcon}
             testId="desk-import-dropzone"
           />
