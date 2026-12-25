@@ -1003,11 +1003,17 @@ export const reattachOccurrence = mutation({
       );
       await syncEventCrewCostUsd(ctx, args.eventId, now);
     } else if (!isMultiDayGroup(series)) {
-      // A multi-day day keeps its own crew cost; only a series has a template budget.
-      await ctx.db.patch(args.eventId, {
-        crewCostUsd: series.occurrenceBudgetCrewCostUsd,
-        updatedAt: now,
-      });
+      // A multi-day day keeps its own crew cost; only a series has a template
+      // budget, and it stands in only while the day has no shifts to price.
+      const { totalShifts } = await computeShiftStats(ctx, event);
+      if (totalShifts > 0) {
+        await syncEventCrewCostUsd(ctx, args.eventId, now);
+      } else {
+        await ctx.db.patch(args.eventId, {
+          crewCostUsd: series.occurrenceBudgetCrewCostUsd,
+          updatedAt: now,
+        });
+      }
     }
 
     await applyPositionTemplates(ctx, args.eventId, startAt, series.positionTemplates ?? [], now);

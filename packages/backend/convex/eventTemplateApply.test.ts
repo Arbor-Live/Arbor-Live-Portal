@@ -1230,3 +1230,39 @@ test("moving someone's shift with a template emails nobody", async () => {
   expect((await crewOnDay(t, day)).map((row) => row.from)).toEqual([-3]);
   expect(await t.run(async (ctx) => ctx.db.query("emailNotifications").take(10))).toEqual([]);
 });
+
+test("resetting to a series with no crew template prices the day's own crew", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, { blockTemplates: [template(SHOW)] });
+  const staffed = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SHOW],
+    shifts: [{ on: "Show", userId: "sam" }],
+  });
+  const empty = await seedDay(t, { groupId, index: 1, sections: [SHOW], shifts: [] });
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.insert("userCompensationRates", {
+      userId: "sam",
+      rateMode: "custom",
+      hourlyRateUsd: 20,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.patch(groupId, { occurrenceBudgetCrewCostUsd: 500 });
+    for (const day of [staffed, empty]) {
+      await ctx.db.patch(day.eventId, { seriesDetached: true, crewCostUsd: 60 });
+    }
+  });
+
+  for (const day of [staffed, empty]) {
+    await staff.mutation(api.eventSeries.reattachOccurrence, { eventId: day.eventId });
+  }
+
+  const costs = await t.run(async (ctx) =>
+    Promise.all([staffed, empty].map(async (day) => (await ctx.db.get(day.eventId))?.crewCostUsd)),
+  );
+  expect(costs).toEqual([60, 500]);
+});
