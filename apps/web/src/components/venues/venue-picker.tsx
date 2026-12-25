@@ -4,10 +4,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api, type Id } from "@/lib/convex-api";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
-import {
-  SearchableSelect,
-  type SearchableSelectOption,
-} from "@/components/inventory/searchable-select";
+import { SearchableSelect } from "@/components/inventory/searchable-select";
 import { useSessionViewer } from "@/components/session-shell-provider";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { venuePickerOptions } from "@/lib/venue-picker-options";
 import {
   formatVenueKindLabel,
   VENUE_KINDS,
@@ -48,15 +46,6 @@ type VenuePickerProps = {
   placeholder?: string;
 };
 
-type VenueOption = {
-  _id: Id<"venues">;
-  name: string;
-  path: string;
-  kind: string;
-  venueType: string;
-  nicknames: string[];
-};
-
 function isUrl(value: string) {
   try {
     new URL(value);
@@ -64,21 +53,6 @@ function isUrl(value: string) {
   } catch {
     return false;
   }
-}
-
-function toSelectOption(venue: VenueOption): SearchableSelectOption {
-  return {
-    value: venue._id,
-    label: venue.name,
-    description: [
-      venue.path !== venue.name ? venue.path : null,
-      `${formatVenueKindLabel(venue.kind as VenueKind)} · ${venue.venueType}`,
-      venue.nicknames.length ? venue.nicknames.join(" · ") : null,
-    ]
-      .filter(Boolean)
-      .join(" · "),
-    keywords: [venue.path, ...venue.nicknames].join(" "),
-  };
 }
 
 export function VenuePicker({
@@ -119,17 +93,10 @@ export function VenuePicker({
 
   const canCreate =
     allowCreate && Boolean(viewer?.isAdmin || viewer?.verticals.includes("Operations"));
-  const selected = selectedRows?.[0] ?? null;
-
-  const options = useMemo(() => {
-    const byId = new Map<string, SearchableSelectOption>();
-    byId.set("", { value: "", label: emptyLabel });
-    if (selected) byId.set(selected._id, toSelectOption(selected as VenueOption));
-    for (const venue of searchRows ?? []) {
-      byId.set(venue._id, toSelectOption(venue as VenueOption));
-    }
-    return [...byId.values()];
-  }, [emptyLabel, searchRows, selected]);
+  const options = useMemo(
+    () => venuePickerOptions({ value, emptyLabel, selectedRows, searchRows }),
+    [emptyLabel, searchRows, selectedRows, value],
+  );
 
   function openCreate(createQuery: string) {
     setDraftName(createQuery);

@@ -218,6 +218,8 @@ uppercase type chip per row (`TypeChip` and `RAIL_STYLES` in
 
 - **Square corners.** `Card` and `Button` are `rounded-none`; follow suit with
   borders, not rounded cards or pills. Only small inline flags use `rounded-md`.
+- **Link text is `text-link`, never `text-primary`.** `primary` is a button fill;
+  in dark mode it is too dark to read as text.
 - **Colour means state, not decoration.** Use the `status-*` tokens: emerald =
   done / booked, amber = needs attention, blue = setup or info, rose /
   `destructive` = cancelled or urgent, slate = neutral moments. Tints are

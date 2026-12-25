@@ -471,8 +471,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
     **Ready to send**, since the artist signed another amount). Paid payouts
     never change.
   - **Invoice link** — an artist line tied to a day opens the position it
-    stands for (`invoiceLineItems.needId`), and filling that position fills the
-    line: an internal act sets its `organizationId`, an outside act clears it
+    stands for (`invoiceLineItems.needId`). A line naming a platform act opens
+    an unnamed position with the act booked on it; any other line gives the
+    position its label. Older positions can be named after an act: that name
+    goes when the act leaves (`dropActNameLabel`), and reads as unnamed while
+    the act is elsewhere on the bill (`positionOwnLabel`). Filling a position
+    fills its line: an internal act sets its `organizationId`, an outside act clears it
     and takes the line's label. Dropping the line leaves the position on the
     bill (the quote stops pricing it); moving a line to another day takes its
     position along. One way only — positions never create lines.
@@ -975,7 +979,8 @@ Update `YEARS` there when the Registrar publishes new dates.
 - An event can link more than one invoice. `events.invoiceId` is the primary:
   it drives status, the pull list, the host, and payment reminders. Other
   invoices are rows in `eventInvoiceLinks` (max 12 per event). The event margin
-  and pipeline booked revenue add those invoices in. An invoice with no primary
+  and pipeline booked revenue add those invoices in, leaving out void ones: a
+  void invoice bills nothing. An invoice with no primary
   events still links back to events that list it as additional, and does not
   own their pull list. Extra invoices stay on the occurrence you edit; a series
   still shares one primary invoice. An event can carry extra invoices with no

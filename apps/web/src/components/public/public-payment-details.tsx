@@ -53,7 +53,7 @@ export function PublicPaymentDetails() {
             href={details.assuEpayUrl}
             target="_blank"
             rel="noreferrer"
-            className="underline underline-offset-4 hover:text-primary"
+            className="underline underline-offset-4 hover:text-link"
           >
             ASSU ePay
           </a>{" "}

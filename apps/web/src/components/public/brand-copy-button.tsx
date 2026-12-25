@@ -32,7 +32,7 @@ export function BrandCopyButton({ value, children, className }: BrandCopyButtonP
       onClick={() => void copy()}
       aria-label={`Copy “${value}”`}
       className={cn(
-        "group inline-flex items-center gap-2 text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "group inline-flex items-center gap-2 text-left transition-colors hover:text-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         className,
       )}
     >

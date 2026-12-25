@@ -226,7 +226,7 @@ export function BookingPriceForm({
             : `The client approved ${locked.invoiceNumber}. Change the price in the quote, where you can send it back for approval.`}{" "}
           <Link
             href={`/dashboard/ops-center/invoices/${locked.invoiceId}`}
-            className="text-primary underline-offset-4 hover:underline"
+            className="text-link underline-offset-4 hover:underline"
           >
             Open {locked.invoiceNumber}
           </Link>

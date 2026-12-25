@@ -672,7 +672,8 @@ async function syncArtistSlotsForInvoice(
       if (line.positionRemoved) continue;
       slotId = await ctx.db.insert("eventArtistNeeds", {
         eventId: line.eventId!,
-        label: trimOptional(line.label),
+        // The act on the line is booked here below; its name isn't the position's.
+        label: line.organizationId?.trim() ? undefined : trimOptional(line.label),
         artistTypes: [],
         status: "open",
         createdAt: now,

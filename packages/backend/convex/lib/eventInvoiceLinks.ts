@@ -16,6 +16,7 @@ export type LinkedInvoiceSummary = {
   _id: Id<"invoices">;
   invoiceNumber: string;
   clientGroupName?: string;
+  status: Doc<"invoices">["status"];
   clientApprovalStatus: Doc<"invoices">["clientApprovalStatus"];
   totalUsd: number;
   artistsSubtotalUsd: number;
@@ -108,6 +109,7 @@ export async function loadLinkedInvoiceSummaries(
       _id: invoice._id,
       invoiceNumber: invoice.invoiceNumber,
       clientGroupName: invoice.clientGroupName,
+      status: invoice.status,
       clientApprovalStatus: invoice.clientApprovalStatus,
       totalUsd: invoice.totalUsd,
       artistsSubtotalUsd: invoice.artistsSubtotalUsd,

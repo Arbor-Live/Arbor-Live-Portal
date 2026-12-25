@@ -120,7 +120,7 @@ export function VenueDetailsSheet({
                       href={details.googleMapsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-primary underline underline-offset-2"
+                      className="text-link underline underline-offset-2"
                     >
                       Open in Google Maps
                     </a>
@@ -156,7 +156,7 @@ export function VenueDetailsSheet({
                     {contact.contactEmail ? (
                       <a
                         href={`mailto:${contact.contactEmail}`}
-                        className="block text-primary underline underline-offset-2"
+                        className="block text-link underline underline-offset-2"
                       >
                         {contact.contactEmail}
                       </a>
@@ -164,7 +164,7 @@ export function VenueDetailsSheet({
                     {contact.contactPhone ? (
                       <a
                         href={`tel:${contact.contactPhone}`}
-                        className="block text-primary underline underline-offset-2"
+                        className="block text-link underline underline-offset-2"
                       >
                         {contact.contactPhone}
                       </a>
@@ -196,7 +196,7 @@ export function VenueDetailsSheet({
                         href={link.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-primary underline underline-offset-2"
+                        className="text-link underline underline-offset-2"
                       >
                         {link.title || link.url}
                       </a>
@@ -217,7 +217,7 @@ export function VenueDetailsSheet({
                       <SourceHint sourcePath={file.sourcePath} inherited={file.inherited} />
                       <StoredAssetLink
                         storedValue={file.r2Key}
-                        className="text-primary underline underline-offset-2"
+                        className="text-link underline underline-offset-2"
                       >
                         {file.title || file.fileName}
                       </StoredAssetLink>

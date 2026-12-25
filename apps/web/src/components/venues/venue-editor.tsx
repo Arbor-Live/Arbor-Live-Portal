@@ -152,7 +152,7 @@ function VenueFilesEditor({
         >
           <StoredAssetLink
             storedValue={file.r2Key}
-            className="truncate text-primary underline underline-offset-2"
+            className="truncate text-link underline underline-offset-2"
           >
             {file.title || file.fileName}
           </StoredAssetLink>
@@ -460,7 +460,7 @@ export function VenueEditor({
                           href={inherited.googleMapsUrl.value}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-primary underline underline-offset-2"
+                          className="text-link underline underline-offset-2"
                         >
                           Open in Google Maps
                         </a>
@@ -565,7 +565,7 @@ export function VenueEditor({
                     {inherited.contact.contactEmail ? (
                       <a
                         href={`mailto:${inherited.contact.contactEmail}`}
-                        className="block text-primary underline underline-offset-2"
+                        className="block text-link underline underline-offset-2"
                       >
                         {inherited.contact.contactEmail}
                       </a>
@@ -573,7 +573,7 @@ export function VenueEditor({
                     {inherited.contact.contactPhone ? (
                       <a
                         href={`tel:${inherited.contact.contactPhone}`}
-                        className="block text-primary underline underline-offset-2"
+                        className="block text-link underline underline-offset-2"
                       >
                         {inherited.contact.contactPhone}
                       </a>
@@ -623,7 +623,7 @@ export function VenueEditor({
                           href={link.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-primary underline underline-offset-2"
+                          className="text-link underline underline-offset-2"
                         >
                           {link.title || link.url}
                         </a>
@@ -662,7 +662,7 @@ export function VenueEditor({
                         <InheritedFrom path={file.source.path} />
                         <StoredAssetLink
                           storedValue={file.r2Key}
-                          className="text-primary underline underline-offset-2"
+                          className="text-link underline underline-offset-2"
                         >
                           {file.title || file.fileName}
                         </StoredAssetLink>
