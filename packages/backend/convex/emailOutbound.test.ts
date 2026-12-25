@@ -369,6 +369,24 @@ describe("getThreadHeaders", () => {
     expect(tally.bytes).toBeLessThan(12_000_000);
   });
 
+  it("keeps emails received at the same instant in the order they were stored", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    for (let n = 1; n <= 3; n += 1) {
+      vi.advanceTimersByTime(1);
+      await insertMessage(t, threadId, n, `m${n}@x.test`);
+    }
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { receivedAt: SENT_AT });
+      }
+    });
+    expect(await t.query(internal.emailOutbound.getThreadHeaders, { threadId })).toEqual({
+      inReplyTo: "m3@x.test",
+      references: ["m1@x.test", "m2@x.test", "m3@x.test"],
+    });
+  });
+
   it("keeps the newest id when another thread of the merge has many newer emails without one", async () => {
     const t = makeTest();
     const { threadId: into } = await seedThread(t);

@@ -94,7 +94,8 @@ export const getThreadHeaders = internalQuery({
       for (const message of oldest) read.set(message._id, message);
     }
     const ids = [...read.values()]
-      .sort((a, b) => a.receivedAt - b.receivedAt)
+      // Same instant: in the order they were stored, as the index and the conversation have it.
+      .sort((a, b) => a.receivedAt - b.receivedAt || a._creationTime - b._creationTime)
       .flatMap((message) => message.messageId ?? []);
     return buildThreadReferences({ root: ids[0], recent: ids });
   },
