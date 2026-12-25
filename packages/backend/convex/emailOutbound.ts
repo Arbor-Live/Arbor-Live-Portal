@@ -90,7 +90,7 @@ export const getThreadHeaders = internalQuery({
     newest.sort(byTime);
     return buildThreadReferences({
       root: oldest.find((message) => message.messageId)?.messageId,
-      recent: newest.slice(-HEADER_SCAN_LIMIT).flatMap((message) => message.messageId ?? []),
+      recent: newest.flatMap((message) => message.messageId ?? []),
     });
   },
 });

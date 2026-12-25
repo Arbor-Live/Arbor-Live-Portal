@@ -320,8 +320,9 @@ notification stores `booking: { threadId, from }`.
   uses the raw SDK (see [Outbound sending](#outbound-sending)).
   `emailOutbound.getThreadHeaders` reads the stored messages, inbound and
   outbound, of the thread the email is on when the headers are built (a merge
-  during rendering moves it), and, while that thread is still emptying into
-  another, of that one too: `In-Reply-To` is the newest message's id and `References` is the
+  during rendering moves it) and, mid-merge, of every thread of that merge
+  (`conversationThreads`), up to 30 messages and a share of about 3 MB from each
+  end: `In-Reply-To` is the newest message's id and `References` is the
   thread's first id plus the newest nine (ten in all, well under the 998-character
   header line limit).
 - **Recording.** `emailOutbound.markBookingEmailSent` marks the notification sent

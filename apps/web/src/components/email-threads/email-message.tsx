@@ -394,6 +394,7 @@ export function MessageCard(props: {
     !outbound &&
     !message.changeRequestedAt &&
     (message.matchedBy === "sender" || message.matchedBy === "manual");
+  const canConfirm = !outbound && message.matchedBy === "sender";
   return (
     <article
       data-testid="booking-message"
@@ -455,12 +456,12 @@ export function MessageCard(props: {
       <div className="mt-3 space-y-3 sm:pl-11">
         <MessageBody text={message.bodyText} />
         <Attachments message={message} addFilesToEventId={props.addFilesToEventId} />
-        {!readOnly && (message.canMakeChangeRequest || canMove) ? (
+        {!readOnly && (message.canMakeChangeRequest || canConfirm || canMove) ? (
           <div className="flex flex-wrap items-center gap-2">
             {message.canMakeChangeRequest && message.changeRequestQuoteId ? (
               <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} />
             ) : null}
-            {canMove && message.matchedBy === "sender" ? (
+            {canConfirm ? (
               <ConfirmBookingButton messageId={message._id} threadId={message.threadId} />
             ) : null}
             {canMove ? <MoveEmailButton messageId={message._id} threadId={message.threadId} /> : null}

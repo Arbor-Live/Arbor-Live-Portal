@@ -311,6 +311,20 @@ describe("getThreadHeaders", () => {
     });
   });
 
+  it("keeps the newest id when another thread of the merge has many newer emails without one", async () => {
+    const t = makeTest();
+    const { threadId: into } = await seedThread(t);
+    for (let n = 1; n <= 3; n += 1) await insertMessage(t, into, n, `m${n}@x.test`);
+    const source = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 30, createdAt: 0, mergingIntoId: into }),
+    );
+    for (let n = 4; n <= 33; n += 1) await insertMessage(t, source, n);
+    expect(await t.query(internal.emailOutbound.getThreadHeaders, { threadId: into })).toEqual({
+      inReplyTo: "m3@x.test",
+      references: ["m1@x.test", "m2@x.test", "m3@x.test"],
+    });
+  });
+
   it("finds the newest email on any of seven threads emptying into one", async () => {
     const t = makeTest();
     const { threadId: into } = await seedThread(t);
