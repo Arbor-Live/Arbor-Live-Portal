@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { DotsThreeIcon } from "@phosphor-icons/react";
 import { api, type Id } from "@/lib/convex-api";
@@ -181,6 +181,7 @@ export function RentalFulfillmentSheet({
   );
 
   const [busy, setBusy] = useState(false);
+  const lateUndoRef = useRef(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [damageForUnitId, setDamageForUnitId] = useState<Id<"eventRentalUnits"> | null>(null);
   const [damageItemId, setDamageItemId] = useState<Id<"inventoryItems"> | undefined>();
@@ -334,6 +335,18 @@ export function RentalFulfillmentSheet({
       reportError(err);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function undoLateExtra(unitId: Id<"eventRentalUnits">) {
+    if (lateUndoRef.current) return;
+    lateUndoRef.current = true;
+    try {
+      await undoOutboundUnit({ unitId });
+    } catch (err) {
+      setLocalError(getConvexErrorMessage(err));
+    } finally {
+      lateUndoRef.current = false;
     }
   }
 
@@ -726,7 +739,7 @@ export function RentalFulfillmentSheet({
                       disabled={busy}
                       autoFocus
                       label={scannerLabel}
-                      collapseCamera={isExceptions}
+                      collapseCamera={isExceptions && !replaceTarget}
                     />
                   ) : null}
 
@@ -1077,7 +1090,7 @@ export function RentalFulfillmentSheet({
                               )}
                             </span>
                             {canLateAdd &&
-                            !unit.pullListItemId &&
+                            unit.addedAfterCompletion &&
                             (unit.returnStatus ?? "pending") === "pending" &&
                             !unit.damageReportId ? (
                               <Button
@@ -1085,11 +1098,7 @@ export function RentalFulfillmentSheet({
                                 size="sm"
                                 variant="ghost"
                                 disabled={busy}
-                                onClick={() =>
-                                  void undoOutboundUnit({ unitId: unit._id }).catch((err) =>
-                                    setLocalError(getConvexErrorMessage(err)),
-                                  )
-                                }
+                                onClick={() => void undoLateExtra(unit._id)}
                               >
                                 Undo
                               </Button>

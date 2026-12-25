@@ -255,6 +255,20 @@ describe("leftovers", () => {
     expect(removed.assetId).toBeUndefined();
   });
 
+  test("undoing a replace after the pull-list line is gone falls back to the unit's own type name", async () => {
+    const { staff, t, eventId } = await startedDelivery();
+    const stand = (await workspaceUnits(staff, eventId)).find((unit) => unit.label === "Mic stand")!;
+    await staff.mutation(api.eventRentalFulfillment.replaceOutboundUnit, { unitId: stand._id, raw: "99" });
+    await t.run(async (ctx) => {
+      const unit = await ctx.db.get(stand._id);
+      await ctx.db.delete(unit!.pullListItemId!);
+    });
+    await staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: stand._id });
+    const after = (await workspaceUnits(staff, eventId)).find((unit) => unit._id === stand._id)!;
+    expect(after.label).toBe("Mic stand");
+    expect(after.outboundStatus).toBe("pending");
+  });
+
   test("setOutboundDisposition still accepts replace as an untagged replacement", async () => {
     const { staff, eventId } = await startedDelivery();
     const unit = (await workspaceUnits(staff, eventId))[0]!;
@@ -310,6 +324,37 @@ describe("late delivery add", () => {
     await staff.mutation(api.eventRentalFulfillment.startReturn, { eventId });
     const ws = await staff.query(api.eventRentalFulfillment.getReturnWorkspace, { eventId });
     expect(ws?.units).toHaveLength(4);
+  });
+
+  test("an extra packed before completion can't be undone afterwards, one added after can", async () => {
+    const { staff, eventId } = await startedDelivery();
+    const early = await staff.mutation(api.eventRentalFulfillment.scanOutboundAsset, {
+      eventId,
+      raw: "99",
+    });
+    expect(early.addedToRental).toBe(true);
+    await staff.mutation(api.eventRentalFulfillment.resolveRemainingOutbound, {
+      eventId,
+      status: "no_tag",
+    });
+    await staff.mutation(api.eventRentalFulfillment.completeOutbound, { eventId });
+
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: early.unitId }),
+    ).rejects.toThrow(/went out with the delivery/);
+
+    const late = await staff.mutation(api.eventRentalFulfillment.addToCompletedOutbound, {
+      eventId,
+      raw: "1",
+    });
+    const rented = await staff.query(api.eventRentalFulfillment.listRentedEquipment, { eventId });
+    expect(rented.find((unit) => unit._id === early.unitId)?.addedAfterCompletion).toBeUndefined();
+    expect(rented.find((unit) => unit._id === late.unitId)?.addedAfterCompletion).toBe(true);
+
+    await staff.mutation(api.eventRentalFulfillment.undoOutboundUnit, { unitId: late.unitId });
+    const after = await staff.query(api.eventRentalFulfillment.listRentedEquipment, { eventId });
+    expect(after.some((unit) => unit._id === early.unitId)).toBe(true);
+    expect(after.some((unit) => unit._id === late.unitId)).toBe(false);
   });
 
   test("a late extra can be undone, a listed unit cannot", async () => {

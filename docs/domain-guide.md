@@ -1049,8 +1049,8 @@ Update `YEARS` there when the Registrar publishes new dates.
   the client warns with Undo. The delivery workspace shows each pending line's
   usual shelf and candidate tags (`getOutboundPickHints`) and groups pending
   lines by shelf. A forgotten item can be added to a completed delivery
-  (`addToCompletedOutbound`) until the return completes; undoing it is only possible
-  while the return hasn't touched it (no return status, no damage report). After a return
+  (`addToCompletedOutbound`) until the return completes; only items added this way (`addedAfterCompletion`) can be undone, and only
+  while the return hasn't touched them (no return status, no damage report). After a return
   completes with `missing` units, they show a "Missing from <event>" chip
   (`getReturnWorkspace.missingUnits`, `getMissingForItem`); a late scan
   (`lateCheckInReturnAsset`) or Found (`markMissingFound`) clears it, and

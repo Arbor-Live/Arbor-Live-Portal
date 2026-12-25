@@ -162,6 +162,7 @@ export function optimisticUndoOutboundUnit(
   patchOutboundWorkspace(localStore, eventId, (current) => {
     const target = current.units.find((unit) => unit._id === args.unitId);
     if (!target || target.outboundStatus === "pending") return current;
+    if (current.status === "completed" && !target.addedAfterCompletion) return current;
 
     const now = Date.now();
     const units = !target.pullListItemId

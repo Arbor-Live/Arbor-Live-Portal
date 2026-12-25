@@ -36,17 +36,25 @@ export function AssetScanner({
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [cameraCollapsed, setCameraCollapsed] = useState(collapseCamera);
+  // Collapsed by the page rather than by the user, so it opens again when the page stops asking.
+  const [autoCollapsed, setAutoCollapsed] = useState(collapseCamera);
   const [seenCollapseCamera, setSeenCollapseCamera] = useState(collapseCamera);
   if (seenCollapseCamera !== collapseCamera) {
     setSeenCollapseCamera(collapseCamera);
-    if (collapseCamera) setCameraCollapsed(true);
+    if (collapseCamera && !cameraCollapsed) {
+      setCameraCollapsed(true);
+      setAutoCollapsed(true);
+    } else if (!collapseCamera && autoCollapsed) {
+      setCameraCollapsed(false);
+      setAutoCollapsed(false);
+    }
   }
   const [focusOnMount] = useState(() => Boolean(autoFocus) && !hasCoarsePointer());
   // The camera stays open between reads, so a run of assets scans back to back.
-  const camera = useBarcodeCamera(handleSubmit);
+  const camera = useBarcodeCamera((raw) => handleSubmit(raw, "camera"));
   const { cameraOn, toggleCamera, supported } = camera;
 
-  async function handleSubmit(raw: string): Promise<ScanOutcome> {
+  async function handleSubmit(raw: string, source: "text" | "camera"): Promise<ScanOutcome> {
     const trimmed = raw.trim();
     if (!trimmed || busy || disabled) return "dropped";
     setBusy(true);
@@ -59,8 +67,8 @@ export function AssetScanner({
     } finally {
       setBusy(false);
       // The field is disabled while a read resolves, which drops focus; a hardware scanner needs it back.
-      // Touch screens skip it: the keyboard would cover the camera.
-      if (focusOnMount) requestAnimationFrame(() => inputRef.current?.focus());
+      // A camera read never takes it: the keyboard would cover the camera.
+      if (source === "text") requestAnimationFrame(() => inputRef.current?.focus());
     }
   }
 
@@ -72,7 +80,7 @@ export function AssetScanner({
           className="flex gap-1.5"
           onSubmit={(event) => {
             event.preventDefault();
-            void handleSubmit(value);
+            void handleSubmit(value, "text");
           }}
         >
           <Input
@@ -107,7 +115,10 @@ export function AssetScanner({
       <BarcodeCameraView
         camera={camera}
         collapsed={cameraCollapsed}
-        onCollapsedChange={setCameraCollapsed}
+        onCollapsedChange={(next) => {
+          setCameraCollapsed(next);
+          setAutoCollapsed(false);
+        }}
         idleHint="The camera stays open, so you can scan one asset after another."
         testId="asset-scanner-last"
       />

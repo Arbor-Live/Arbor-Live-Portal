@@ -71,6 +71,7 @@ const unitValidator = v.object({
   outboundStatus: outboundStatusValue,
   returnStatus: v.optional(returnStatusValue),
   damageReportId: v.optional(v.id("damageReports")),
+  addedAfterCompletion: v.optional(v.boolean()),
   createdAt: v.number(),
   updatedAt: v.number(),
 });
@@ -122,7 +123,7 @@ async function ensurePendingUnitsForOutbound(
 /** The label a unit was first built with from its pull-list line (see `expandPullListNeeds`). */
 async function pullListLabelForUnit(ctx: MutationCtx, unit: Doc<"eventRentalUnits">) {
   const line = unit.pullListItemId ? await ctx.db.get(unit.pullListItemId) : null;
-  if (!line) return unit.label;
+  if (!line) return await typeLabel(ctx, unit.typeId, unit.label);
   const lineKind = line.lineKind ?? (line.packageId ? "package" : "type");
   if (lineKind === "type") return line.label;
   return await typeLabel(ctx, unit.typeId, line.label);
@@ -549,6 +550,7 @@ async function packOutboundFromScan(
   event: Doc<"events">,
   fulfillment: Doc<"eventRentalFulfillments">,
   raw: string,
+  opts: { afterCompletion?: boolean } = {},
 ) {
   const root = await resolveInventoryItemByScan(ctx, raw);
   if (!root) unresolvedScanError(raw);
@@ -653,6 +655,7 @@ async function packOutboundFromScan(
       typeId: item.typeId,
       label,
       outboundStatus: "scanned",
+      addedAfterCompletion: opts.afterCompletion ? true : undefined,
       createdAt: now,
       updatedAt: now,
     });
@@ -720,7 +723,7 @@ export const addToCompletedOutbound = mutation({
       if (await findCompletedReturn(ctx, args.eventId)) {
         appError("RETURN_ALREADY_COMPLETED", "The return is already completed, so this delivery can't change.");
       }
-      return await packOutboundFromScan(ctx, event, fulfillment, args.raw);
+      return await packOutboundFromScan(ctx, event, fulfillment, args.raw, { afterCompletion: true });
     });
   },
 });
@@ -880,10 +883,16 @@ export const undoOutboundUnit = mutation({
       appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
     }
     if (fulfillment.status !== "in_progress") {
-      // After the delivery closes, only an extra added late can come back off, and only
-      // while nothing has happened to it on the return.
+      // After the delivery closes, only an extra added through `addToCompletedOutbound` can
+      // come back off, and only while nothing has happened to it on the return.
       if (unit.pullListItemId || (await findCompletedReturn(ctx, unit.eventId))) {
         appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
+      }
+      if (!unit.addedAfterCompletion) {
+        appError(
+          "OUTBOUND_NOT_IN_PROGRESS",
+          "This item went out with the delivery, so it can't be undone here.",
+        );
       }
       if ((unit.returnStatus ?? "pending") !== "pending" || unit.damageReportId) {
         appError(
