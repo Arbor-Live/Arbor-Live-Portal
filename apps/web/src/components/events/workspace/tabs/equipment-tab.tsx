@@ -17,15 +17,6 @@ export function EquipmentTab() {
     () => (eventData?.pullListItems ?? []).map((row) => mapPullListRow(row)),
     [eventData?.pullListItems],
   );
-  // Remount the list when the saved rows change so it re-seeds its own form.
-  const syncKey = useMemo(
-    () =>
-      initialItems
-        .map((row) => `${row.id ?? "new"}:${row.lineKind}:${row.typeId ?? row.packageId}:${row.quantityRequired}`)
-        .join("|"),
-    [initialItems],
-  );
-
   if (!eventData || !baseline) {
     return <p className="text-sm text-muted-foreground">Loading pull list…</p>;
   }
@@ -34,7 +25,6 @@ export function EquipmentTab() {
     <Card>
       <CardContent>
         <EventPullList
-          key={syncKey}
           eventId={eventId}
           eventType={draft.eventType}
           rentalFulfillmentMode={draft.rentalFulfillmentMode}

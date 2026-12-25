@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { CameraIcon, PackageIcon, PlusIcon } from "@phosphor-icons/react";
+import { ArrowsLeftRightIcon, CameraIcon, PackageIcon, PlusIcon } from "@phosphor-icons/react";
 import { activeFilters, FilterBar, type FilterDefinition, type FilterState } from "@/components/filter-bar";
 import { EmptyState, ListSummary, RowCell, RowFlag, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
@@ -20,11 +20,14 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { LIFECYCLE_OPTIONS, lifecycleSummary } from "@/lib/inventory-lifecycle";
 import { notify } from "@/lib/notify";
 import { AssetScanner } from "./asset-scanner";
+import { BulkPlaceDialog, type BulkPlaceKind } from "./bulk-place-dialog";
 import { inventoryItemLabel, toCategoryOptions } from "./constants";
 import { CreateAssetWizard } from "./create-asset-wizard";
 import { DamageReportWizard } from "./damage-report-wizard";
 import { RetagItemDialog, RetireItemDialog, type LifecycleTarget } from "./item-lifecycle-dialogs";
 import { ItemSheet } from "./item-sheet";
+import { MoveModePanel } from "./move-mode-panel";
+import { useBulkInventoryActions } from "./use-bulk-inventory-actions";
 import { formatTypeDisplay } from "./package-section-utils";
 
 const CONTAINER_OPTIONS = [
@@ -79,6 +82,8 @@ export function ItemsManager() {
   const [damageItemId, setDamageItemId] = useState<Id<"inventoryItems"> | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [moveModeOpen, setMoveModeOpen] = useState(false);
+  const [placeKind, setPlaceKind] = useState<BulkPlaceKind | null>(null);
   const [scanRaw, setScanRaw] = useState("");
   const [scanError, setScanError] = useState<string | null>(null);
   const [bulkPending, setBulkPending] = useState(false);
@@ -110,6 +115,15 @@ export function ItemsManager() {
     }
     return map;
   }, [itemSummaries]);
+  const containerOf = useMemo(() => {
+    const map = new Map<Id<"inventoryItems">, Id<"inventoryItems"> | undefined>(
+      (itemSummaries ?? []).map((item) => [item._id, item.containedInAssetId]),
+    );
+    // The summary is capped at 1,000 rows; the loaded pages carry containment too.
+    for (const item of items) map.set(item._id, item.containedInAssetId);
+    return map;
+  }, [itemSummaries, items]);
+  const bulk = useBulkInventoryActions(useCallback((id: Id<"inventoryItems">) => containerOf.get(id), [containerOf]));
   const inService = itemSummaries?.filter((item) => item.lifecycle !== "retired");
   const retiredCount = (itemSummaries?.length ?? 0) - (inService?.length ?? 0);
 
@@ -142,7 +156,12 @@ export function ItemsManager() {
     [categories, locations, types],
   );
 
-  /** Scan to find: open the scanned item's panel, wherever it is in the list. */
+  /**
+   * Scan to find: select the scanned row and open its panel. The scanner and
+   * the filters stay as they were, so the next scan is one beep away. Only a
+   * unit that isn't in the loaded page narrows the search to its tag, which
+   * the search box's clear button undoes.
+   */
   useEffect(() => {
     if (!scanRaw.trim() || scanResolved === undefined) return;
     if (scanResolved === null) {
@@ -152,14 +171,16 @@ export function ItemsManager() {
       return;
     }
     setScanError(null);
-    // Narrow the list to it too, so the row is on screen and selected behind the panel.
-    setSearch(scanResolved.assetId);
-    setFilters({});
-    setSelected(new Set([scanResolved._id]));
+    if (!items.some((item) => item._id === scanResolved._id)) setSearch(scanResolved.assetId);
+    setSelected((prev) => new Set(prev).add(scanResolved._id));
     setSelectedId(scanResolved._id);
     setScanRaw("");
-    setScanOpen(false);
-  }, [scanResolved, scanRaw, setSelectedId]);
+  }, [scanResolved, scanRaw, items, setSelectedId]);
+
+  const locationOptions = useMemo(
+    () => (locations ?? []).map((location) => ({ value: location._id, label: location.path })),
+    [locations],
+  );
 
   const selectedIds = items.filter((item) => selected.has(item._id)).map((item) => item._id);
   const inContainers = items.filter((item) => item.containedInAssetId).length;
@@ -167,6 +188,19 @@ export function ItemsManager() {
   const narrowed =
     Boolean(search.trim()) || Object.keys(activeFilters(hidesRetired(filters) ? {} : filters)).length > 0;
   const allSelected = items.length > 0 && items.every((item) => selected.has(item._id));
+
+  const containerOptions = useMemo(
+    () =>
+      (inService ?? [])
+        .filter((item) => !selected.has(item._id))
+        .map((item) => ({
+          value: item._id,
+          label: inventoryItemLabel(item),
+          description: item.type ? formatTypeDisplay(item.type) : undefined,
+          keywords: item.serialNumber,
+        })),
+    [inService, selected],
+  );
 
   function withClearedSelection<T>(setter: (value: T) => void) {
     return (value: T) => {
@@ -248,6 +282,10 @@ export function ItemsManager() {
               <CameraIcon />
               Scan
             </Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => setMoveModeOpen((open) => !open)}>
+              <ArrowsLeftRightIcon />
+              Move mode
+            </Button>
             <Button type="button" size="sm" onClick={() => setWizardOpen(true)}>
               <PlusIcon />
               New item
@@ -269,6 +307,10 @@ export function ItemsManager() {
           <AssetScanner onSubmit={(raw) => setScanRaw(raw)} autoFocus />
           {scanError ? <p className="mt-2 text-sm text-destructive">{scanError}</p> : null}
         </div>
+      ) : null}
+
+      {moveModeOpen ? (
+        <MoveModePanel locations={locationOptions} onClose={() => setMoveModeOpen(false)} />
       ) : null}
 
       <FilterBar
@@ -323,7 +365,24 @@ export function ItemsManager() {
               <Button type="button" size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
                 Clear selection
               </Button>
-              <Button type="button" size="sm" variant="destructive" disabled={bulkPending} onClick={() => void bulkDelete()}>
+              <Button type="button" size="sm" variant="outline" disabled={bulk.pending} onClick={() => setPlaceKind("location")}>
+                Move to…
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={bulk.pending} onClick={() => setPlaceKind("container")}>
+                Put in container…
+              </Button>
+              {canManage ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={bulk.pending}
+                  onClick={() => void bulk.setInRepair(selectedIds, true)}
+                >
+                  Mark in repair
+                </Button>
+              ) : null}
+              <Button type="button" size="sm" variant="destructive" disabled={bulkPending || bulk.pending} onClick={() => void bulkDelete()}>
                 Delete selected
               </Button>
             </div>
@@ -340,6 +399,7 @@ export function ItemsManager() {
                     onClick={() => {
                       setSearch("");
                       setFilters(HIDE_RETIRED);
+                      setSelected(new Set());
                     }}
                   >
                     Clear search and filters
@@ -522,6 +582,29 @@ export function ItemsManager() {
           onReinstate: reinstate,
           onRetag: setRetagTarget,
           onDelete: deleteItem,
+        }}
+      />
+      <BulkPlaceDialog
+        kind={placeKind}
+        count={selectedIds.length}
+        options={placeKind === "container" ? containerOptions : locationOptions}
+        busy={bulk.pending}
+        onOpenChange={(open) => !open && setPlaceKind(null)}
+        onConfirm={async (option) => {
+          const stillOut = selectedIds.filter((id) => outOnById.has(id)).length;
+          const done =
+            placeKind === "container"
+              ? await bulk.putInContainer(selectedIds, option.value as Id<"inventoryItems">, option.label)
+              : await bulk.moveToLocation(selectedIds, option.value as Id<"storageLocations">, option.label);
+          if (done) {
+            if (stillOut) {
+              notify.warning(
+                `${plural(stillOut, "unit")} still ${stillOut === 1 ? "shows" : "show"} out on a rental. Only the home changed; process the return on the event to bring ${stillOut === 1 ? "it" : "them"} back.`,
+              );
+            }
+            setPlaceKind(null);
+            setSelected(new Set());
+          }
         }}
       />
       <RetireItemDialog target={retireTarget} onOpenChange={(open) => !open && setRetireTarget(null)} />

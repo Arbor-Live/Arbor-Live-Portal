@@ -26,6 +26,7 @@ import {
   type ItemDetailsContainerOption,
 } from "./inventory-item-details";
 import { SearchableSelect } from "./searchable-select";
+import { suggestNextAssetId } from "@/lib/next-asset-id";
 import { applyLabelScan, emptyTag, type WizardTag } from "./wizard-tags-model";
 
 type TypeDraft = {
@@ -81,6 +82,8 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
   const types = useQuery(api.inventoryTypes.listOptions, {});
   const locations = useQuery(api.storageLocations.list, {});
   const itemSummaries = useQuery(api.inventoryItems.listSummaries, {});
+  const allAssetIds = useQuery(api.inventoryItems.listAssetIds, {});
+  const oldAssetIds = useQuery(api.inventoryItems.listAssetIdAliases, {});
   const convex = useConvex();
   const createType = useMutation(api.inventoryTypes.create);
   const createMany = useMutation(api.inventoryItems.createMany);
@@ -126,6 +129,19 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
     () => (locations ?? []).map((location) => ({ value: location._id, label: location.path })),
     [locations],
   );
+
+  const existingAssetIds = useMemo(
+    () => [
+      ...(allAssetIds ?? []).flatMap((item) => (item.assetId ? [item.assetId] : [])),
+      ...(oldAssetIds ?? []),
+    ],
+    [allAssetIds, oldAssetIds],
+  );
+
+  function nextFreeAssetId(forTag: WizardTag) {
+    const inBatch = tags.filter((tag) => tag !== forTag).map(tagAssetId);
+    return suggestNextAssetId([...existingAssetIds, ...inBatch]);
+  }
 
   function updateTag(localId: string, patch: Partial<WizardTag>) {
     setTags((prev) => prev.map((tag) => (tag.localId === localId ? { ...tag, ...patch } : tag)));
@@ -545,6 +561,9 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
                       else serialInputRefs.current.delete(tag.localId);
                     }}
                     autoFocusAssetId={index === 0}
+                    assetIdSuggestion={
+                      allAssetIds && oldAssetIds && !tag.assetId.trim() ? nextFreeAssetId(tag) : undefined
+                    }
                     testIdPrefix="wizard"
                   />
                   <ContainsEditor

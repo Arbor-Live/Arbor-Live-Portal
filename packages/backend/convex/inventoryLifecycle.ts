@@ -18,6 +18,7 @@ import {
   retirementReasonValue,
 } from "./lib/inventoryLifecycle";
 import { listItemWithDescendants } from "./lib/rentalFulfillment";
+import { MAX_BULK_ITEMS } from "./inventoryBulk";
 
 /** Retiring, reinstating and relabeling gear is Operations' call, like decommissioning from a damage report. */
 async function requireInventoryManager(ctx: Parameters<typeof requireAuth>[0]) {
@@ -241,6 +242,65 @@ export const setInRepair = mutation({
         at: now,
       });
       return null;
+    });
+  },
+});
+
+/**
+ * Mark many units in or out of repair at once. Units already in the asked
+ * state and retired units are skipped, so `changed` is exactly what an undo
+ * (the same call with `inRepair` flipped) should put back.
+ */
+export const setManyInRepair = mutation({
+  args: {
+    ids: v.array(v.id("inventoryItems")),
+    inRepair: v.boolean(),
+    notes: v.optional(v.string()),
+  },
+  returns: v.object({
+    changed: v.array(v.id("inventoryItems")),
+    skipped: v.array(v.object({ id: v.id("inventoryItems"), reason: v.string() })),
+  }),
+  handler: async (ctx, args) => {
+    const user = await requireInventoryManager(ctx);
+    return await withReportableErrors("inventoryLifecycle.setManyInRepair", async () => {
+      const ids = [...new Set(args.ids)];
+      if (ids.length === 0) appError("INVENTORY_BULK_EMPTY", "Pick at least one item.");
+      if (ids.length > MAX_BULK_ITEMS) {
+        appError("INVENTORY_BULK_TOO_MANY", `Change up to ${MAX_BULK_ITEMS} items at a time.`);
+      }
+      const next = args.inRepair ? "in_repair" : "active";
+      const notes = args.notes?.trim() || undefined;
+      const actorUserId = getUserId(user);
+      const now = Date.now();
+      const changed: typeof ids = [];
+      const skipped: { id: (typeof ids)[number]; reason: string }[] = [];
+      for (const id of ids) {
+        const item = await ctx.db.get(id);
+        if (!item) {
+          skipped.push({ id, reason: "Item not found." });
+          continue;
+        }
+        const current = lifecycleOf(item);
+        if (current === "retired") {
+          skipped.push({ id, reason: `${itemLabel(item)} is retired. Reinstate it first.` });
+          continue;
+        }
+        if (current === next) {
+          skipped.push({ id, reason: `${itemLabel(item)} is already ${args.inRepair ? "in repair" : "in service"}.` });
+          continue;
+        }
+        await ctx.db.patch(id, { lifecycle: next, updatedAt: now });
+        await recordItemHistory(ctx, {
+          inventoryItemId: id,
+          kind: args.inRepair ? "repair_started" : "repair_finished",
+          notes,
+          actorUserId,
+          at: now,
+        });
+        changed.push(id);
+      }
+      return { changed, skipped };
     });
   },
 });

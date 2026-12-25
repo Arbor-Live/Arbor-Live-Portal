@@ -59,6 +59,7 @@ type InventoryItemDetailsProps = {
   assetIdInputRef?: Ref<HTMLInputElement>;
   serialInputRef?: Ref<HTMLInputElement>;
   autoFocusAssetId?: boolean;
+  assetIdSuggestion?: { assetId: string; label: string };
   /** When set, renders the testid-wrapped fields the item editor's e2e relies on. */
   testIdPrefix?: string;
   siteBase?: string;
@@ -86,6 +87,7 @@ export function InventoryItemDetails({
   assetIdInputRef,
   serialInputRef,
   autoFocusAssetId,
+  assetIdSuggestion,
   testIdPrefix,
   siteBase,
   disabled,
@@ -144,6 +146,16 @@ export function InventoryItemDetails({
           />
           {errors?.assetId ? (
             <p className="text-xs text-destructive">{errors.assetId}</p>
+          ) : null}
+          {assetIdSuggestion && !values.assetId.trim() && !disabled ? (
+            <button
+              type="button"
+              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              data-testid={testIdPrefix ? `${testIdPrefix}-suggest-asset-id` : undefined}
+              onClick={() => onChange({ assetId: assetIdSuggestion.assetId })}
+            >
+              Use next free ID: {assetIdSuggestion.label}
+            </button>
           ) : null}
           {assetLooksLikeSerial ? (
             <p className="text-xs text-status-amber-700">

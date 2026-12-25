@@ -55,7 +55,6 @@ type RentalFulfillmentSheetProps = {
   onOpenChange: (open: boolean) => void;
   eventId: Id<"events">;
   direction: Direction;
-  onMessage?: (message: string) => void;
   onError?: (message: string) => void;
 };
 

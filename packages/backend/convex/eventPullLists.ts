@@ -469,34 +469,214 @@ export const removeItem = mutation({
   },
 });
 
+const MAX_QUANTITY_UPDATES = 200;
+
+function scaffoldKey(row: {
+  lineKind?: "type" | "package";
+  packageId?: Id<"inventoryPackages">;
+  typeId?: Id<"inventoryTypes">;
+}) {
+  return resolveLineKind(row) === "package" ? `package:${row.packageId}` : `type:${row.typeId}`;
+}
+
+export type ScaffoldPreview = {
+  /** Invoice-sourced lines that "Load from invoice" deletes and rebuilds. */
+  replaced: number;
+  kept: number;
+  added: number;
+  /** Replaced lines whose quantity was changed from what the invoice says; it goes back to the invoice's. */
+  quantityReset: number;
+  /** Replaced lines carrying a note, which goes with the line. */
+  notesLost: number;
+};
+
+/** What "Load from invoice" will do to `existing`, given the rows the invoice yields. */
+export function summarizeScaffoldReplacement(
+  existing: Doc<"eventPullListItems">[],
+  scaffoldRows: ScaffoldRow[],
+): ScaffoldPreview {
+  const invoiceSourced = existing.filter((row) => (row.source ?? "manual") !== "manual");
+  const currentByKey = new Map<string, number>();
+  for (const row of invoiceSourced) {
+    const key = scaffoldKey(row);
+    currentByKey.set(key, (currentByKey.get(key) ?? 0) + row.quantityRequired);
+  }
+  const expectedByKey = new Map<string, number>();
+  for (const row of scaffoldRows) {
+    const key = scaffoldKey(row);
+    expectedByKey.set(key, (expectedByKey.get(key) ?? 0) + row.quantityRequired);
+  }
+  let quantityReset = 0;
+  for (const [key, expected] of expectedByKey) {
+    const current = currentByKey.get(key);
+    if (current !== undefined && current !== expected) quantityReset += 1;
+  }
+  return {
+    replaced: invoiceSourced.length,
+    kept: existing.length - invoiceSourced.length,
+    added: scaffoldRows.length,
+    quantityReset,
+    notesLost: invoiceSourced.filter((row) => row.notes?.trim()).length,
+  };
+}
+
+async function loadScaffoldInputs(ctx: QueryCtx | MutationCtx, eventId: Id<"events">) {
+  const event = await ctx.db.get(eventId);
+  if (!event) appError("EVENT_NOT_FOUND", "Event not found.");
+  if (!event.invoiceId) {
+    appError("PULL_LIST_NEEDS_INVOICE", "Link an invoice to this event before scaffolding.");
+  }
+  // Match getInvoiceSyncStatus: split "total" quantities across sibling days /
+  // series occurrences so sync comparison stays stable after scaffolding.
+  const billableOccurrenceCount = Math.max(1, await resolveBillableOccurrenceCount(ctx, event.invoiceId));
+  const scaffoldRows = await buildScaffoldRowsFromInvoice(ctx, event.invoiceId, billableOccurrenceCount);
+  const existing = await ctx.db
+    .query("eventPullListItems")
+    .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+    .take(500);
+  return { scaffoldRows, existing };
+}
+
+/** What "Load from invoice" would replace and keep, so the UI can say so before it does. */
+export const getScaffoldPreview = query({
+  args: { eventId: v.id("events") },
+  returns: v.object({
+    replaced: v.number(),
+    kept: v.number(),
+    added: v.number(),
+    quantityReset: v.number(),
+    notesLost: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const { scaffoldRows, existing } = await loadScaffoldInputs(ctx, args.eventId);
+    return summarizeScaffoldReplacement(existing, scaffoldRows);
+  },
+});
+
+/**
+ * Add one line without touching the rest of the list (`upsertItems` replaces
+ * the whole list, so a stale client could delete rows). Also how an undone
+ * removal comes back, with its original quantity, source and place.
+ */
+export const addItem = mutation({
+  args: {
+    eventId: v.id("events"),
+    item: v.object({
+      lineKind: pullListLineKindValue,
+      typeId: v.optional(v.id("inventoryTypes")),
+      packageId: v.optional(v.id("inventoryPackages")),
+      label: v.optional(v.string()),
+      quantityRequired: v.number(),
+      source: v.optional(pullListSourceValue),
+      sourcePackageId: v.optional(v.id("inventoryPackages")),
+      sourceInvoiceLineKey: v.optional(v.string()),
+      excludedTypeIds: v.optional(v.array(v.id("inventoryTypes"))),
+      sortOrder: v.optional(v.number()),
+      notes: v.optional(v.string()),
+    }),
+  },
+  returns: v.id("eventPullListItems"),
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    return await withReportableErrors("eventPullLists.addItem", async () => {
+      const event = await ctx.db.get(args.eventId);
+      if (!event) appError("EVENT_NOT_FOUND", "Event not found.");
+      if (!Number.isFinite(args.item.quantityRequired) || args.item.quantityRequired < 1) {
+        appError("PULL_LIST_QUANTITY_INVALID", "Quantity must be at least 1.");
+      }
+      const validated = await validatePullListItemInput(ctx, args.item);
+      const existing = await ctx.db
+        .query("eventPullListItems")
+        .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+        .take(500);
+      // Putting a removed invoice line back must not double it once the invoice has been loaded again.
+      if ((args.item.source ?? "manual") !== "manual") {
+        const key = scaffoldKey(validated);
+        if (existing.some((row) => (row.source ?? "manual") !== "manual" && scaffoldKey(row) === key)) {
+          appError("PULL_LIST_LINE_EXISTS", "That invoice line is already on the list.");
+        }
+      }
+      const sortOrder =
+        args.item.sortOrder ?? existing.reduce((max, row) => Math.max(max, row.sortOrder), -1) + 1;
+      const now = Date.now();
+      return await ctx.db.insert("eventPullListItems", {
+        eventId: args.eventId,
+        lineKind: validated.lineKind,
+        typeId: validated.typeId,
+        packageId: validated.packageId,
+        label: validated.label,
+        quantityRequired: validated.quantityRequired,
+        quantityPulled: 0,
+        quantityCheckedOut: 0,
+        source: args.item.source ?? "manual",
+        sourcePackageId: args.item.sourcePackageId,
+        sourceInvoiceLineKey: args.item.sourceInvoiceLineKey,
+        excludedTypeIds:
+          validated.lineKind === "package" && args.item.excludedTypeIds?.length
+            ? args.item.excludedTypeIds
+            : undefined,
+        sortOrder,
+        notes: args.item.notes?.trim() || undefined,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+  },
+});
+
+/**
+ * Change quantities on existing lines: the autosave path. Only the named rows
+ * are patched, so a save never adds, removes or resets anything else.
+ */
+export const setQuantities = mutation({
+  args: {
+    eventId: v.id("events"),
+    updates: v.array(
+      v.object({ id: v.id("eventPullListItems"), quantityRequired: v.number() }),
+    ),
+  },
+  returns: v.object({ totalLines: v.number(), totalPieces: v.number() }),
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    return await withReportableErrors("eventPullLists.setQuantities", async () => {
+      if (args.updates.length > MAX_QUANTITY_UPDATES) {
+        appError("PULL_LIST_TOO_MANY_UPDATES", `Change up to ${MAX_QUANTITY_UPDATES} lines at a time.`);
+      }
+      const latest = new Map(args.updates.map((update) => [update.id, update.quantityRequired]));
+      const now = Date.now();
+      for (const [id, quantityRequired] of latest) {
+        if (!Number.isFinite(quantityRequired) || quantityRequired < 1) {
+          appError("PULL_LIST_QUANTITY_INVALID", "Quantity must be at least 1.");
+        }
+        const row = await ctx.db.get(id);
+        // A line removed elsewhere (another tab, a reload from the invoice) has nothing left to save.
+        if (!row) continue;
+        if (row.eventId !== args.eventId) {
+          appError("PULL_LIST_ITEM_NOT_FOUND", "Pull list item not found.");
+        }
+        await ctx.db.patch(id, { quantityRequired: Math.floor(quantityRequired), updatedAt: now });
+      }
+      return summarizePullList(
+        await ctx.db
+          .query("eventPullListItems")
+          .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+          .take(500),
+      );
+    });
+  },
+});
+
 export const scaffoldFromInvoice = mutation({
   args: { eventId: v.id("events") },
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventPullLists.scaffoldFromInvoice", async () => {
-    const event = await ctx.db.get(args.eventId);
-    if (!event) appError("EVENT_NOT_FOUND", "Event not found.");
-    if (!event.invoiceId) {
-      appError("PULL_LIST_NEEDS_INVOICE", "Link an invoice to this event before scaffolding.");
-    }
-
-    // Match getInvoiceSyncStatus: split "total" quantities across sibling days /
-    // series occurrences so sync comparison stays stable after scaffolding.
-    const billableOccurrenceCount = Math.max(
-      1,
-      await resolveBillableOccurrenceCount(ctx, event.invoiceId),
-    );
-    const scaffoldRows = await buildScaffoldRowsFromInvoice(
-      ctx,
-      event.invoiceId,
-      billableOccurrenceCount,
-    );
-
-    const existing = await ctx.db
-      .query("eventPullListItems")
-      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
-      .take(500);
+    const { scaffoldRows, existing } = await loadScaffoldInputs(ctx, args.eventId);
 
     // Always drop non-manual rows first. An invoice with no equipment lines
     // should clear invoice-sourced pull list rows (not throw) so "sync to

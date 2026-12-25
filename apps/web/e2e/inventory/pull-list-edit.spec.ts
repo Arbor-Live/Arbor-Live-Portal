@@ -8,26 +8,13 @@ type PullListState = {
   lines: Array<{ label: string; lineKind: string; quantityRequired: number }>;
 };
 
-/**
- * The Equipment tab remounts `EventPullList` (keyed on the persisted list)
- * when the Convex query settles, which resets the editor panel — so keep
- * clicking "Edit list" until the panel stays open.
- */
 async function openPullListEditor(page: Page) {
-  await expect(async () => {
-    const openButton = page.getByRole("button", { name: "Edit list" });
-    if (await openButton.isVisible()) await openButton.click();
-    const hideButton = page.getByRole("button", { name: "Hide editor" });
-    await expect(hideButton).toBeVisible({ timeout: 5_000 });
-    await page.waitForTimeout(1_500);
-    await expect(hideButton).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 60_000 });
-
+  await page.getByRole("button", { name: "Edit list" }).click();
   await expect(page.getByText("Edit pull list")).toBeVisible({ timeout: 20_000 });
 }
 
 test.describe("pull list editor", () => {
-  test("admin can change a line quantity and it survives a reload", async ({ page }) => {
+  test("a changed line quantity saves on its own and survives a reload", async ({ page }) => {
     test.setTimeout(120_000);
 
     const seeded = runConvex("e2eHelpers:seedDryHireWithPullList", {
@@ -48,9 +35,8 @@ test.describe("pull list editor", () => {
       .first();
     await editorRow.locator("input").fill("4");
 
-    // Both this form and the event overview can show a save bar at once; they
-    // stack via FormSaveBarStackProvider, so a real click reaches this one.
-    await page.getByRole("button", { name: "Save pull list" }).click();
+    await expect(page.getByTestId("pull-list-save-state")).toHaveText("Saved", { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Save pull list" })).toHaveCount(0);
 
     const saved = await pollConvex<PullListState>(
       "e2eHelpers:getPullListState",

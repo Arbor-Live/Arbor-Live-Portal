@@ -58,7 +58,7 @@ async function assertAssetIdAvailable(
   }
 }
 
-async function cascadeLocationToDescendants(
+export async function cascadeLocationToDescendants(
   ctx: MutationCtx,
   rootItemId: Id<"inventoryItems">,
   storageLocationId: Id<"storageLocations"> | undefined,
@@ -293,6 +293,18 @@ export const listAssetIds = query({
       _id: item._id,
       assetId: item.assetId,
     }));
+  },
+});
+
+/** Tags units used to carry before a relabel. They stay reserved, so a "next free tag" must skip them too. */
+export const listAssetIdAliases = query({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    const aliases = await ctx.db.query("inventoryAssetIdAliases").take(MAX_ASSET_ID_LIMIT);
+    return aliases.map((alias) => alias.assetId);
   },
 });
 
