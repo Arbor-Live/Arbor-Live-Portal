@@ -199,6 +199,43 @@ describe("emailInbox.listThreads", () => {
     expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
   });
 
+  it("counts a late client email after our outbound reply, in the list and the badge", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 4, 18) }));
+    // Our reply, sent from the portal: the newest message is outbound.
+    await t.run(async (ctx) => {
+      const thread = await ctx.db.query("emailThreads").first();
+      await ctx.db.insert("emailMessages", {
+        threadId: thread!._id,
+        direction: "outbound",
+        resendEmailId: "re_out",
+        references: [],
+        fromEmail: "bookings@arbor.st",
+        to: ["maya@client.test"],
+        cc: [],
+        subject: "Re: Your quote",
+        bodyText: "Yes, we can add one.",
+        attachments: [],
+        receivedAt: Date.UTC(2026, 10, 6, 18),
+      });
+      await ctx.db.patch(thread!._id, { lastMessageAt: Date.UTC(2026, 10, 6, 18), messageCount: 2 });
+    });
+    const { user, as } = await opsViewer(t);
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(false);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
+
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ resendEmailId: "re_3", messageId: "m3@client.test", receivedAt: Date.UTC(2026, 10, 5, 18) }),
+    );
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
+
+    await as.mutation(api.emailInbox.markRead, { threadId: (await as.query(api.emailInbox.listThreads, {})).threads[0]!.threadId });
+    expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(0);
+  });
+
   it("calls a booking Mine for whoever follows or runs any of its days", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);
