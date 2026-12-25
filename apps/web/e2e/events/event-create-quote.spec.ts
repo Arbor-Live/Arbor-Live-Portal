@@ -158,11 +158,19 @@ test.describe("quote from an event", () => {
       timeout: 45_000,
     });
 
+    // An empty quote can't be sent, and it shows before anyone clicks Send.
+    const checklist = page.getByTestId("invoice-send-checklist");
+    const sendButton = page.getByTestId("invoice-send-quote-to-client");
+    await expect(checklist).toHaveText("Add at least one line", { timeout: 25_000 });
+    await expect(sendButton).toBeDisabled();
+
     await addInvoiceLine(page, "External rental");
     const row = page.getByTestId("invoice-row-external-rental-0");
     await row.getByPlaceholder("Line item").fill("Generator");
     await row.getByPlaceholder("Rate").fill("75");
     await page.keyboard.press("Tab");
+    await expect(checklist).toHaveCount(0);
+    await expect(sendButton).toBeEnabled();
 
     // No Save click: the draft is unsent, so the typed line saves by itself.
     const saved = await billingState(eventId, (value) => value?.lines.length === 1);
