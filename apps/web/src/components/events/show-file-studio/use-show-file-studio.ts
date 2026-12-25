@@ -28,8 +28,17 @@ export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 const SAVE_DEBOUNCE_MS = 450;
 const HISTORY_LIMIT = 100;
 
-/** No saved plan means the default one, so merely opening the Studio never writes. */
-const planKey = (plan: PatchPlan | null | undefined) => JSON.stringify(plan ?? DEFAULT_PATCH_PLAN);
+/**
+ * A plan as a comparable string. Fields are sorted, because Convex hands them
+ * back in its own order. No saved plan means the default one, so merely opening
+ * the Studio never writes.
+ */
+const planKey = (plan: PatchPlan | null | undefined) =>
+  JSON.stringify(plan ?? DEFAULT_PATCH_PLAN, (_field, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
 
 export type ShowFileStudio = {
   status: "loading" | "ready";
@@ -79,15 +88,12 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
     if (saved === undefined) return;
     const serverKey = planKey(saved);
     const quiet = timerRef.current === null && inflightRef.current === null;
+    if (!quiet || serverKey === confirmedRef.current) return;
+    confirmedRef.current = serverKey;
+    const present = saved ?? DEFAULT_PATCH_PLAN;
     setHistory((current) => {
-      if (!current) {
-        confirmedRef.current = serverKey;
-        return { past: [], present: saved ?? DEFAULT_PATCH_PLAN, future: [] };
-      }
-      if (!quiet || serverKey === confirmedRef.current) return current;
-      confirmedRef.current = serverKey;
-      if (serverKey === planKey(current.present)) return current;
-      return { ...current, present: saved ?? DEFAULT_PATCH_PLAN };
+      if (!current) return { past: [], present, future: [] };
+      return serverKey === planKey(current.present) ? current : { ...current, present };
     });
   }, [saved]);
 
