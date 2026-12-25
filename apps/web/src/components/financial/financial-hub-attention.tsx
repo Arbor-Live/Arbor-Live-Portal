@@ -26,7 +26,7 @@ import { invoiceLifecycle, invoiceStageHref } from "@/lib/invoice-lifecycle";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type InvoiceRow = FunctionReturnType<typeof api.invoices.listEnriched>[number];
-type ProofRow = FunctionReturnType<typeof api.paymentProof.listBoard>["items"][number]["row"];
+type ProofRow = FunctionReturnType<typeof api.paymentProof.listPaymentsBoard>["items"][number]["row"];
 
 type AttentionItem = {
   id: string;
@@ -144,7 +144,7 @@ export function FinancialHubAttention() {
   const [nowMs] = useState(() => Date.now());
   const requests = useQuery(api.eventRequests.list, {});
   const invoices = useQuery(api.invoices.listEnriched, { excludeClosed: true });
-  const board = useQuery(api.paymentProof.listBoard, {});
+  const board = useQuery(api.paymentProof.listPaymentsBoard, {});
   const payouts = useQuery(api.bandPayments.listPipeline, {});
   const payoutCounts = useQuery(api.bandPayments.getQueueCounts, {});
   // Crew payroll is admin-only; the Operations team sees the other panels.

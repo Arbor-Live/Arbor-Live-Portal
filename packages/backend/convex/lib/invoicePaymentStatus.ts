@@ -111,7 +111,9 @@ export function computeDueStanding(
   // Calendar days, not 24-hour spans: a day can be 23 or 25 hours across DST.
   const daysSince = (at: number) => dayOrdinal(nowMs) - dayOrdinal(at) + 1;
   if (computeLateFeeSummary(dueAt, nowMs).isOverdue) {
-    return { state: "overdue", daysPastDue: daysSince(dueEnd ?? dueAt) };
+    // With no due date the due moment is when payment opened, so that day is day 0.
+    const daysPastDue = dueEnd != null ? daysSince(dueEnd) : dayOrdinal(nowMs) - dayOrdinal(dueAt);
+    return { state: "overdue", daysPastDue };
   }
   if (dueEnd != null && nowMs > dueEnd) return { state: "past_due", daysPastDue: daysSince(dueEnd) };
   return { state: "not_due", daysPastDue: 0 };

@@ -162,6 +162,16 @@ describe("computeDueStanding", () => {
     expect(computeDueStanding(dst, LA, Date.UTC(2026, 2, 9, 7, 30, 0))).toEqual({ state: "past_due", daysPastDue: 2 });
   });
 
+  it("counts an invoice with no due date from the day payment opened, like one due that day", () => {
+    const opened = Date.UTC(2026, 7, 1, 16, 0, 0);
+    const noDue = { clientApprovalStatus: "approved" as const, billingFinalizedAt: opened };
+    const withDue = { ...noDue, dueDate: "2026-08-01" };
+    const atFees = opened + 30 * DAY;
+    expect(computeDueStanding(noDue, LA, atFees)).toEqual({ state: "overdue", daysPastDue: 30 });
+    expect(computeDueStanding(withDue, LA, atFees)).toEqual({ state: "overdue", daysPastDue: 30 });
+    expect(computeDueStanding(noDue, LA, opened + 40 * DAY).daysPastDue).toBe(40);
+  });
+
   it("agrees with the late fee summary everywhere: overdue exactly when a fee is owed", () => {
     const dueAt = Date.UTC(2026, 9, 31, 16, 0, 0);
     for (let hours = 0; hours < 70 * 24; hours += 7) {

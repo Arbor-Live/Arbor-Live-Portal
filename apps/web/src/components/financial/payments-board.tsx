@@ -21,7 +21,7 @@ import { useSheetParam } from "@/hooks/use-sheet-param";
 import { api } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
 
-type BoardItem = FunctionReturnType<typeof api.paymentProof.listBoard>["items"][number];
+type BoardItem = FunctionReturnType<typeof api.paymentProof.listPaymentsBoard>["items"][number];
 type BoardGroup = BoardItem["group"];
 
 const GROUPS: { id: BoardGroup; label: string; description: string }[] = [
@@ -83,7 +83,7 @@ const FILTERS: FilterDefinition[] = [
  * panel has the rest.
  */
 export function PaymentsBoard() {
-  const board = useQuery(api.paymentProof.listBoard, {});
+  const board = useQuery(api.paymentProof.listPaymentsBoard, {});
   const payments = usePaymentActions();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
   const [search, setSearch] = useState("");
@@ -180,7 +180,7 @@ export function PaymentsBoard() {
           </ListSummary>
           {board.truncated ? (
             <p className="border border-dashed px-3 py-2 text-sm text-muted-foreground" data-testid="payments-truncated">
-              This tab reads up to 500 open and 500 recently paid invoices, and there are more than that. Some may be
+              This tab reads up to 500 open and 200 recently paid invoices, and there are more than that. Some may be
               missing here; search All invoices for anything you can&apos;t find.
             </p>
           ) : null}

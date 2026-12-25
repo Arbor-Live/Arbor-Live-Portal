@@ -333,8 +333,12 @@ async function buildInvoicePaymentDetails(
   };
 }
 
-/** Paid invoices read for the Received group; past it the board is marked truncated. */
-const RECEIVED_BOARD_LIMIT = 500;
+/**
+ * Paid invoices read for the Received group; past it the board is marked
+ * truncated. Each invoice costs a few index ranges, so this plus the open
+ * rows (500) stays under Convex's 4,096 limit even with extra event links.
+ */
+const RECEIVED_BOARD_LIMIT = 200;
 
 /**
  * Every invoice the Payments tab shows, once, with its payment queue: every
@@ -424,37 +428,56 @@ const paymentBoardGroupValue = v.union(
   v.literal("received"),
 );
 
+const paymentBoardItemValidator = v.object({ group: paymentBoardGroupValue, row: paymentQueueRowValidator });
+
+async function buildPaymentBoard(ctx: QueryCtx) {
+  const { rows, truncated } = await collectPaymentRows(ctx, Date.now());
+  const items = rows
+    .map(({ queue: _queue, ...row }) => ({
+      group: row.paymentReceivedAt
+        ? ("received" as const)
+        : row.submission
+          ? ("proof" as const)
+          : !row.paymentOpen
+            ? ("not_open" as const)
+            : row.isOverdue
+              ? ("overdue" as const)
+              : ("pending" as const),
+      row,
+    }))
+    .sort((a, b) => a.row.dueAt - b.row.dueAt);
+  return { items, truncated };
+}
+
 /**
  * The Payments tab: every invoice in exactly one group, in the order Arbor
  * acts on them. Proof to verify comes first even when the invoice is also
  * overdue, because verifying it is what clears the overdue. Approved quotes
  * still waiting on the final invoice sit in "not open yet", not in pending.
+ * `truncated` is set when a bounded read hit its limit, so the board may be
+ * missing invoices.
+ */
+export const listPaymentsBoard = query({
+  args: {},
+  returns: v.object({ items: v.array(paymentBoardItemValidator), truncated: v.boolean() }),
+  handler: async (ctx) => {
+    await requireArborInternalContext(ctx);
+    return await buildPaymentBoard(ctx);
+  },
+});
+
+/**
+ * The same board as `listPaymentsBoard`, as the bare array the previous
+ * frontend bundle reads: Convex deploys before the web build is promoted, and
+ * open tabs would crash on a changed return shape. Remove once no bundle
+ * from before `listPaymentsBoard` is live.
  */
 export const listBoard = query({
   args: {},
-  returns: v.object({
-    items: v.array(v.object({ group: paymentBoardGroupValue, row: paymentQueueRowValidator })),
-    /** The reads hit their limits: older or newer invoices may be missing from the board. */
-    truncated: v.boolean(),
-  }),
+  returns: v.array(paymentBoardItemValidator),
   handler: async (ctx) => {
     await requireArborInternalContext(ctx);
-    const { rows, truncated } = await collectPaymentRows(ctx, Date.now());
-    const items = rows
-      .map(({ queue: _queue, ...row }) => ({
-        group: row.paymentReceivedAt
-          ? ("received" as const)
-          : row.submission
-            ? ("proof" as const)
-            : !row.paymentOpen
-              ? ("not_open" as const)
-              : row.isOverdue
-                ? ("overdue" as const)
-                : ("pending" as const),
-        row,
-      }))
-      .sort((a, b) => a.row.dueAt - b.row.dueAt);
-    return { items, truncated };
+    return (await buildPaymentBoard(ctx)).items;
   },
 });
 

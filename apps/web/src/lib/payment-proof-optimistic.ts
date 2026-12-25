@@ -53,9 +53,9 @@ export function optimisticMarkPaymentReceived(
   }
 
   // The Payments tab's board: the row moves to Received.
-  for (const entry of localStore.getAllQueries(api.paymentProof.listBoard)) {
+  for (const entry of localStore.getAllQueries(api.paymentProof.listPaymentsBoard)) {
     if (entry.value === undefined) continue;
-    localStore.setQuery(api.paymentProof.listBoard, entry.args, {
+    localStore.setQuery(api.paymentProof.listPaymentsBoard, entry.args, {
       ...entry.value,
       items: entry.value.items.map((item) =>
         item.row.invoiceId === args.invoiceId

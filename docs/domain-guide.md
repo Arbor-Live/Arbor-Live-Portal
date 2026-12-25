@@ -953,7 +953,7 @@ Update `YEARS` there when the Registrar publishes new dates.
     (`collectOpenReceivableRows`, the rows Insights counts as receivables)
     plus invoices paid in the last 90 days. Receivables are indexed by
     `by_clientApprovalStatus_and_paymentReceivedAt`. Both reads are bounded
-    (500 rows each); `listBoard` returns `truncated` when either hit its limit
+    (500 open rows, 200 paid); `listPaymentsBoard` returns `truncated` when either hit its limit
     and the tab says so.
 - **Mark received** (`markPaymentReceived`) is a small dialog: the received
   day (defaults to today, never in the future), the amount (prefilled with the

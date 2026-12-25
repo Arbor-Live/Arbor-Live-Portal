@@ -228,7 +228,7 @@ describe("undoPaymentReceived", () => {
 
 describe("Payments tab membership", () => {
   async function boardGroups(t: Test, user: TestUser) {
-    const { items: board } = await asUser(t, user).query(api.paymentProof.listBoard, {});
+    const { items: board } = await asUser(t, user).query(api.paymentProof.listPaymentsBoard, {});
     return Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]));
   }
 
@@ -264,7 +264,7 @@ describe("Payments tab membership", () => {
     await seedInvoice(t, { number: "OVERDUE", dueDaysAgo: 40, totalUsd: 500 });
     await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: 40, totalUsd: 500 });
 
-    const { items: board, truncated } = await asUser(t, staff).query(api.paymentProof.listBoard, {});
+    const { items: board, truncated } = await asUser(t, staff).query(api.paymentProof.listPaymentsBoard, {});
     expect(truncated).toBe(false);
     const row = (number: string) => board.find((item) => item.row.invoiceNumber === number)!.row;
     expect(row("PAST-DUE")).toMatchObject({ daysPastDue: 10, amountDueUsd: 500, isOverdue: false });
