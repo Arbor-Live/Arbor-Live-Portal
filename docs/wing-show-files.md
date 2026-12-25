@@ -217,6 +217,39 @@ build copes with each. A file in any format but `snapshot.11` is refused: the
 scenes are written in that format, and a mix of two is unproven on a desk. Files live in Convex storage on `events.showTemplate` /
 `venues.showTemplate`; the download actions resolve event → venue chain →
 built-in (`showTemplates.effectiveStorageId`).
+### Signal flow and learn mode
+
+The Studio is also where newer crew learn the rig. Two pieces are built for
+that:
+
+- **Signal flow** (the main column's view toggle). Pick a channel and it shows
+  that input's path as a row of steps: each band's name for the source and
+  whether it is a mic or DI → the snake and socket (stereo, 48V) → its AES50
+  input → desk strip N, in its colour → the processing the build writes (HPF,
+  gate, compressor, EQ on/off from `processing.ts`; PCORR / DE-S2 inserts and
+  their FX slots for vocals) → its DCAs, mute groups and USER1 fader (or the
+  DCA that rides it) → Main L/R on box A 7/8, a pre-fader send to every
+  monitor bus starting at −∞, and the vocal reverb returns for vocals → which
+  band scenes it is live in, and which scenes recall it. With nothing picked it
+  shows the night: inputs, snakes, the AES50 link, the desk's channels and
+  DCAs, USER1 pages, mains and monitors, the scenes, and the fixed furniture
+  (talkback on local input 24 → strip 40, USB walk-in music on AUX 1). Click a
+  step and it explains itself in a sentence or two.
+- **Learn mode** (the graduation-cap toggle in the Studio toolbar, remembered
+  per browser). Rig words across the Studio (snake, socket, 48V, DCA, monitor
+  mix, scene recall, USER layer …) get a dotted underline; click one for a
+  plain definition. Off, they are ordinary text.
+
+The step data is `channelSignalPath` / `nightSignalOverview` in
+`packages/show-file/src/signal-flow.ts`. It reads only the allocation, the
+plan and the generator's own constants, and shares the build's code for
+vocal inserts (`vocalFxCandidates` + `planVocalFx`) and scene recall
+(`sceneRecallStrips`), so the view cannot disagree with the download. The
+browser has no copy of the 350 KB template, so the template's loaded FX
+engines are listed in `DEFAULT_TEMPLATE_FX_ENGINES`, and a test fails if they
+drift from `Default.snap`. Definitions live in
+`apps/web/src/components/events/show-file-studio/glossary.ts`; wrap a label in
+`<Term id="…">` to teach it. Never put a `<Term>` inside another button.
 
 ### Groups and desk pages
 
@@ -535,5 +568,5 @@ Effects a house file runs on the mains, a matrix or a wedge show as in use.
 
 ```bash
 npx vitest run packages/show-file       # allocation, snaps, scope shape
-npx vitest run apps/web/src/components  # faceplate render smoke test
+npx vitest run apps/web/src/components  # faceplate + signal-flow render smoke tests
 ```
