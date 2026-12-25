@@ -317,7 +317,6 @@ export function ShowFileStudio({
               eventId={eventId}
               target={target}
               allocation={allocation}
-              plan={plan}
               saveStatus={studio.saveStatus}
               apply={apply}
               canEdit={canEdit}

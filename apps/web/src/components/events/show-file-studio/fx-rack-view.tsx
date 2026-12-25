@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useAction } from "convex/react";
+import { useEffect, useMemo, useState } from "react";
+import { useAction, useQuery } from "convex/react";
 import { CircleNotchIcon, InfoIcon, MicrophoneStageIcon, WarningIcon, WaveformIcon } from "@phosphor-icons/react";
 import {
   SHOW_TARGET_LABEL,
@@ -11,7 +11,6 @@ import {
   type FxRack,
   type FxRackSlot,
   type PatchEditOp,
-  type PatchPlan,
   type ShowTarget,
   type VocalFxEffect,
 } from "@arbor/show-file";
@@ -31,7 +30,6 @@ export function FxRackView({
   eventId,
   target,
   allocation,
-  plan,
   saveStatus,
   apply,
   canEdit,
@@ -39,12 +37,11 @@ export function FxRackView({
   eventId: Id<"events">;
   target: ShowTarget;
   allocation: EventPatchAllocation;
-  plan: PatchPlan;
   saveStatus: SaveStatus;
   apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => void;
   canEdit: boolean;
 }) {
-  const { rack, updating, failed } = useFxRack(eventId, target, plan, saveStatus);
+  const { rack, updating, failed } = useFxRack(eventId, target, allocation, saveStatus);
   const desk = showTargetDesk(target);
 
   return (
@@ -87,17 +84,32 @@ export function FxRackView({
   );
 }
 
-/** The rack for the chosen desk, re-read once each save settles. */
+/**
+ * The rack for the chosen desk, re-read when something it depends on settles:
+ * the channels and their vocal switches, or the starting file underneath.
+ */
 function useFxRack(
   eventId: Id<"events">,
   target: ShowTarget,
-  plan: PatchPlan,
+  allocation: EventPatchAllocation,
   saveStatus: SaveStatus,
 ): { rack: FxRack | null; updating: boolean; failed: boolean } {
   const preview = useAction(api.eventShowFileDownload.previewByEventId);
   const [result, setResult] = useState<{ key: string; rack: FxRack | null; failed: boolean } | null>(null);
-  const settled = saveStatus === "idle" || saveStatus === "saved";
-  const key = `${target}:${JSON.stringify(plan)}`;
+  const startingFile = useQuery(api.showTemplates.forEvent, { eventId });
+  const settled = startingFile !== undefined && (saveStatus === "idle" || saveStatus === "saved");
+  const key = useMemo(
+    () =>
+      JSON.stringify([
+        target,
+        startingFile?.source,
+        startingFile?.active?.uploadedAt,
+        allocation.ports
+          .filter((port) => port.used && port.strip !== null)
+          .map((port) => [port.strip, port.rowKey, port.label, port.groupId, port.vocalFx]),
+      ]),
+    [target, startingFile, allocation.ports],
+  );
   useEffect(() => {
     if (!settled) return;
     let cancelled = false;

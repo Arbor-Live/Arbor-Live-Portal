@@ -10,7 +10,7 @@ import {
   USB_MUSIC_SOURCE,
   aes50PortFor,
 } from "./slots";
-import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_DCA_STYLE } from "./groups";
+import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_BUSES, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
 import { inUse, isVocalPort, planVocalFx } from "./fx-plan";
@@ -166,6 +166,7 @@ function applyAllocation(
     // it does not, so a channel never inherits a stale FX-return's processing.
     applyProcessing(strip, port.family);
     applyMonitorSends(strip, allocation);
+    applyReverbSends(strip, port);
   }
 
   // Blank every strip the patch does not own: the right half of a stereo pair
@@ -440,6 +441,27 @@ function applyMonitorSends(
     sends[String(bus)] = monitorBuses.has(bus)
       ? { ...send, on: true, lvl: -144, mode: "PRE" }
       : { ...send, on: false, lvl: -144 };
+  }
+}
+
+/**
+ * Which channels have their reverb send switched on: vocals into the vocal
+ * reverb (bus 13), kick, snare and toms into the plate (bus 14) — what the
+ * blueprint has on its own vocal and drum strips. Written per instrument, so
+ * the sends follow the patch rather than whatever lands on strips 1–4. Levels
+ * always start at −∞: the engineer brings the effect up.
+ */
+function applyReverbSends(strip: Record<string, unknown>, port: PortAssignment): void {
+  const sends = strip.send as Record<string, Record<string, unknown>> | undefined;
+  if (!sends) return;
+  const [vocalReverb, plate] = VOCAL_FX_BUSES;
+  const isDrum = port.family === "kick" || port.family === "snare" || port.family === "tom";
+  for (const [bus, on] of [
+    [vocalReverb, isVocalPort(port)],
+    [plate, isDrum],
+  ] as const) {
+    const send = sends[String(bus)];
+    if (send) sends[String(bus)] = { ...send, on, lvl: -144 };
   }
 }
 

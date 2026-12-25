@@ -505,9 +505,11 @@ character, picking X32 / XR18 effects per slot, and Mixing Station FX. None
 of those formats is backed by a writer or a console save in this repo yet,
 and a wrong FX block can make a desk reject a scene.
 
-Worth knowing: sends into the reverb buses stay as the blueprint has them per
-**strip** (strips 1–4 send to bus 13, at −∞), so they follow the socket, not
-the vocal. The rack shows exactly which channels have that send on.
+Reverb sends are written per instrument (`applyReverbSends`): vocals have
+their send to bus 13 switched on, kick, snare and toms theirs to bus 14, and
+everything else is off. That is what the blueprint had on its own vocal and drum
+strips; it now follows the patch when an input moves. Every level starts at −∞.
+Effects a house file runs on the mains, a matrix or a wedge show as in use.
 
 ## Tests
 

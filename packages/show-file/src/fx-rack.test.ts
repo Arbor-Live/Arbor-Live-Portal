@@ -15,6 +15,7 @@ import {
   type WingSnap,
 } from "./index";
 import { buildBandSnap, buildNightSnap, buildShowPackage, loadDefaultTemplate } from "./node";
+import { wingFxRack } from "./fx-rack";
 import { mixingStationFx } from "./mixing-station";
 import { planVocalFx } from "./fx-plan";
 
@@ -72,13 +73,15 @@ describe("WING FX rack", () => {
     expect(hall.detail).toBe("Preset: Medium Vocal Hall");
     // Bus 13 is the Vox reverb return, into the mains, ridden by the Vox FX DCA.
     expect(hall.returns).toBe("Comes back on bus 13 “Vox Rvrb”, into Main 1, ridden by the Vox FX DCA.");
-    // Sends are left as blueprint: strips 1–4 send to bus 13, starting at −∞.
+    // Vocals send to the vocal reverb, drums to the plate, all starting at −∞.
     const lead = portForRow(allocate(DEFAULT_PATCH_PLAN), LEAD)!;
     expect(hall.feeds).toContain(`Maya (ch ${lead.strip})`);
+    expect(hall.feeds.join()).not.toMatch(/Kick/);
     expect(hall.feedNote).toMatch(/starts at −∞/);
 
     const plate = rack.slots[1]!;
-    expect(plate).toMatchObject({ slot: 2, model: "PLATE", name: "Vocal reverb (plate)" });
+    expect(plate).toMatchObject({ slot: 2, model: "PLATE", name: "Reverb (plate)" });
+    expect(plate.feeds).toEqual([expect.stringMatching(/^Kick \(ch \d+\)$/)]);
     expect(plate.returns).toMatch(/^Comes back on bus 14 “Plate Rvrb”/);
   });
 
@@ -96,6 +99,31 @@ describe("WING FX rack", () => {
     // The amp sims nobody uses are freed, so nothing in the rack is idle.
     expect(rack.slots.filter((slot) => slot.state === "loaded")).toEqual([]);
     expect(rack.slots.some((slot) => slot.model === "UKROCK")).toBe(false);
+  });
+
+  it("keeps the reverb send with the singer when the vocal moves socket", () => {
+    const plan = edit(DEFAULT_PATCH_PLAN, { type: "move", key: LEAD, snake: "A", port: 16 });
+    const snap = night(plan);
+    const sends = Object.entries(snap.ae_data.ch).flatMap(([key, channel]) => {
+      const send = (channel.send as Record<string, { on: boolean; lvl: number }>)["13"]!;
+      return send.on && channel.name ? [[key, send.lvl]] : [];
+    });
+    expect(sends).toContainEqual(["16", -144]);
+    expect(sends.every(([, level]) => level === -144)).toBe(true);
+    const kick = portForRow(allocate(plan), "drum.kick#0")!;
+    expect(sends.map(([key]) => key)).not.toContain(String(kick.strip));
+  });
+
+  it("shows a house effect on the mains as in use, not idle", () => {
+    const house = loadDefaultTemplate();
+    house.ae_data.fx!["3"] = { mdl: "GEQ" };
+    (house.ae_data.main as Record<string, Record<string, unknown>>)["1"]!.preins = { on: true, ins: "FX3" };
+    const snap = buildNightSnap(house, allocate(DEFAULT_PATCH_PLAN));
+    expect(wingFxRack(snap, allocate(DEFAULT_PATCH_PLAN)).slots[2]).toMatchObject({
+      model: "GEQ",
+      state: "active",
+      feeds: ["Main 1, pre insert"],
+    });
   });
 
   it("names a vocal that ran past the engines", () => {

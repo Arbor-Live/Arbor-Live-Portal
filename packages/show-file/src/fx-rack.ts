@@ -1,5 +1,6 @@
 import { PREMIUM_SLOTS } from "./fx-allocate";
 import { isVocalPort } from "./fx-plan";
+import { MONITOR_BUS_LIMIT } from "./monitors";
 import { showTargetDesk } from "./palette";
 import { XAIR_AUX_BUSES } from "./xair";
 import type { EventPatchAllocation, ShowDesk, ShowTarget, WingSnap } from "./types";
@@ -122,7 +123,7 @@ function infoFor(model: string): ModelInfo {
   return (
     MODEL_INFO[model] ?? {
       name: model,
-      purpose: "An effect kept from the template; Arbor does not route anything to it.",
+      purpose: "An effect the starting file brings along, with the settings it was saved with.",
     }
   );
 }
@@ -184,11 +185,31 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
       });
     }
   }
+  // Effects the rig itself runs inline: a graphic EQ on the mains or a wedge.
+  const rigRefs = new Map<number, string[]>();
+  const noteRig = (label: string, holder: { preins?: Insert; postins?: Insert }) => {
+    for (const position of ["pre", "post"] as const) {
+      const slot = fxSlotOf(holder[position === "pre" ? "preins" : "postins"]);
+      if (slot !== null) push(rigRefs, slot, `${label}, ${position} insert`);
+    }
+  };
   for (const [key, bus] of Object.entries(buses)) {
+    if (Number(key) <= MONITOR_BUS_LIMIT) {
+      noteRig(bus.name?.trim() ? `${bus.name.trim()} (bus ${key})` : `Bus ${key}`, bus);
+      continue;
+    }
     for (const position of ["pre", "post"] as const) {
       const slot = fxSlotOf(bus[position === "pre" ? "preins" : "postins"]);
       if (slot !== null) push(busRefs, slot, { bus: Number(key), position });
     }
+  }
+  for (const [group, label] of [
+    ["main", "Main"],
+    ["mtx", "Matrix"],
+    ["aux", "Aux"],
+  ] as const) {
+    const holders = (snap.ae_data[group] ?? {}) as Record<string, { preins?: Insert; postins?: Insert }>;
+    for (const [key, holder] of Object.entries(holders)) noteRig(`${label} ${key}`, holder);
   }
 
   const busLabel = (bus: number) => {
@@ -204,6 +225,13 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
         return sends?.[String(bus)]?.on === true && (channel.name ?? "").trim() !== "";
       })
       .map(([key, channel]) => `${channel.name!.trim()} (ch ${key})`);
+
+  const vocalStrips = new Set(allocation.ports.filter(isVocalPort).map((port) => port.strip));
+  const sendsVocals = (bus: number) =>
+    [...vocalStrips].some((strip) => {
+      const sends = channels[String(strip)]?.send as Record<string, { on?: boolean }> | undefined;
+      return sends?.[String(bus)]?.on === true;
+    });
 
   const returnOf = (bus: number) => {
     const entry = buses[String(bus)];
@@ -243,7 +271,8 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
     const onChannels = channelRefs.get(slot) ?? [];
     const onBuses = busRefs.get(slot) ?? [];
     const info = infoFor(model);
-    const vocal = onBuses.some((ref) => vocalBuses.has(ref.bus));
+    const onRig = rigRefs.get(slot) ?? [];
+    const vocal = onBuses.some((ref) => vocalBuses.has(ref.bus) && sendsVocals(ref.bus));
     const preset = typeof engine?.preset === "string" && engine.preset.trim() ? engine.preset.trim() : null;
 
     const feeds: string[] = [
@@ -251,6 +280,7 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
         (ref) =>
           `${ref.name} (ch ${ref.strip}), ${ref.position} insert${ref.on ? "" : " (switched off)"}`,
       ),
+      ...onRig,
       ...onBuses.flatMap((ref) => sendersTo(ref.bus)),
     ];
     let feedNote: string | null = null;
@@ -262,6 +292,8 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
           ? `Channels send to ${busLabel(bus)}. Each send starts at −∞: turn it up on the channel to hear the effect.`
           : `No channel sends to ${busLabel(bus)} yet. Turn up a channel's send to ${busLabel(bus)} to put it in the effect.`;
       returns = returnOf(bus);
+    } else if (onRig.length > 0) {
+      returns = "Inline where it sits: the processed sound carries on through it, no return needed.";
     } else if (onChannels.length > 0) {
       returns = "Inline on the channel: the processed sound carries on through it, no return needed.";
     } else {
@@ -273,7 +305,7 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
       model,
       name: vocal && info.vocalName ? info.vocalName : info.name,
       purpose: info.purpose,
-      state: onChannels.length > 0 || onBuses.length > 0 ? "active" : "loaded",
+      state: onChannels.length + onBuses.length + onRig.length > 0 ? "active" : "loaded",
       detail: preset ? `Preset: ${preset}` : null,
       feeds,
       feedNote,
@@ -284,18 +316,22 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
 
   // A vocal that wants an effect but has no insert ran past the engines.
   const notes: string[] = [];
+  const why = (model: string) =>
+    [...channelRefs.keys()].some((slot) => fx[String(slot)]?.mdl === model)
+      ? "every engine that could hold one is taken"
+      : "the starting file has no engine free for it";
   for (const port of allocation.ports) {
     if (!isVocalPort(port) || !port.vocalFx) continue;
     const channel = channels[String(port.strip)];
     if (port.vocalFx.pitchCorrection && fxSlotOf(channel?.preins as Insert) === null) {
-      notes.push(`${port.label} gets no pitch correction: every engine that could hold one is taken.`);
+      notes.push(`${port.label} gets no pitch correction: ${why("PCORR")}.`);
     }
     if (port.vocalFx.deEsser && fxSlotOf(channel?.postins as Insert) === null) {
-      notes.push(`${port.label} gets no de-esser: every engine that could hold one is taken.`);
+      notes.push(`${port.label} gets no de-esser: ${why("DE-S2")}.`);
     }
   }
   notes.push(
-    "Reverb types and engine settings come from the WING template; changing them here is a follow-up. Adjust them on the desk for now.",
+    "Reverb types and engine settings come from the starting file; changing them here is a follow-up. Adjust them on the desk for now.",
   );
 
   return {
