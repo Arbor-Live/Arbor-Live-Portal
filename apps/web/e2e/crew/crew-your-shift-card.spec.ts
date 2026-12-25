@@ -52,9 +52,11 @@ test.describe("crew viewer", () => {
       await expect(rows.getByRole("listitem")).toHaveCount(2);
       await expect(rows).toContainText("Setup");
       await expect(rows).toContainText("Stagehand");
-      await expect(rows).toContainText("Show");
-      await expect(rows).toContainText("FOH");
-      await expect(rows).toContainText("Call time");
+      await expect(rows).toContainText("Strike");
+      await expect(rows).toContainText("Load-out");
+      await expect(rows.getByText(/^Call time \d/)).toHaveCount(2);
+      // Strike starts after midnight, so its call time names the night before.
+      await expect(rows.getByText(/^Call time \w{3}, /)).toHaveCount(1);
 
       await expect(card.getByRole("link", { name: /Open in Maps/ })).toHaveAttribute(
         "href",
