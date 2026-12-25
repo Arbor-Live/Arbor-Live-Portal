@@ -8,7 +8,7 @@ import { BoringUserAvatar } from "@/components/account/user-avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MessageBody } from "@/components/email-threads/email-message";
+import { MessageBody, withFilesLeft } from "@/components/email-threads/email-message";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDateTime } from "@/lib/format";
 import { notify } from "@/lib/notify";
@@ -35,8 +35,8 @@ export function InboxUnmatchedPane(props: {
     if (!target.trim()) return;
     setBusy(true);
     try {
-      const { threadId } = await fileEmail({ messageId: email._id, reference: target, fromThreadId: null });
-      notify.success("Filed on the booking.");
+      const { threadId, filesStillOn } = await fileEmail({ messageId: email._id, reference: target, fromThreadId: null });
+      notify.success(withFilesLeft("Filed on the booking.", filesStillOn));
       props.onFiled(threadId);
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Could not file the email."));

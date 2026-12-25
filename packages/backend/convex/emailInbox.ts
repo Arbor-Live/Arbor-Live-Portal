@@ -592,23 +592,37 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
   });
 }
 
-/** Copies of one email's attachments looked at when it moves: one per attachment per event, so far fewer. */
-const COPIED_FILE_LIMIT = 1000;
-
 /**
  * Events that still have a file copied from this email. Moving the email leaves
  * those copies where staff put them, so the person moving it is told which.
+ * Goes event by event, however many files each has.
  */
 async function eventsWithItsFiles(ctx: QueryCtx, messageId: Id<"emailMessages">) {
-  const copies = await ctx.db
-    .query("eventArtifacts")
-    .withIndex("by_sourceEmailMessage_and_eventId_and_index", (q) =>
-      q.eq("sourceEmailAttachment.messageId", messageId),
-    )
-    .take(COPIED_FILE_LIMIT);
-  const eventIds = [...new Set(copies.filter((copy) => copy.active).map((copy) => copy.eventId))];
-  const events = await Promise.all(eventIds.map((id) => ctx.db.get(id)));
-  return events.flatMap((event) => (event ? [event.title] : []));
+  const titles: string[] = [];
+  let after: Id<"events"> | null = null;
+  while (true) {
+    const last: Id<"events"> | null = after;
+    const copy: Doc<"eventArtifacts"> | null = await ctx.db
+      .query("eventArtifacts")
+      .withIndex("by_sourceEmailMessage_and_eventId_and_index", (q) => {
+        const ofMessage = q.eq("sourceEmailAttachment.messageId", messageId);
+        return last ? ofMessage.gt("eventId", last) : ofMessage;
+      })
+      .first();
+    if (!copy) return titles;
+    after = copy.eventId;
+    const active =
+      copy.active ||
+      (await ctx.db
+        .query("eventArtifacts")
+        .withIndex("by_sourceEmailMessage_and_eventId_and_index", (q) =>
+          q.eq("sourceEmailAttachment.messageId", messageId).eq("eventId", copy.eventId),
+        )
+        .filter((q) => q.eq(q.field("active"), true))
+        .first()) !== null;
+    const event = active ? await ctx.db.get(copy.eventId) : null;
+    if (event) titles.push(event.title);
+  }
 }
 
 /**

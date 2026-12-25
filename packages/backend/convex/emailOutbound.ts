@@ -27,18 +27,22 @@ export const MESSAGE_ID_RETRY_DELAYS_MS = [10_000, 60_000, 5 * 60_000, 10 * 60_0
 /** Rows read from each end of the thread; enough to find ids when some messages have none yet. */
 const HEADER_SCAN_LIMIT = 30;
 /**
- * Roughly how much email that read may load from each end (as JSON), shared by
- * the threads of a merge. Every thread gives at least one email per end, so the
- * total can pass this by that much and still stay under Convex's 16 MiB.
+ * Roughly how much email a header read may load (as JSON), over both ends of
+ * every thread of a merge. Past it each end still gives its first email, so even
+ * the longest emails on the most threads stay under Convex's 16 MiB.
  */
-const HEADER_READ_BYTES = 3_000_000;
+export const HEADER_READ_BYTES = 3_000_000;
 
-/** One end of a thread, up to `HEADER_SCAN_LIMIT` emails or `maxBytes`, or until `done`. */
-async function readThreadEnd(
+/**
+ * One end of a thread: up to `HEADER_SCAN_LIMIT` emails, until `done`, or until
+ * `budget` or this end's `share` of it is spent. The budget is checked before
+ * each email after the first.
+ */
+export async function readThreadEnd(
   ctx: QueryCtx,
   threadId: Id<"emailThreads">,
   order: "asc" | "desc",
-  maxBytes: number,
+  budget: { left: number; share: number },
   done: (message: Doc<"emailMessages">) => boolean = () => false,
 ) {
   const read: Doc<"emailMessages">[] = [];
@@ -49,8 +53,9 @@ async function readThreadEnd(
     .order(order)) {
     read.push(message);
     bytes += docBytes(message);
-    if (done(message) || read.length >= HEADER_SCAN_LIMIT || bytes >= maxBytes) break;
+    if (done(message) || read.length >= HEADER_SCAN_LIMIT || bytes >= budget.share || bytes >= budget.left) break;
   }
+  budget.left -= bytes;
   return read;
 }
 
@@ -77,21 +82,21 @@ export const getThreadHeaders = internalQuery({
     // so the reply threads on the newest email wherever it is.
     const thread = await ctx.db.get(threadId);
     const threadIds = thread ? (await conversationThreads(ctx, thread)).map((row) => row._id) : [threadId];
-    const oldest: Doc<"emailMessages">[] = [];
-    const newest: Doc<"emailMessages">[] = [];
-    const maxBytes = HEADER_READ_BYTES / threadIds.length;
+    const budget = { left: HEADER_READ_BYTES, share: HEADER_READ_BYTES / threadIds.length };
+    const read = new Map<Id<"emailMessages">, Doc<"emailMessages">>();
+    // The newest end of every thread first: `In-Reply-To` matters most.
     for (const id of threadIds) {
-      // The root is the first email with an id: usually the first one read.
-      oldest.push(...(await readThreadEnd(ctx, id, "asc", maxBytes, (message) => Boolean(message.messageId))));
-      newest.push(...(await readThreadEnd(ctx, id, "desc", maxBytes)));
+      for (const message of await readThreadEnd(ctx, id, "desc", budget)) read.set(message._id, message);
     }
-    const byTime = (a: Doc<"emailMessages">, b: Doc<"emailMessages">) => a.receivedAt - b.receivedAt;
-    oldest.sort(byTime);
-    newest.sort(byTime);
-    return buildThreadReferences({
-      root: oldest.find((message) => message.messageId)?.messageId,
-      recent: newest.flatMap((message) => message.messageId ?? []),
-    });
+    // The root is the first email with an id: usually the first one read.
+    for (const id of threadIds) {
+      const oldest = await readThreadEnd(ctx, id, "asc", budget, (message) => Boolean(message.messageId));
+      for (const message of oldest) read.set(message._id, message);
+    }
+    const ids = [...read.values()]
+      .sort((a, b) => a.receivedAt - b.receivedAt)
+      .flatMap((message) => message.messageId ?? []);
+    return buildThreadReferences({ root: ids[0], recent: ids });
   },
 });
 

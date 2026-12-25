@@ -70,7 +70,7 @@ function Flag({ tone, children }: { tone: "blue" | "amber" | "emerald" | "neutra
 }
 
 /** Moving an email leaves files staff copied from it where they are: say which events have them. */
-function withFilesLeft(done: string, filesStillOn: string[]) {
+export function withFilesLeft(done: string, filesStillOn: string[]) {
   if (filesStillOn.length === 0) return done;
   return `${done} Files copied from it are still on ${filesStillOn.join(", ")}; remove them there if they don't belong.`;
 }

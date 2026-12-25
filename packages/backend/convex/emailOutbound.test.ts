@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { scheduleBookingRequestReceivedEmail } from "./email/bookingRequestEmails";
+import { HEADER_READ_BYTES, readThreadEnd } from "./emailOutbound";
 import { moveThread } from "./lib/emailThreadMerge";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { countingReads } from "./test/countingReads.helpers";
 import { createUser, makeTest, type Test } from "./test/setup.helpers";
 
 /** The component's view of each email, keyed by component id, for `resendClient.get`. */
@@ -309,6 +311,62 @@ describe("getThreadHeaders", () => {
       inReplyTo: "m20@x.test",
       references: ["m20@x.test"],
     });
+  });
+
+  it("replies to the newest email when only the newest end of a long thread reaches an id", async () => {
+    const t = makeTest();
+    const { threadId: into } = await seedThread(t);
+    for (let n = 1; n <= 6; n += 1) await insertMessage(t, into, n, n === 6 ? "m6@x.test" : undefined);
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { fullText: "x".repeat(900_000) });
+      }
+    });
+    const source = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 1, createdAt: 0, mergingIntoId: into }),
+    );
+    await insertMessage(t, source, 7, "m7@x.test");
+    expect(await t.query(internal.emailOutbound.getThreadHeaders, { threadId: into })).toEqual({
+      inReplyTo: "m7@x.test",
+      references: ["m6@x.test", "m7@x.test"],
+    });
+  });
+
+  it("stays under Convex's read limit with long emails at both ends of eight threads", async () => {
+    const t = makeTest();
+    const { threadId: into } = await seedThread(t);
+    const threads = [into];
+    for (let n = 0; n < 7; n += 1) {
+      threads.push(
+        await t.run((ctx) =>
+          ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 4, createdAt: 0, mergingIntoId: into }),
+        ),
+      );
+    }
+    // From each end: 350 kB with no id, then 800 kB.
+    for (const [index, threadId] of threads.entries()) {
+      for (let n = 1; n <= 4; n += 1) await insertMessage(t, threadId, index * 4 + n);
+    }
+    await t.run(async (ctx) => {
+      for (const threadId of threads) {
+        const rows = await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
+          .collect();
+        for (const [index, row] of rows.entries()) {
+          await ctx.db.patch(row._id, { fullText: "x".repeat(index === 0 || index === 3 ? 350_000 : 800_000) });
+        }
+      }
+    });
+    const tally = { bytes: 0 };
+    await t.run(async (ctx) => {
+      const budget = { left: HEADER_READ_BYTES, share: HEADER_READ_BYTES / threads.length };
+      const counted = countingReads(ctx, tally);
+      for (const order of ["desc", "asc"] as const) {
+        for (const threadId of threads) await readThreadEnd(counted, threadId, order, budget);
+      }
+    });
+    expect(tally.bytes).toBeLessThan(12_000_000);
   });
 
   it("keeps the newest id when another thread of the merge has many newer emails without one", async () => {

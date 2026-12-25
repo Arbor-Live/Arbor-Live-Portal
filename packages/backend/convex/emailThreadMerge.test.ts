@@ -1365,8 +1365,10 @@ describe("matching mail by its sender", () => {
         }),
       );
     const event = (await t.run((ctx) => ctx.db.query("events").first()))!;
-    await copyOnto(event._id, 0, true);
+    // Its first file there was replaced; two others are still in use.
+    await copyOnto(event._id, 0, false);
     await copyOnto(event._id, 1, true);
+    await copyOnto(event._id, 2, true);
     await copyOnto(await seedEvent(t, {}), 0, false);
 
     const moved = await as.mutation(api.emailInbox.fileEmail, {
@@ -1379,7 +1381,7 @@ describe("matching mail by its sender", () => {
       await as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: moved.threadId }),
     ).toEqual({ filesStillOn: [event.title] });
     // The copies themselves are staff's to remove.
-    expect(await t.run((ctx) => ctx.db.query("eventArtifacts").collect())).toHaveLength(3);
+    expect(await t.run((ctx) => ctx.db.query("eventArtifacts").collect())).toHaveLength(4);
   });
 
   it("moves an email that landed on the wrong booking, or back to Unmatched", async () => {
