@@ -6,7 +6,7 @@ import {
   scheduleBookingQuoteReadyEmail,
   scheduleBookingRequestReceivedEmail,
 } from "./bookingRequestEmails";
-import { seedInvoice, seedRequest } from "../test/bookingSeeds.helpers";
+import { seedFeeLine, seedInvoice, seedRequest } from "../test/bookingSeeds.helpers";
 import {
   addMembership,
   asUser,
@@ -301,7 +301,8 @@ describe("sendQueuedEmail for the quote PDF", () => {
 describe("sendQueuedEmail for a staff reply", () => {
   async function queueReply(attachQuote: boolean, name = "Jamie Park") {
     const t = makeTest();
-    const { requestId } = await seedBooking(t);
+    const { requestId, invoiceId } = await seedBooking(t);
+    await seedFeeLine(t, invoiceId);
     const user = await createUser(t, { email: "jamie@arbor.st", name });
     const arbor = await createOrg(t, { type: "arbor_internal" });
     await addMembership(t, user._id, arbor.organizationId, "member", true);
@@ -339,6 +340,45 @@ describe("sendQueuedEmail for a staff reply", () => {
     ]);
     expect(outbound[0]!.bodyText).toContain("Message from Jamie Park");
     expect(outbound[0]!.bodyText).not.toContain("MESSAGE FROM");
+  }, SEND_TEST_TIMEOUT_MS);
+
+  it.each([
+    [
+      "changed client",
+      async (t: Test, invoiceId: Id<"invoices">) => {
+        await t.run(async (ctx) => ctx.db.patch(invoiceId, { clientEmail: "someone-else@client.test" }));
+      },
+      "The client's email on this quote has changed since. Write a new reply, so the quote goes to the right person.",
+    ],
+    [
+      "lost its lines",
+      async (t: Test, invoiceId: Id<"invoices">) => {
+        await t.run(async (ctx) => {
+          for (const line of await ctx.db.query("invoiceLineItems").collect()) {
+            if (line.invoiceId === invoiceId) await ctx.db.delete(line._id);
+          }
+        });
+      },
+      "This quote has no lines yet. Open it to add them, then attach it.",
+    ],
+  ])("fails an automatic retry whose quote has %s, and sends nothing", async (_case, edit, error) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    resend.sdkResult = {
+      data: null,
+      error: { name: "rate_limit_exceeded", message: "Too many requests", statusCode: 429 },
+    };
+    const { t, notification } = await queueReply(true);
+    const stored = async () => (await t.run(async (ctx) => ctx.db.get(notification._id)))!;
+    expect((await stored()).status).toBe("queued");
+    expect(resend.sdkSends).toHaveLength(1);
+
+    resend.sdkResult = { data: { id: "re_live_123" }, error: null };
+    await edit(t, (notification.payload as { invoiceId: Id<"invoices"> }).invoiceId);
+    await t.action(internal.email.send.sendQueuedEmail, { notificationId: notification._id, attempt: 1 });
+
+    expect(resend.sdkSends).toHaveLength(1);
+    expect(await stored()).toMatchObject({ status: "failed", error });
   }, SEND_TEST_TIMEOUT_MS);
 
   it("goes through the component without an attachment when the reply does not ask for the quote", async () => {

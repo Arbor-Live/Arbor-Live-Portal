@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
+import { requireReplyQuote } from "../lib/emailThreads";
 import { buildInvoiceDocumentData, sectionSubtotalsUsd } from "../lib/invoiceDocumentBuild";
 import { loadClientQuoteCopy } from "../lib/quoteClientCopy";
 
@@ -55,9 +56,12 @@ export const getInvoiceDocument = internalQuery({
      * quote they were never sent has no such version and is built as it stands.
      */
     asClientSees: v.optional(v.boolean()),
+    /** Set for a quote attached to a staff reply: throws when it can't go out with it any more. */
+    reply: v.optional(v.object({ quoteClientEmail: v.optional(v.string()) })),
   },
   returns: v.union(invoiceDocumentValidator, v.null()),
   handler: async (ctx, args) => {
+    if (args.reply) await requireReplyQuote(ctx, { invoiceId: args.invoiceId, ...args.reply });
     const invoice = await ctx.db.get(args.invoiceId);
     if (!invoice || invoice.status === "void") return null;
     const lineItems = await ctx.db

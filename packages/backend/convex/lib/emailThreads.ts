@@ -1,6 +1,10 @@
+import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
+import { hasStoredLines } from "./invoiceRevisions";
+import type { QuoteAttachmentPayload } from "../email/quoteAttachment";
+import { loadSentQuoteCopy } from "./quoteClientCopy";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
 import {
@@ -334,6 +338,13 @@ export async function getOrCreateThreadForRefs(
   return { ...existing, ...patch };
 }
 
+/** How a staff query or mutation names a booking: exactly one of these (`bookingRefFromArgs`). */
+export const bookingRecordArgs = {
+  requestId: v.optional(v.id("eventRequests")),
+  invoiceId: v.optional(v.id("invoices")),
+  eventId: v.optional(v.id("events")),
+};
+
 /** The one booking record a staff query or mutation names; anything else is a caller bug. */
 export function bookingRefFromArgs(args: {
   requestId?: Id<"eventRequests">;
@@ -431,9 +442,64 @@ export function truncateOnWord(text: string, max: number) {
   return `${cut.trimEnd()}…`;
 }
 
-/** An invoice whose current quote can go out as a PDF. */
-export function hasAttachableQuote(invoice: Doc<"invoices"> | null): invoice is Doc<"invoices"> {
+/** The booking has a quote that isn't void. */
+function hasCurrentQuote(invoice: Doc<"invoices"> | null): invoice is Doc<"invoices"> {
   return Boolean(invoice && invoice.status !== "void");
+}
+
+/**
+ * The quote a reply can carry as a PDF, or why it can carry none. A quote with no lines would
+ * arrive empty. The PDF shows the version the client was last sent, not edits still waiting to
+ * be sent (`loadClientQuoteCopy`), so that version is the one that needs lines.
+ */
+export async function attachableQuote(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices"> | null,
+): Promise<{ invoice: Doc<"invoices"> } | { invoice: null; code: string; message: string }> {
+  if (!hasCurrentQuote(invoice)) {
+    return { invoice: null, code: "EMAIL_REPLY_NO_QUOTE", message: "This booking has no quote to attach." };
+  }
+  const sent = await loadSentQuoteCopy(ctx, invoice);
+  if (sent && sent.lines.length === 0) {
+    return {
+      invoice: null,
+      code: "QUOTE_NO_LINES",
+      message: "The version of this quote the client has is empty. Send them the updated quote, then attach it.",
+    };
+  }
+  if (!sent && !(await hasStoredLines(ctx, invoice._id))) {
+    return {
+      invoice: null,
+      code: "QUOTE_NO_LINES",
+      message: "This quote has no lines yet. Open it to add them, then attach it.",
+    };
+  }
+  return { invoice };
+}
+
+/** Whose quote it is, by the address on it; empty when it has none. */
+export function quoteClientEmail(invoice: Doc<"invoices">) {
+  return invoice.clientEmail?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * Refuses a reply's quote that can no longer go out with it. The PDF is built from the quote as
+ * it is when the email leaves, minutes later after a failed try or days later when staff try
+ * again: it must still have something to show, and still be the same client's.
+ */
+export async function requireReplyQuote(
+  ctx: QueryCtx | MutationCtx,
+  payload: Pick<QuoteAttachmentPayload, "invoiceId" | "quoteClientEmail">,
+) {
+  const attachable = await attachableQuote(ctx, payload.invoiceId ? await ctx.db.get(payload.invoiceId) : null);
+  if (!attachable.invoice) appError(attachable.code, attachable.message);
+  // Replies queued before the address was recorded have none to compare.
+  if (payload.quoteClientEmail !== undefined && payload.quoteClientEmail !== quoteClientEmail(attachable.invoice)) {
+    appError(
+      "EMAIL_REPLY_QUOTE_CLIENT_CHANGED",
+      "The client's email on this quote has changed since. Write a new reply, so the quote goes to the right person.",
+    );
+  }
 }
 
 /**
@@ -452,7 +518,7 @@ export function changeRequestBlocker(args: {
   if (message.direction !== "inbound" || !message.threadId) {
     return { code: "EMAIL_CHANGE_NOT_INBOUND", message: "Only a client's reply can become a change request." };
   }
-  if (!hasAttachableQuote(invoice)) {
+  if (!hasCurrentQuote(invoice)) {
     return { code: "EMAIL_CHANGE_NO_QUOTE", message: "This booking has no quote to change." };
   }
   const sentAt = quoteSentAt(invoice);

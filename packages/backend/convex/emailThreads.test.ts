@@ -1,13 +1,15 @@
 // @vitest-environment edge-runtime
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
   findThreadForBooking,
   getOrCreateThreadForBooking,
   resolveBookingRefs,
   truncateOnWord,
 } from "./lib/emailThreads";
-import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { recordInvoiceRevision, snapshotInvoice } from "./lib/invoiceRevisions";
+import { seedEvent, seedFeeLine, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import {
   addMembership,
   asUser,
@@ -26,6 +28,7 @@ async function seedBooking(t: ReturnType<typeof makeTest>) {
     invoiceNumber: "ALINV-BBBBBBB",
     sourceEventRequestId: requestId,
   });
+  await seedFeeLine(t, invoiceId);
   await t.run(async (ctx) => ctx.db.patch(requestId, { linkedInvoiceId: invoiceId }));
   const eventId = await seedEvent(t, { invoiceId, sourceEventRequestId: requestId });
   return { requestId, invoiceId, eventId };
@@ -393,6 +396,27 @@ async function seedReviewedBooking(
   return { ...ids, messageId: messages[0]!._id };
 }
 
+/** Record the quote as saved now as the version the client was sent. */
+async function recordSent(t: Test, invoiceId: Id<"invoices">) {
+  await t.run(async (ctx) => {
+    const invoice = (await ctx.db.get(invoiceId))!;
+    await recordInvoiceRevision(ctx, invoiceId, await snapshotInvoice(ctx, invoice), {
+      kind: "sent",
+      at: Date.UTC(2026, 10, 3, 17),
+    });
+  });
+}
+
+async function deleteLines(t: Test, invoiceId: Id<"invoices">) {
+  await t.run(async (ctx) => {
+    const lines = await ctx.db
+      .query("invoiceLineItems")
+      .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+      .collect();
+    for (const line of lines) await ctx.db.delete(line._id);
+  });
+}
+
 /** An Operations member of Arbor Live: allowed to email clients. */
 async function namedStaff(t: Test, name: string) {
   const user = await createUser(t, { email: "alex@arbor.st", name });
@@ -469,6 +493,7 @@ describe("emailThreads.sendReply", () => {
       attachQuote: true,
       invoiceId: ids.invoiceId,
       invoiceNumber: "ALINV-BBBBBBB",
+      quoteClientEmail: "maya@client.test",
     });
   });
 
@@ -537,6 +562,54 @@ describe("emailThreads.sendReply", () => {
         (n) => n.template === "booking_reply",
       ),
     ).toHaveLength(0);
+  });
+
+  it("never attaches a quote with no lines, and still sends the reply without it", async () => {
+    const t = makeTest();
+    const { requestId, invoiceId } = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const canAttach = async () =>
+      (await staff.query(api.emailThreads.getForRecord, { requestId })).canAttachQuote;
+    const reply = { requestId, body: "Hi", clientRequestId: "a" };
+    expect(await canAttach()).toBe(true);
+
+    await deleteLines(t, invoiceId);
+    expect(await canAttach()).toBe(false);
+    await expect(staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: true }))).rejects.toThrow(
+      /QUOTE_NO_LINES/,
+    );
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: false }));
+    const queued = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
+    expect(queued.filter((n) => n.template === "booking_reply")).toHaveLength(1);
+  });
+
+  it("decides on the version the client has, which is what the PDF shows, not on unsent edits", async () => {
+    const t = makeTest();
+    const { requestId, invoiceId } = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const canAttach = async () =>
+      (await staff.query(api.emailThreads.getForRecord, { requestId })).canAttachQuote;
+    const pdfLines = async () =>
+      (await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true }))!.lineItems;
+    const send = async (clientRequestId: string) =>
+      staff.mutation(
+        api.emailThreads.sendReply,
+        await withExpected(t, { requestId, body: "Hi", clientRequestId, attachQuote: true }),
+      );
+
+    // Sent with a line, then emptied by an edit nobody sent: the client still has the line.
+    await recordSent(t, invoiceId);
+    await deleteLines(t, invoiceId);
+    expect(await pdfLines()).toHaveLength(1);
+    expect(await canAttach()).toBe(true);
+    await send("a");
+
+    // The empty version went out, then a line was added and not sent: the PDF would be empty.
+    await recordSent(t, invoiceId);
+    await seedFeeLine(t, invoiceId);
+    expect(await pdfLines()).toHaveLength(0);
+    expect(await canAttach()).toBe(false);
+    await expect(send("b")).rejects.toThrow(/QUOTE_NO_LINES/);
   });
 
   it("replies from a request with no invoice, and errors when there is no client email", async () => {
@@ -1140,11 +1213,11 @@ describe("emailThreads.sendReply details", () => {
 });
 
 describe("failed replies", () => {
-  async function sendOneReply(t: Test, ids: { requestId: never }, staff: Test) {
+  async function sendOneReply(t: Test, ids: { requestId: never }, staff: Test, attachQuote = false) {
     await staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId: ids.requestId,
       body: "Wired mics work.",
-      attachQuote: false,
+      attachQuote,
       clientRequestId: "attempt-1",
     }));
     const rows = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
@@ -1186,6 +1259,32 @@ describe("failed replies", () => {
       ),
     );
     expect(scheduled.map((row) => row.args[0])).toContainEqual({ notificationId: notification._id });
+  });
+
+  it("refuses to retry with a quote that has emptied or changed client, and sends it once put right", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const notification = await sendOneReply(t, ids as never, staff, true);
+    await t.run(async (ctx) => ctx.db.patch(notification._id, { status: "failed", error: "boom" }));
+    const retry = () => staff.mutation(api.emailThreads.retryReply, { notificationId: notification._id });
+    const status = async () => (await t.run(async (ctx) => ctx.db.get(notification._id)))?.status;
+
+    await deleteLines(t, ids.invoiceId);
+    await expect(retry()).rejects.toThrow(/QUOTE_NO_LINES/);
+    await seedFeeLine(t, ids.invoiceId);
+
+    await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { clientEmail: "someone-else@client.test" }));
+    await expect(retry()).rejects.toThrow(/EMAIL_REPLY_QUOTE_CLIENT_CHANGED/);
+    expect(await status()).toBe("failed");
+
+    // The booking's contact can differ from the quote's client: only the quote's client counts.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.invoiceId, { clientEmail: "Maya@client.test" });
+      await ctx.db.patch(ids.requestId, { email: "organizer@client.test" });
+    });
+    await retry();
+    expect(await status()).toBe("queued");
   });
 
   it("ignores failures of other emails and bounds the preview", async () => {

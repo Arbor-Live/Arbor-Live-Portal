@@ -7,6 +7,7 @@ import type { MutationCtx } from "./_generated/server";
 import { EMAIL_FROM } from "./email/constants";
 import { renderEmailHtml } from "./email/templates";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { withExpected } from "./test/replyExpected.helpers";
 import {
   addMembership,
   asUser,
@@ -303,6 +304,24 @@ const COMPOSERS: Record<string, Composer> = {
       send: () => staff.mutation(api.bandApplications.decline, { applicationId, declineReason: MESSAGE }),
     };
   },
+  "a reply as the manager, with the quote attached and people copied": async (t, staff) => {
+    const invoiceId = await seedRequestQuote(t);
+    const reply = {
+      invoiceId,
+      attachQuote: true,
+      cc: ["Venue@bing.test", "treasurer@client.test"],
+      sendAs: "manager" as const,
+      asManagerUserId: "manager",
+    };
+    return {
+      source: { kind: "booking_reply", ...reply },
+      send: async () =>
+        await staff.mutation(
+          api.emailThreads.sendReply,
+          await withExpected(t, { ...reply, body: MESSAGE, clientRequestId: "attempt-1" }),
+        ),
+    };
+  },
 };
 
 /** Everything a send would touch. */
@@ -352,7 +371,7 @@ describe.each(Object.entries(COMPOSERS))("previewing %s", (_name, compose) => {
         from: email.booking?.from ?? EMAIL_FROM,
         cc: email.cc ?? [],
         subject: email.subject,
-        attachment: email.template === "booking_quote_ready" ? "ALINV-PREVW02.pdf" : null,
+        attachment: ["booking_quote_ready", "booking_reply"].includes(email.template) ? "ALINV-PREVW02.pdf" : null,
       });
       expect(queued.map((row) => row.to).sort()).toEqual([preview.to, ...preview.others].sort());
       expect(framed.others.map((other) => other.to)).toEqual(preview.others);
@@ -385,6 +404,7 @@ test("crew can't preview the decisions only admins and Operations make", async (
   const sources: Source[] = [
     { kind: "borrow_decision", requestId: await seedBorrowRequest(t), approved: true },
     { kind: "artist_decline", applicationId: await seedApplication(t) },
+    { kind: "booking_reply", invoiceId: await seedRequestQuote(t), attachQuote: false },
   ];
   for (const source of sources) {
     await expect(asUser(t, crew).query(api.emailPreviews.frame, { source })).rejects.toThrow();
@@ -392,6 +412,25 @@ test("crew can't preview the decisions only admins and Operations make", async (
       asUser(t, crew).action(api.emailPreviewRender.render, { source, message: MESSAGE }),
     ).rejects.toThrow();
   }
+});
+
+test("an admin viewing an artist's organization can't preview a reply, as they can't send one", async () => {
+  const t = makeTest();
+  const admin = await createUser(t, { role: "admin", name: "Sam Staff" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  const band = await createOrg(t, { type: "band" });
+  await addMembership(t, admin._id, arbor.organizationId, "org_admin", true);
+  await addMembership(t, admin._id, band.organizationId, "org_admin", true);
+  const invoiceId = await seedRequestQuote(t);
+  const frame = () =>
+    asUser(t, admin).query(api.emailPreviews.frame, {
+      source: { kind: "booking_reply", invoiceId, attachQuote: false },
+    });
+
+  await setActiveOrg(t, admin._id, band.organizationId);
+  await expect(frame()).rejects.toThrow(/Arbor internal/);
+  await setActiveOrg(t, admin._id, arbor.organizationId);
+  expect(await frame()).toMatchObject({ problem: null });
 });
 
 test("the frame follows who the quote is sent as", async () => {
@@ -404,6 +443,19 @@ test("the frame follows who the quote is sent as", async () => {
   };
   expect(await signOff("self")).toEqual(["Best regards,", "Sam Staff", "Arbor Live"]);
   expect(await signOff("manager")).toEqual(["Best regards,", "Alex Manager", "Arbor Live"]);
+});
+
+test("a reply's frame names its writer, and a quote with no lines can't be previewed as attached", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-PREVW03", clientEmail: "jordan@client.test" });
+  const frame = (attachQuote: boolean) =>
+    staff.query(api.emailPreviews.frame, { source: { kind: "booking_reply", invoiceId, attachQuote } });
+  expect(await frame(false)).toMatchObject({
+    problem: null,
+    frame: { greeting: null, above: [["Message from Sam Staff"]], signOff: ["Sam Staff", "Arbor Live"] },
+  });
+  expect(await frame(true)).toEqual({ problem: "This quote has no lines yet. Open it to add them, then attach it." });
 });
 
 test("a rejected proof names everyone who gets a copy, with their own greeting", async () => {

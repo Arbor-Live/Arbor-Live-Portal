@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { type ObjectType, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -17,20 +17,24 @@ import { requestInvoiceQuoteChanges } from "./lib/publicQuoteView";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
+  attachableQuote,
+  bookingRecordArgs,
   bookingRefFromArgs,
   bookingScope,
   changeRequestBlocker,
   clientReplyAddress,
   findThreadForBooking,
-  hasAttachableQuote,
   loadBookingParties,
   MAX_CHANGE_NOTE_CHARS,
+  quoteClientEmail,
+  requireReplyQuote,
   resolveBookingRefs,
   threadBookingRef,
   truncateOnWord,
 } from "./lib/emailThreads";
 import { publicQuoteUrl, requestTrackingUrl } from "./email/constants";
 import { enqueueEmail } from "./email/enqueue";
+import { type QuoteAttachmentPayload, quoteAttachmentFilename } from "./email/quoteAttachment";
 import { attachmentSourceKey } from "./lib/emailAttachments";
 import { MAX_ATTACHMENTS } from "./lib/inboundEmail";
 import { bookingDirectory, recipientValue, threadPeople } from "./lib/emailParticipants";
@@ -143,12 +147,6 @@ async function replyPortalLink(
   return null;
 }
 
-const bookingRecordArgs = {
-  requestId: v.optional(v.id("eventRequests")),
-  invoiceId: v.optional(v.id("invoices")),
-  eventId: v.optional(v.id("events")),
-};
-
 /**
  * The booking conversation for a request, invoice or event page. A request, its
  * invoice and its event all resolve to the same thread. Read-only: the thread is
@@ -205,7 +203,7 @@ export const getForRecord = query({
       (refs.eventId ? bookingAddressFor({ kind: "event", id: refs.eventId }) : null);
 
     const clientEmail = clientReplyAddress(request, invoice);
-    const canAttachQuote = hasAttachableQuote(invoice);
+    const canAttachQuote = (await attachableQuote(ctx, invoice)).invoice !== null;
     const managerName = invoice?.managerName.trim();
     const manager = invoice && managerName ? { userId: invoice.managerUserId, name: managerName } : null;
 
@@ -374,6 +372,88 @@ export const bookingEmailPreview = query({
   },
 });
 
+const replyArgs = {
+  ...bookingRecordArgs,
+  body: v.string(),
+  attachQuote: v.boolean(),
+  cc: v.optional(v.array(v.string())),
+  sendAs: sendAsValidator,
+  asManagerUserId: asManagerUserIdValidator,
+};
+
+/** The reply `sendReply` queues and the composer previews. Refuses what could not be sent; callers check access. */
+export async function buildReplyEmail(
+  ctx: QueryCtx | MutationCtx,
+  user: { name?: string | null },
+  args: ObjectType<typeof replyArgs>,
+  /** What the composer showed. A send passes it; the preview shows who it goes to instead. */
+  expected?: { scope: string; to: string },
+) {
+  const ref = bookingRefFromArgs(args);
+  const refs = await resolveBookingRefs(ctx, ref);
+  const { request, invoice } = await loadBookingParties(
+    ctx,
+    refs,
+    await findThreadForBooking(ctx, refs),
+  );
+  const toAddress = clientReplyAddress(request, invoice);
+  if (!toAddress) {
+    const unusable = request?.email?.trim() || invoice?.clientEmail?.trim();
+    if (unusable) {
+      appError("EMAIL_REPLY_BAD_CLIENT", `The client email "${unusable}" is not a valid address.`);
+    }
+    appError("EMAIL_REPLY_NO_CLIENT", "This booking has no client email to reply to.");
+  }
+  // The booking changed under the composer (its event moved to another quote, the client's
+  // address was edited): never send what was written for one client to another.
+  if (expected && (bookingScope(request, invoice, refs) !== expected.scope || toAddress !== expected.to)) {
+    appError(
+      "EMAIL_REPLY_MOVED",
+      "This booking changed while you were writing. Check who the reply goes to, then send it again.",
+    );
+  }
+
+  const cc: string[] = [];
+  for (const raw of args.cc ?? []) {
+    if (!raw.trim()) continue;
+    const address = normalizePlainAddress(raw);
+    if (!address) appError("EMAIL_REPLY_BAD_CC", `"${raw.trim()}" is not a valid email address.`);
+    if (address !== toAddress && !cc.includes(address)) cc.push(address);
+  }
+  if (cc.length > MAX_REPLY_CC) {
+    appError("EMAIL_REPLY_CC_LIMIT", `At most ${MAX_REPLY_CC} CC addresses, got ${cc.length}.`);
+  }
+
+  let quote: Required<Omit<QuoteAttachmentPayload, "attachQuote">> | null = null;
+  if (args.attachQuote) {
+    const attachable = await attachableQuote(ctx, invoice);
+    if (!attachable.invoice) appError(attachable.code, attachable.message);
+    quote = {
+      invoiceId: attachable.invoice._id,
+      invoiceNumber: attachable.invoice.invoiceNumber,
+      quoteClientEmail: quoteClientEmail(attachable.invoice),
+    };
+  }
+
+  const portal = await replyPortalLink(ctx, request, invoice);
+
+  // No name means plain "Arbor Live", never the invoice manager's name.
+  const senderName = resolveSenderName(user, invoice, args.sendAs, args.asManagerUserId);
+
+  return {
+    template: "booking_reply" as const,
+    to: toAddress,
+    cc: cc.length > 0 ? cc : undefined,
+    booking: { ref, loaded: { request, invoice }, senderName },
+    payload: {
+      body: args.body.trim(),
+      ...(senderName ? { senderName } : {}),
+      ...(portal ? { portalUrl: portal.url, portalLabel: portal.label } : {}),
+      ...(quote ? { attachQuote: true, ...quote } : {}),
+    },
+  };
+}
+
 /**
  * Send the client a reply from the signed-in staff member, from the booking
  * sender, on the booking's thread. The send is queued like every booking email;
@@ -381,14 +461,9 @@ export const bookingEmailPreview = query({
  */
 export const sendReply = mutation({
   args: {
-    ...bookingRecordArgs,
-    body: v.string(),
-    attachQuote: v.boolean(),
-    cc: v.optional(v.array(v.string())),
+    ...replyArgs,
     /** Minted by the composer per attempt, so a double click queues one email. */
     clientRequestId: v.string(),
-    sendAs: sendAsValidator,
-    asManagerUserId: asManagerUserIdValidator,
     /**
      * What the composer showed: `getForRecord.draftScope` and the client's address. Required:
      * optional in the validator only so a tab from before them gets "reload", not a schema error.
@@ -417,67 +492,10 @@ export const sendReply = mutation({
       );
     }
 
-    const ref = bookingRefFromArgs(args);
-    const refs = await resolveBookingRefs(ctx, ref);
-    const { request, invoice } = await loadBookingParties(
-      ctx,
-      refs,
-      await findThreadForBooking(ctx, refs),
-    );
-    const toAddress = clientReplyAddress(request, invoice);
-    if (!toAddress) {
-      const unusable = request?.email?.trim() || invoice?.clientEmail?.trim();
-      if (unusable) {
-        appError("EMAIL_REPLY_BAD_CLIENT", `The client email "${unusable}" is not a valid address.`);
-      }
-      appError("EMAIL_REPLY_NO_CLIENT", "This booking has no client email to reply to.");
-    }
-    // The booking changed under the composer (its event moved to another quote, the client's
-    // address was edited): never send what was written for one client to another.
-    if (bookingScope(request, invoice, refs) !== args.expectedScope || toAddress !== args.expectedTo) {
-      appError(
-        "EMAIL_REPLY_MOVED",
-        "This booking changed while you were writing. Check who the reply goes to, then send it again.",
-      );
-    }
-
-    const cc: string[] = [];
-    for (const raw of args.cc ?? []) {
-      if (!raw.trim()) continue;
-      const address = normalizePlainAddress(raw);
-      if (!address) appError("EMAIL_REPLY_BAD_CC", `"${raw.trim()}" is not a valid email address.`);
-      if (address !== toAddress && !cc.includes(address)) cc.push(address);
-    }
-    if (cc.length > MAX_REPLY_CC) {
-      appError("EMAIL_REPLY_CC_LIMIT", `At most ${MAX_REPLY_CC} CC addresses, got ${cc.length}.`);
-    }
-
-    let quote: { invoiceId: Id<"invoices">; invoiceNumber: string } | null = null;
-    if (args.attachQuote) {
-      if (!hasAttachableQuote(invoice)) {
-        appError("EMAIL_REPLY_NO_QUOTE", "This booking has no quote to attach.");
-      }
-      quote = { invoiceId: invoice._id, invoiceNumber: invoice.invoiceNumber };
-    }
-
-    const portal = await replyPortalLink(ctx, request, invoice);
-
-    // No name means plain "Arbor Live", never the invoice manager's name.
-    const senderName = resolveSenderName(user, invoice, args.sendAs, args.asManagerUserId);
-
     await enqueueEmail(ctx, {
-      template: "booking_reply",
-      to: toAddress,
-      cc: cc.length > 0 ? cc : undefined,
-      booking: { ref, loaded: { request, invoice }, senderName },
+      ...(await buildReplyEmail(ctx, user, args, { scope: args.expectedScope, to: args.expectedTo })),
       // Per sender and attempt, not per thread: a resumed send finds its email after the thread merged.
       idempotencyKey: `booking_reply:${getUserId(user)}:${clientRequestId}`,
-      payload: {
-        body,
-        ...(senderName ? { senderName } : {}),
-        ...(portal ? { portalUrl: portal.url, portalLabel: portal.label } : {}),
-        ...(quote ? { attachQuote: true, ...quote } : {}),
-      },
     });
     return null;
   },
@@ -548,6 +566,10 @@ export const retryReply = mutation({
     }
     if (notification.status !== "failed") {
       appError("EMAIL_RETRY_NOT_FAILED", "Only a reply that failed to send can be tried again.");
+    }
+    // The send checks this too; here staff hear why at once.
+    if (quoteAttachmentFilename(notification)) {
+      await requireReplyQuote(ctx, notification.payload as QuoteAttachmentPayload);
     }
     await ctx.db.patch(notification._id, { status: "queued", error: undefined });
     await ctx.scheduler.runAfter(0, internal.email.send.sendQueuedEmail, {

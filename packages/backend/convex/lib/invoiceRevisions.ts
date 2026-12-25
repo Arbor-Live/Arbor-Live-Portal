@@ -90,6 +90,15 @@ export function snapshotFromRows(
   };
 }
 
+/** A quote created from an event has no lines stored until the editor saves the ones its link fills in. */
+export async function hasStoredLines(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices">) {
+  const firstLine = await ctx.db
+    .query("invoiceLineItems")
+    .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+    .first();
+  return firstLine !== null;
+}
+
 /** The invoice as currently saved: a full copy of what the client would see. */
 export async function snapshotInvoice(
   ctx: QueryCtx | MutationCtx,

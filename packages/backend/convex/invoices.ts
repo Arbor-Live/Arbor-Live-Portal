@@ -76,6 +76,7 @@ import {
   ensureApprovedRevision,
   ensureChangeRequestRevision,
   firstFinalizedAt,
+  hasStoredLines,
   latestInvoiceRevision,
   listInvoiceRevisions,
   recordInvoiceRevision,
@@ -3183,11 +3184,7 @@ function linkShareBlocker(invoice: Doc<"invoices">) {
  * up to $0 (discounted or sponsored) are fine.
  */
 async function emptyQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">, action: "send" | "share") {
-  const firstLine = await ctx.db
-    .query("invoiceLineItems")
-    .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
-    .first();
-  if (firstLine) return null;
+  if (await hasStoredLines(ctx, invoice._id)) return null;
   return {
     code: "QUOTE_NO_LINES",
     message: `This quote has no lines yet. Open it to add them, then ${action} it.`,

@@ -76,6 +76,23 @@ export async function seedInvoice(
   );
 }
 
+/** One $500 fee line: a quote with no lines can't be sent, shared or attached to a reply. */
+export async function seedFeeLine(t: Test, invoiceId: Id<"invoices">) {
+  return await t.run(async (ctx) =>
+    ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }),
+  );
+}
+
 export async function seedEvent(
   t: Test,
   opts: {
