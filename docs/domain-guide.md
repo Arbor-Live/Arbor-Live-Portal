@@ -37,6 +37,13 @@ canonical description of the domain itself.
   `requireOperationsAccess` / `requireAdminOrOperations` (`lib/auth.ts`),
   `canEditEventForUser` (`lib/eventAccess.ts`); the sidebar marks items
   `opsOnly` or `adminOnly`.
+- Crew who can't edit an event land on its Overview with a **Your shift** card
+  first (`eventCrew.getMyShiftForEvent`, `lib/myEventShift.ts`): their
+  sections and times (call time when earlier), the venue with a maps link, the
+  day-of lead and event manager with the contact `eventContacts.getBoard`
+  already shows every Arbor user, and the crew by section (names and roles
+  only). The staff form moves under a collapsed "Event details". Editors, hash
+  events and cancelled events are unchanged; trainees are never listed.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.
@@ -368,9 +375,14 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   everyone on a shift with their profile phone (email if none) and trainees
   with their application phone (`buildEventTeamContacts` in
   `lib/eventContacts.ts`). Public contact views don't include them.
+- **Unlinked shifts**: a staffing shift on no section shows in an amber
+  banner on the crew board. "Delete empty slots"
+  (`eventCrew.deleteUnassignedShifts`) removes only the ones with nobody on
+  them; a shift with someone assigned is kept, and its row offers "Move to
+  section", which links it and gives it that section's times.
 - **Trainees** (shifts with `crewApplicationId` and no `userId`) shadow: they
   never fill a slot, never count toward staffing, crew cost, or invoice crew
-  lines, and are never removed by "Delete unlinked shifts". Editors that don't
+  lines, and are never removed by "Delete empty slots". Editors that don't
   send `crewApplicationId` back keep it (`eventCrew.upsertShifts`). Staff
   admins can assign one from the event's Run of Show tab (Trainees → Assign
   trainee): same `assignTraineeToEvent` mutation and readiness check as Crew
@@ -522,10 +534,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   included, so a cancelled day never claims a live day's share. Margin uses
   booked (finalized + approved) invoices only.
 - Insights receivables (`collectOpenReceivableRows`) are every approved,
-  unpaid invoice however old its event. They are classified the same way as
-  the Payments tab's rows (`collectPaymentRows`). The Payments tab only lists
-  events from the last 90 days (its reminder window), so Insights can show
-  older debt that the Payments tab doesn't.
+  unpaid invoice however old its event. The Payments tab (`collectPaymentRows`)
+  builds on the same rows, so the two cover the same unpaid invoices; it adds
+  invoices paid in the last 90 days. Their totals differ on purpose: Insights
+  sums invoice totals, while the Payments tab's "still owed" adds late fees
+  and leaves out "Not open yet" estimates (a $500 invoice with a $25 late fee
+  is $500 in Insights and $525 there).
 - **Event groups** (`eventSeries` table, `eventSeries.ts`): dated events that
   share setup and billing. `kind` is `recurring` (a series generated from a
   rule) or `multi_day` (a booking whose days share
@@ -543,12 +557,37 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   templates are relative to each day's start — Run of Show sections
   (`blockTemplates`), crew slots per section (`shiftTemplates`) and **positions**
   (`positionTemplates`, applied as `eventArtistNeeds` rows tagged with a
-  `templateKey`). Every apply uses one scope: all days · this day and later ·
-  this day only; detached and cancelled days are skipped. Applying never
-  touches acts' soundcheck/set blocks, assigned crew, or a position that is
-  filled, named as an outside act, not open, has a submitted inquiry, or stands
-  for an invoice artist line; it only adds, moves or removes open template
-  positions and unfilled crew slots, and re-applying is idempotent. A position
+  `templateKey`). Every apply uses one scope: all upcoming days · this day and
+  later · this day only; detached and cancelled days are skipped, and "all"
+  leaves out days that are over (`selectDaysForSetupApply`; a day picked by
+  hand is still applied). Applying never touches acts' soundcheck/set blocks
+  or a position that is filled, named as an outside act, not open, has a
+  submitted inquiry, or stands for an invoice artist line; it only adds, moves
+  or removes open template positions and unfilled crew slots, and re-applying
+  is idempotent. Replacing a day's sections never drops crew: each shift moves
+  to the section that stands for its old one and takes its times (its call time
+  moves by as much), unless the shift's own times were customized. Sections
+  pair within one block type, strongest signal first: same name and times, same
+  name, same times, then two guesses: same place among sections of that type,
+  then the next unclaimed one (`matchSections` in `@arbor/format`
+  `crewTemplateSections.ts`). A guess can land crew on the nearest section of
+  the same type after an ambiguous rename, or when one section is removed and
+  another of its type is added in the same edit. A shift with no counterpart
+  stays on the day, unlinked. Crew template slots name their section by its
+  place in offset order, so saving or importing a Run of Show template moves
+  them with their sections (`remapCrewSlots`, same guesses); a slot whose
+  section was removed with no stand-in is taken off the crew template, and the
+  save says how many. Templates saved before that can carry stale section
+  numbers: a slot is put back on the one section whose times it has exactly
+  (`repairCrewSlotSections`), on every save and apply, and a slot that points
+  at no section is kept as it is. The crew template editor keeps an unsaved
+  draft through any change to the sections and carries its slots along, and a
+  crew save names the sections it was made against so the server can do the
+  same. When the crew template is applied, a staffed shift fills a slot of its
+  role: on the slot's section at its times, then at its times, then on its
+  section. Importing crew from a day takes a slot only when its section pairs
+  with a template section by name or times, and says how many it skipped. A
+  position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated
@@ -788,6 +827,19 @@ Update `YEARS` there when the Registrar publishes new dates.
    `converted` (event going ahead). Change requests or withdrawing the quote
    return it to `action_required`. Voiding the linked quote (or a normal staff
    decline) sets `declined`.
+5. When the client asked for changes, `eventRequests.get` and `list` return
+   `clientApprovalStatus` and `changeRequest` (their note, when and who, read
+   from the `changes_requested` revision). The request page shows a "Client
+   asked: …" banner whose button opens the quote editor at
+   `?reply=1` (the **Reply with revised quote** sheet), and the inbox marks the
+   row "Changes requested" and sorts those rows first under "Needs you".
+   Replying (`sendRevisedQuote`) clears it.
+6. The client's request portal derives its lifecycle card and its "What's next"
+   notifications from one phase (`apps/web/src/lib/portal-progress.ts`):
+   request received, quote, "Changes requested, we're revising" (only while a
+   change request is open), approval, event, payment. A voided standalone quote
+   link says the quote was cancelled and names the manager
+   (`getVoidedQuoteNoticeByToken`).
 
 ## Invoices and quotes
 
@@ -938,6 +990,39 @@ Update `YEARS` there when the Registrar publishes new dates.
   outstanding payers only once fewer than 30 days remain until the invoice due
   date (first reminder the day payment opens + Monday follow-ups via
   `weeklyJobs`).
+- **Payment states** (one meaning everywhere, `computeDueStanding`):
+  - **Past due** runs from the day after the due date (day 1) until the first
+    late fee starts. The invoice list shows "Past due · N days"; the Payments
+    tab keeps these under Waiting on payment with the day count.
+  - **Overdue** starts when the first $25 late fee does, 30 days after the due
+    date (`computeLateFeeSummary`). The invoice list, the Ops Center, the
+    Payments tab's Overdue group and reminders all use that same moment.
+    Without a due date, both count from when payment opened.
+  - **Not open yet**: an approved quote still an estimate (`isPaymentOpen`
+    false) isn't collectable. The Payments tab files it under a collapsed "Not
+    open yet" group with no "Mark received" button; it isn't owed or overdue.
+  - The Payments tab reads every approved, unpaid invoice however old
+    (`collectOpenReceivableRows`, the rows Insights counts as receivables)
+    plus invoices paid in the last 90 days. Receivables are indexed by
+    `by_clientApprovalStatus_and_paymentReceivedAt`. Both reads are bounded
+    (500 open rows, oldest first; 200 paid, newest first); `listPaymentsBoard`
+    returns `openTruncated` / `paidTruncated` and the tab says which rows are
+    missing (the newest open ones, or the oldest paid ones).
+- **Mark received** (`markPaymentReceived`) is a small dialog: the received
+  day (defaults to today, never in the future), the amount (prefilled with the
+  total plus any late fee as of today) and a method or reference, all optional
+  but the date. An amount a cent or more under the invoice total shows a
+  warning (the invoice is still marked fully paid and reminders stop) and the
+  Received row reads "$200 of $500"; there is no partial-payment status. They're stored on the invoice (`paymentReceivedAt`,
+  `paymentReceivedAmountUsd`, `paymentReceivedReference`, plus
+  `paymentRecordedAt`). When payment isn't open yet it refuses unless
+  `recordAnyway` is passed: the dialog warns and offers "Record anyway",
+  because students sometimes pay early. Admins can **Undo received**
+  (`undoPaymentReceived`): it clears those fields and keeps who undid it and
+  when (`paymentUndoneAt`, `paymentUndoneByUserId`). Receipts stay attached.
+- The Ops Center's invoice sections (Overdue, Past due, Ready to finalize,
+  Awaiting approval, Changes requested) use the invoice list's stages, and
+  each "View all" links to the list with `?stage=<stage>`.
 
 ## Band payments
 

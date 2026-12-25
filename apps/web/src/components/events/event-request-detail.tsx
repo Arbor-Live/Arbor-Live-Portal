@@ -22,6 +22,7 @@ import {
 import { BOOKING_DECLINE_REASON_CODES, bookingDeclineReasonLabel } from "@arbor/format";
 import { api, type Id } from "@/lib/convex-api";
 import { AdminCascadeDeleteDialog } from "@/components/admin/admin-cascade-delete-dialog";
+import { ClientChangeRequestBanner } from "@/components/events/client-change-request-banner";
 import { CommentsSection } from "@/components/comments/comments-section";
 import { BookingMessages } from "@/components/email-threads/booking-messages";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
@@ -46,7 +47,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useSessionViewer } from "@/components/session-shell-provider";
 import { UserSelect, type UserSelectOption } from "@/components/users/user-select";
 import { getConvexErrorMessage } from "@/lib/convex-error";
-import { eventRequestStatusLabel, eventRequestStatusTone } from "@/lib/event-request-status";
+import {
+  eventRequestStatusLabel,
+  eventRequestStatusTone,
+  replyToChangesHref,
+} from "@/lib/event-request-status";
 import { notify } from "@/lib/notify";
 import { assignableCrewSelectOptions } from "@/lib/user-select-description";
 import { formatDate, formatDateTime } from "@/lib/format";
@@ -234,9 +239,18 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
     );
   }
 
+  const changeRequest = isOpen ? request.changeRequest : undefined;
+  const canReply = Boolean(changeRequest && request.quoteOnPortal && request.linkedInvoiceId);
+  const replyHref = canReply && request.linkedInvoiceId ? replyToChangesHref(request.linkedInvoiceId) : null;
   const needsQuote = status === "submitted" || status === "action_required" || status === "in_review";
   let primaryAction: React.ReactNode = null;
-  if (needsQuote && quoteHref) {
+  if (changeRequest && replyHref) {
+    primaryAction = (
+      <Button asChild size="sm" data-testid="request-reply-to-changes">
+        <Link href={replyHref}>Reply with revised quote</Link>
+      </Button>
+    );
+  } else if (needsQuote && quoteHref) {
     primaryAction = (
       <Button asChild size="sm">
         <Link href={quoteHref}>Open quote</Link>
@@ -307,6 +321,11 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
         return "Review the request, then create a quote and tentative event, or decline it.";
       case "action_required":
       case "in_review":
+        if (changeRequest) {
+          return request.quoteOnPortal
+            ? "The client asked for changes to the quote. Update it, then reply with a revised quote."
+            : "The client asked for changes, and the quote is off their portal. Update it, then use “Send quote to client” in the quote editor.";
+        }
         return quoteHref
           ? "Build the quote, then use “Send quote to client” in the quote editor. The client approves on their request portal link; the status becomes Pending once it's sent and Converted when they approve."
           : "Create a quote and tentative event when you're ready, or decline the request.";
@@ -389,6 +408,13 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
           </>
         }
       />
+
+      {changeRequest ? (
+        <ClientChangeRequestBanner
+          changeRequest={changeRequest}
+          invoiceId={canReply ? request.linkedInvoiceId : undefined}
+        />
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-4">

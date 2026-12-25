@@ -16,6 +16,8 @@ type ListRowProps = Omit<ComponentPropsWithoutRef<"li">, "children"> & {
   actions?: ReactNode;
   /** Extra classes for the clickable area (padding, gap). */
   bodyClassName?: string;
+  /** Below `sm`, drops `actions` onto their own right-aligned line so the text keeps the full width. */
+  stackActionsOnMobile?: boolean;
 };
 
 const BODY_CLASS = "flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left";
@@ -34,15 +36,17 @@ export function ListRow({
   actions,
   className,
   bodyClassName,
+  stackActionsOnMobile,
   ...liProps
 }: ListRowProps) {
-  const body = cn(BODY_CLASS, bodyClassName);
+  const body = cn(BODY_CLASS, stackActionsOnMobile && "basis-full sm:basis-0", bodyClassName);
   return (
     <li
       className={cn(
         // A trailing ⋯ menu brings its own inset; without one, match the left edge.
         "flex items-center gap-2 border pl-3 text-sm transition-colors hover:bg-muted/30",
         actions ? "pr-1" : "pr-3",
+        stackActionsOnMobile && "flex-wrap justify-end sm:flex-nowrap sm:justify-start",
         className,
       )}
       {...liProps}

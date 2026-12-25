@@ -818,6 +818,15 @@ export default defineSchema({
 
     paymentReceivedAt: v.optional(v.number()),
     paymentReceivedByUserId: v.optional(v.string()),
+    /** When staff recorded it; `paymentReceivedAt` is the day the money landed (may be earlier). */
+    paymentRecordedAt: v.optional(v.number()),
+    /** What staff say landed, when they entered it; the invoice total plus late fees is what was owed. */
+    paymentReceivedAmountUsd: v.optional(v.number()),
+    /** Free text: the method and/or reference ("ASSU ePay 24278", "check #118"). */
+    paymentReceivedReference: v.optional(v.string()),
+    /** The last time an admin undid "received", and who. Cleared by the next mark received. */
+    paymentUndoneAt: v.optional(v.number()),
+    paymentUndoneByUserId: v.optional(v.string()),
     paymentReceiptStorageFileId: v.optional(v.id("_storage")),
     publicQuoteLastOpenedAt: v.optional(v.number()),
     publicQuoteOpenCount: v.optional(v.number()),
@@ -853,6 +862,7 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_groupId", ["groupId"])
     .index("by_paymentReceivedAt", ["paymentReceivedAt"])
+    .index("by_clientApprovalStatus_and_paymentReceivedAt", ["clientApprovalStatus", "paymentReceivedAt"])
     .index("by_approvedAt", ["approvedAt"])
     /** Global search (⌘K): by number ("PwWq" finds ALINV-PwWqpa9) or billing host. */
     .searchIndex("search_invoiceNumber", { searchField: "invoiceNumber" })

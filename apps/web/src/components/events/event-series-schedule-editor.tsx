@@ -24,6 +24,8 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
+  removedCrewSlotsNote,
+  setupApplyOutcome,
   type EventGroupKind,
 } from "@/lib/event-series";
 import { notify } from "@/lib/notify";
@@ -186,8 +188,12 @@ export function EventSeriesScheduleEditor({
       fromOccurrenceIndex: parsedFromIndex,
       blockTemplates: templates,
     });
+    const saved =
+      result.updatedCount === 0
+        ? "Saved template."
+        : `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}.`;
     onMessage(
-      `Saved template and updated the Run of Show on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. Crew shifts were not changed.`,
+      `${saved} ${setupApplyOutcome(kind, result)}${removedCrewSlotsNote(result.removedCrewSlotCount)}`,
     );
     setBlocksDirty(false);
     form.reset(values);
@@ -207,7 +213,7 @@ export function EventSeriesScheduleEditor({
         eventId: importOccurrenceId as Id<"events">,
       });
       onMessage(
-        `Imported ${result.templateCount} block${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.`,
+        `Imported ${result.templateCount} block${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.${removedCrewSlotsNote(result.removedCrewSlotCount)}`,
       );
     });
   }
@@ -335,8 +341,9 @@ export function EventSeriesScheduleEditor({
             </div>
           </Form>
           <p className="text-xs text-muted-foreground">
-            Applying replaces the sections on the selected {groupDayNoun(kind, true)}. Detached and
-            cancelled {groupDayNoun(kind, true)} are skipped.
+            Applying replaces the sections on the selected {groupDayNoun(kind, true)}. Crew move
+            with their section and follow its new times. Removing a section also removes its
+            crew template slots. Detached and cancelled {groupDayNoun(kind, true)} are skipped.
           </p>
           {form.saveError ? (
             <p className="text-sm text-destructive">{form.saveError}</p>

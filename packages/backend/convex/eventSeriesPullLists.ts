@@ -8,7 +8,7 @@ import {
   perOccurrencePullQuantity,
   resolveBillableOccurrenceCount,
 } from "./lib/invoiceSeries";
-import { listGroupDays, selectDaysInScope, type GroupApplyScope as SeriesEditScope } from "./lib/eventGroupTemplates";
+import { listGroupDays, selectDaysForSetupApply, type GroupApplyScope as SeriesEditScope } from "./lib/eventGroupTemplates";
 
 async function listTemplateItems(ctx: QueryCtx | MutationCtx, seriesId: Id<"eventSeries">) {
   const rows = await ctx.db
@@ -193,7 +193,7 @@ async function regenerateFuturePullLists(
   const templates = await listTemplateItems(ctx, args.seriesId);
   if (templates.length === 0) return { updatedCount: 0 };
 
-  const occurrences = selectDaysInScope(
+  const occurrences = selectDaysForSetupApply(
     await listGroupDays(ctx, args.seriesId),
     args.scope,
     args.fromOccurrenceIndex,

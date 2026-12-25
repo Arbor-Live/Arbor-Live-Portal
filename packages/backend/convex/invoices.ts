@@ -1198,7 +1198,7 @@ export const listEnriched = query({
         inferredSeries: join.inferredSeries,
         linkedEvents: join.linkedEvents,
       });
-      const { paymentStatus, daysOverdue } = computeInvoiceListPaymentStatus({
+      const { paymentStatus, daysPastDue } = computeInvoiceListPaymentStatus({
         invoice,
         primaryEvent: labels.primaryEvent,
         hasActiveSubmission: Boolean(join.activePaymentProof),
@@ -1211,8 +1211,13 @@ export const listEnriched = query({
         clientApprovalStatus: invoice.clientApprovalStatus,
         paymentReceivedAt: invoice.paymentReceivedAt,
         billingFinalizedAt: invoice.billingFinalizedAt,
-        paymentStatus,
-        daysOverdue,
+        // The previous frontend bundle has no group for "past_due" and would hide those invoices, so it
+        // keeps seeing "overdue" as before; the current page reads `paymentStage`. Remove with `daysOverdue`.
+        paymentStatus: paymentStatus === "past_due" ? ("overdue" as const) : paymentStatus,
+        paymentStage: paymentStatus,
+        daysPastDue,
+        // The previous frontend bundle reads this name; remove with `paymentProof.listBoard`.
+        daysOverdue: daysPastDue,
         managerName: invoice.managerName,
         issueDate: invoice.issueDate,
         totalUsd: invoice.totalUsd,
@@ -1236,6 +1241,7 @@ export const listEnriched = query({
         changesRequestedAt: invoice.changesRequestedAt,
         seriesTitle: labels.seriesTitle,
         linkedEventTitle: labels.linkedEventTitle,
+        primaryEventEndAt: labels.primaryEvent?.endAt,
       };
     });
   },
@@ -1399,6 +1405,36 @@ export const getPublicQuoteByToken = query({
     if (invoice.status === "void") return null;
 
     return await loadPublicQuoteView(ctx, invoice);
+  },
+});
+
+/**
+ * Why a quote link shows nothing: the quote was cancelled. Only a standalone
+ * quote's own live link answers, and only with who to contact.
+ */
+export const getVoidedQuoteNoticeByToken = query({
+  args: { token: v.string() },
+  returns: v.union(
+    v.object({
+      invoiceNumber: v.string(),
+      manager: v.object({ name: v.string(), email: v.optional(v.string()) }),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const invoice = await ctx.db
+      .query("invoices")
+      .withIndex("by_publicApprovalToken", (q) => q.eq("publicApprovalToken", args.token))
+      .unique();
+    if (!invoice || invoice.status !== "void" || invoice.sourceEventRequestId) return null;
+    if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) return null;
+    return {
+      invoiceNumber: invoice.invoiceNumber,
+      manager: {
+        name: invoice.managerName,
+        ...(invoice.managerEmail ? { email: invoice.managerEmail } : {}),
+      },
+    };
   },
 });
 

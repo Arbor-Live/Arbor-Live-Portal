@@ -149,18 +149,22 @@ export function RowText({
   eyebrow,
   title,
   detail,
+  wrapOnMobile,
 }: {
   eyebrow?: React.ReactNode;
   title: React.ReactNode;
   detail?: React.ReactNode;
+  /** Below `sm`, wraps long text instead of cutting it off, for rows where phone users need all of it. */
+  wrapOnMobile?: boolean;
 }) {
+  const clip = wrapOnMobile ? "break-words sm:truncate" : "truncate";
   return (
     <div className="min-w-0 flex-1">
       {eyebrow ? (
-        <p className="truncate text-2xs font-medium tracking-wide text-muted-foreground uppercase">{eyebrow}</p>
+        <p className={cn(clip, "text-2xs font-medium tracking-wide text-muted-foreground uppercase")}>{eyebrow}</p>
       ) : null}
-      <p className="truncate font-medium">{title}</p>
-      {detail ? <p className="truncate text-xs text-muted-foreground">{detail}</p> : null}
+      <p className={cn(clip, "font-medium")}>{title}</p>
+      {detail ? <p className={cn(clip, "text-xs text-muted-foreground")}>{detail}</p> : null}
     </div>
   );
 }

@@ -12,6 +12,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { MarkReceivedDialog, type MarkReceivedValues } from "@/components/financial/mark-received-dialog";
+import { useSessionViewer } from "@/components/session-shell-provider";
 import { Textarea } from "@/components/ui/textarea";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
@@ -23,34 +25,55 @@ type InvalidateTarget = { submissionId: Id<"eventPaymentProofSubmissions">; invo
 
 /**
  * The payment actions an invoice can take from a list or its side panel: mark
- * the payment received, invalidate submitted proof (with a required reason),
- * and attach or replace the receipt. Render `elements` once on the page; it
- * holds the shared file input and the invalidate dialog.
+ * the payment received (a small dialog with the date, amount and reference),
+ * undo that (admins), invalidate submitted proof (with a required reason), and
+ * attach or replace the receipt. Render `elements` once on the page; it holds
+ * the shared file input and the dialogs.
  */
 export function usePaymentActions() {
   const markReceivedMutation = useMutation(api.paymentProof.markPaymentReceived).withOptimisticUpdate(
     optimisticMarkPaymentReceived,
   );
+  const undoReceivedMutation = useMutation(api.paymentProof.undoPaymentReceived);
   const invalidateSubmission = useMutation(api.paymentProof.invalidateSubmission);
   const generateUploadUrl = useMutation(api.paymentProof.generateReceiptUploadUrl);
   const attachReceipt = useMutation(api.paymentProof.attachReceipt);
 
+  const canUndo = useSessionViewer()?.isAdmin ?? false;
   const [busyInvoiceId, setBusyInvoiceId] = useState<Id<"invoices"> | null>(null);
+  const [markingId, setMarkingId] = useState<Id<"invoices"> | null>(null);
   const [invalidating, setInvalidating] = useState<InvalidateTarget | null>(null);
   const [note, setNote] = useState("");
   const [invalidateBusy, setInvalidateBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadInvoiceIdRef = useRef<Id<"invoices"> | null>(null);
 
-  async function markReceived(invoiceId: Id<"invoices">, invoiceNumber: string) {
+  /** Opens the mark-received dialog for this invoice. */
+  function markReceived(invoiceId: Id<"invoices">) {
+    setMarkingId(invoiceId);
+  }
+
+  async function confirmMarkReceived(invoiceId: Id<"invoices">, values: MarkReceivedValues) {
     setBusyInvoiceId(invoiceId);
     try {
-      await markReceivedMutation({ invoiceId });
-      notify.success(`Marked ${invoiceNumber} paid.`);
+      await markReceivedMutation({ invoiceId, ...values });
+      notify.success("Payment marked as received.");
       return true;
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Could not mark the payment received."));
       return false;
+    } finally {
+      setBusyInvoiceId(null);
+    }
+  }
+
+  async function undoReceived(invoiceId: Id<"invoices">, invoiceNumber: string) {
+    setBusyInvoiceId(invoiceId);
+    try {
+      await undoReceivedMutation({ invoiceId });
+      notify.success(`${invoiceNumber} is back to waiting on payment.`);
+    } catch (error) {
+      notify.error(getConvexErrorMessage(error, "Could not undo the received payment."));
     } finally {
       setBusyInvoiceId(null);
     }
@@ -118,6 +141,12 @@ export function usePaymentActions() {
           event.target.value = "";
         }}
       />
+      <MarkReceivedDialog
+        invoiceId={markingId}
+        busy={markingId !== null && busyInvoiceId === markingId}
+        onConfirm={confirmMarkReceived}
+        onClose={(closedId) => setMarkingId((current) => (closedId === undefined || current === closedId ? null : current))}
+      />
       <Dialog
         open={invalidating !== null}
         onOpenChange={(open) => {
@@ -166,7 +195,7 @@ export function usePaymentActions() {
     </>
   );
 
-  return { busyInvoiceId, markReceived, requestInvalidate, pickReceipt, elements };
+  return { busyInvoiceId, canUndo, markReceived, undoReceived, requestInvalidate, pickReceipt, elements };
 }
 
 export type PaymentActions = ReturnType<typeof usePaymentActions>;
