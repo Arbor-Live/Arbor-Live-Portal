@@ -3188,7 +3188,7 @@ function hasLiveQuoteLink(invoice: Doc<"invoices">) {
 }
 
 /** Why an email can't reach this quote's client, or null when it can: they need an address and a live link. */
-async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+export async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
   if (invoice.sourceEventRequestId) {
     const request = await ctx.db.get(invoice.sourceEventRequestId);
     if (!request?.publicToken || isRequestPublicTokenExpired(request)) {

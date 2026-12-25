@@ -15,9 +15,10 @@ import {
   requireArborInternalContext,
   requireAuth,
 } from "./lib/auth";
-import { bookingSenderFrom, previewBookingEmail, resolveSenderName } from "./lib/bookingEmail";
+import { previewBookingEmail, resolveSenderName } from "./lib/bookingEmail";
 import { type EditorQuote, type EmailSource, emailSourceValue } from "./lib/emailSource";
 import { emailTemplateValue } from "./lib/emailTemplateValue";
+import { clientReachBlocker } from "./invoices";
 import { latestInvoiceRevision, openChangeRequest, snapshotInvoice } from "./lib/invoiceRevisions";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 
@@ -73,21 +74,22 @@ async function draftQuoteEmail(ctx: QueryCtx, source: SourceOf<"quote">, message
     throw error;
   }
 
+  const blocker = await clientReachBlocker(ctx, invoice);
+  if (blocker) return { problem: blocker.message };
+
   if (invoice.sourceEventRequestId) {
     const request = await ctx.db.get(invoice.sourceEventRequestId);
-    return draftOf(
-      [
-        request &&
-          buildBookingQuoteReadyEmail({
-            request,
-            invoice,
-            managerMessage: message,
-            readyAt: invoice.clientReviewReadyAt,
-            senderName,
-          }),
-      ],
-      QUOTE_UNREACHABLE,
-    );
+    const email =
+      request &&
+      buildBookingQuoteReadyEmail({
+        request,
+        invoice,
+        managerMessage: message,
+        readyAt: invoice.clientReviewReadyAt,
+        senderName,
+      });
+    // The send reads the invoice it just saved; here that is still the form's copy.
+    return draftOf([email?.booking ? { ...email, booking: { ...email.booking, loaded: { invoice } } } : null], QUOTE_UNREACHABLE);
   }
 
   const request = await openChangeRequest(ctx, stored);
@@ -297,14 +299,13 @@ export const draft = internalQuery({
     if ("problem" in loaded) return loaded;
     const [email, ...others] = loaded.emails;
     const envelope = email.booking
-      ? await previewBookingEmail(ctx, email.booking.ref, email.to)
+      ? await previewBookingEmail(ctx, email.booking.ref, email.to, email.booking)
       : { from: EMAIL_FROM, cc: email.cc ?? [], subject: email.subject };
-    const senderName = email.booking?.senderName;
     return {
       problem: null,
       template: email.template,
       payload: email.payload,
-      from: senderName === undefined ? envelope.from : bookingSenderFrom(senderName ?? undefined),
+      from: envelope.from,
       to: email.to,
       cc: envelope.cc,
       subject: envelope.subject,

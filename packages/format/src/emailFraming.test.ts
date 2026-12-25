@@ -33,6 +33,8 @@ describe("greetings the email already has", () => {
     ["Dear Dr. Rivera,\nHere you go.", "Dear Dr. Rivera,", "Here you go."],
     ["Hi Alex and Jordan,\nHere you go.", "Hi Alex and Jordan,", "Here you go."],
     ["Good morning Alex,\nHere you go.", "Good morning Alex,", "Here you go."],
+    ["Dear Alex and the Winter Formal team,\nHere you go.", "Dear Alex and the Winter Formal team,", "Here you go."],
+    ["Good morning, Alex. Here you go.", "Good morning, Alex.", "Here you go."],
     ["  Hi Alex, iPads are included.", "Hi Alex,", "iPads are included."],
   ])("%j", (message, text, without) => {
     expect(doubled(message)).toEqual({ greeting: { text, without } });
@@ -46,6 +48,8 @@ describe("greetings the email already has", () => {
     "Good morning load-in moves to 8.",
     "Thanks for reaching out, Alex.",
     "We said hi Alex, and left.",
+    "Hi Alex and the whole crew are excited.",
+    "Good morning, Priya. Here you go.",
     "Hi",
     "",
   ])("leaves %j alone", (message) => {
@@ -91,6 +95,13 @@ describe("sign-offs the email already has", () => {
     "We removed:\n- Photographer\n- Haze machine",
     "Thanks,\nSammy will meet you at the dock at 5.",
     "Ask for Sam",
+    "Please make the check payable to:\nArbor Live",
+    "Please make the check payable to:\n\nArbor Live",
+    "Crew for the night:\n- Alex\n- Sam",
+    "Crew for the night:\n- Sam",
+    "Pick the option that works\nbest",
+    "Print this on the card:\nThanks, Sam",
+    "Arbor Live",
     "",
   ])("leaves %j alone", (message) => {
     expect(doubled(message)).toEqual({});
@@ -108,6 +119,19 @@ describe("sign-offs the email already has", () => {
       "sign-off": { text: "Thanks, Sam", without: "Hi Alex,\n\nYes." },
     });
   });
+});
+
+it("stays quick on long pastes", () => {
+  const started = performance.now();
+  for (const text of [
+    `Thanks${" ".repeat(5000)}for that. And more.`,
+    `Hi Alex${" ".repeat(5000)}x`,
+    `See you. ${"Thanks, ".repeat(2000)}`,
+    `a.${" ".repeat(5000)}- x. y`,
+  ]) {
+    doubled(text);
+  }
+  expect(performance.now() - started).toBeLessThan(1000);
 });
 
 it("finds both ends of the message at once", () => {

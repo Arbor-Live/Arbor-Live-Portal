@@ -144,8 +144,10 @@ async function saveQuote(
   await staff.mutation(api.invoices.updateDraft, {
     id: invoiceId,
     issueDate: "2026-11-03",
-    managerUserId: "manager",
-    managerName: "Alex Manager",
+    managerUserId: "new-manager",
+    managerName: "Morgan Manager",
+    managerEmail: "morgan@arbor.test",
+    clientGroupName: "Winter Formal",
     clientContactName: "Jordan Client-Smith",
     clientEmail: "jordan.new@client.test",
     equipmentPricingMode: "subsidized",
@@ -162,8 +164,10 @@ function editorQuote(totalUsd: number) {
   return {
     clientContactName: "Jordan Client-Smith",
     clientEmail: "jordan.new@client.test",
-    managerUserId: "manager",
-    managerName: "Alex Manager",
+    clientGroupName: "Winter Formal",
+    managerUserId: "new-manager",
+    managerName: "Morgan Manager",
+    managerEmail: "morgan@arbor.test",
     totalUsd,
   };
 }
@@ -181,6 +185,16 @@ const COMPOSERS: Record<string, Composer> = {
   },
   "first send with unsaved edits": async (t, staff) => {
     const invoiceId = await seedQuote(t);
+    return {
+      source: { kind: "quote", invoiceId, editor: editorQuote(640) },
+      send: async () => {
+        await saveQuote(staff, invoiceId, 640);
+        await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: MESSAGE });
+      },
+    };
+  },
+  "first send of a request quote with unsaved edits": async (t, staff) => {
+    const invoiceId = await seedRequestQuote(t);
     return {
       source: { kind: "quote", invoiceId, editor: editorQuote(640) },
       send: async () => {
@@ -398,11 +412,11 @@ test("says why when no email can go out, instead of failing the page", async () 
   const staff = await arborStaff(t);
   const invoiceId = await seedQuote(t, { clientEmail: undefined });
   expect(await staff.query(api.emailPreviews.frame, { source: { kind: "quote", invoiceId } })).toEqual({
-    problem: "No email can go out yet: the client needs an email address and a live link.",
+    problem: "Add the client's email so they get the quote.",
   });
   expect(
     await staff.action(api.emailPreviewRender.render, { source: { kind: "quote", invoiceId }, message: MESSAGE }),
-  ).toEqual({ problem: "No email can go out yet: the client needs an email address and a live link." });
+  ).toEqual({ problem: "Add the client's email so they get the quote." });
 
   await t.run(async (ctx) => ctx.db.patch(invoiceId, { clientEmail: "jordan@client.test" }));
   expect(
@@ -410,4 +424,9 @@ test("says why when no email can go out, instead of failing the page", async () 
       source: { kind: "quote", invoiceId, sendAs: "manager", asManagerUserId: "someone-else" },
     }),
   ).toMatchObject({ problem: expect.stringContaining("manager changed") });
+
+  await t.run(async (ctx) => ctx.db.patch(invoiceId, { publicApprovalTokenExpiresAt: Date.now() - 1000 }));
+  expect(await staff.query(api.emailPreviews.frame, { source: { kind: "quote", invoiceId } })).toEqual({
+    problem: "The quote link has expired. Regenerate it, then send.",
+  });
 });
