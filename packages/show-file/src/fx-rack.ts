@@ -75,7 +75,7 @@ const MODEL_INFO: Record<string, ModelInfo> = {
     name: "Reverb (plate)",
     vocalName: "Vocal reverb (plate)",
     purpose:
-      "A bright, dense reverb that keeps a voice up front without washing it out.",
+      "A bright, dense reverb that adds body and shine without washing the sound out.",
   },
   PCORR: {
     name: "Pitch correction",
@@ -305,7 +305,8 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
       model,
       name: vocal && info.vocalName ? info.vocalName : info.name,
       purpose: info.purpose,
-      state: onChannels.length + onBuses.length + onRig.length > 0 ? "active" : "loaded",
+      // A reverb return nothing feeds (the plate on a night without drums) is only loaded.
+      state: feeds.length > 0 ? "active" : "loaded",
       detail: preset ? `Preset: ${preset}` : null,
       feeds,
       feedNote,
@@ -331,7 +332,7 @@ export function wingFxRack(snap: WingSnap, allocation: EventPatchAllocation): Fx
     }
   }
   notes.push(
-    "Reverb types and engine settings come from the starting file; changing them here is a follow-up. Adjust them on the desk for now.",
+    "Reverb types and engine settings come from the starting file. To change them, use the desk.",
   );
 
   return {
@@ -407,8 +408,8 @@ export function sceneFxRack(target: "x32" | "xair", sceneText: string): FxRack {
       : `The X32 scene leaves the FX rack as it is on the desk. Load your reverbs on the console; recalling Default or a band won't change them.`,
     slots,
     notes: written
-      ? ["Choosing a different effect per slot is a follow-up: only these four have settings Arbor can write safely."]
-      : ["Writing X32 effects from here is a follow-up: the scene format for them isn't proven in Arbor yet."],
+      ? ["You can't pick a different effect per slot here: only these four have settings Arbor can write safely."]
+      : ["X32 effects aren't set from here: Arbor can't write them safely yet."],
   };
 }
 
@@ -446,7 +447,7 @@ export function mixingStationFxRack(
     summary:
       "Arbor doesn't set up effects for Mixing Station scenes. Each scene carries Mixing Station's own default FX, listed here, with nothing routed to them.",
     slots,
-    notes: ["Setting Mixing Station effects from here is a follow-up."],
+    notes: ["Mixing Station effects aren't set from here. Use the desk."],
   };
 }
 
