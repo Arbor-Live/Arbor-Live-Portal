@@ -20,6 +20,7 @@ import {
 import { resolveProfileMembership, userVerticalValue } from "./lib/userVerticals";
 import { resolveUserStatus } from "./lib/userStatus";
 import { assertE2eHelpersEnabled } from "./lib/e2eGuard";
+import { artistOrganizationTypeValue } from "./lib/organizationType";
 import { buildItemSearchText, inventoryLifecycleValue, lifecycleOf } from "./lib/inventoryLifecycle";
 import { emailTemplateValue } from "./lib/emailTemplateValue";
 import { recordInAppNotification } from "./lib/inAppNotifications";
@@ -3434,6 +3435,8 @@ export const ensureBandPayeeUser = mutation({
     orgSlug: v.optional(v.string()),
     /** Defaults to org_admin; org_member seeds a plain member who cannot set the payee. */
     membershipRole: v.optional(v.union(v.literal("org_admin"), v.literal("org_member"))),
+    /** Defaults to "band"; pass dj / singer_songwriter / other to seed another artist type. */
+    organizationType: v.optional(artistOrganizationTypeValue),
   },
   returns: v.object({
     ok: v.literal(true),
@@ -3585,7 +3588,7 @@ export const ensureBandPayeeUser = mutation({
       .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId!))
       .unique();
     const payeePatch = {
-      organizationType: "band" as const,
+      organizationType: args.organizationType ?? ("band" as const),
       displayName: bandName,
       designatedPayeeUserId: userId,
       designatedPayeeName: name,
