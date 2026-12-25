@@ -52,7 +52,7 @@ export function SendQuoteToClientSheet({
   const { choice, picked, setPicked, sendAs } = useSendAs(manager);
   const preview = useQuery(
     api.emailThreads.bookingEmailPreview,
-    open && invoiceId ? { invoiceId, to: toEmail } : "skip",
+    open && invoiceId ? { invoiceId, to: toEmail, editor: editorQuote } : "skip",
   );
   const [message, setMessage] = useState(DEFAULT_QUOTE_READY_CLIENT_MESSAGE);
   const [error, setError] = useState<string | null>(null);

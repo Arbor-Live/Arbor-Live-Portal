@@ -16,7 +16,7 @@ import {
   requireAuth,
 } from "./lib/auth";
 import { previewBookingEmail, resolveSenderName } from "./lib/bookingEmail";
-import { type EditorQuote, type EmailSource, emailSourceValue } from "./lib/emailSource";
+import { type EditorQuote, type EmailSource, emailSourceValue, withEditor } from "./lib/emailSource";
 import { emailTemplateValue } from "./lib/emailTemplateValue";
 import { clientReachBlocker } from "./invoices";
 import { latestInvoiceRevision, openChangeRequest, snapshotInvoice } from "./lib/invoiceRevisions";
@@ -30,21 +30,6 @@ type Draft = { problem: string } | { emails: [EnqueueEmailArgs, ...EnqueueEmailA
 function draftOf(emails: (EnqueueEmailArgs | null)[], problem: string): Draft {
   const [first, ...rest] = emails.filter((email) => email !== null);
   return first ? { emails: [first, ...rest] } : { problem };
-}
-
-/** The invoice with the editor's form saved over it. A field cleared in the form is cleared here. */
-function withEditor(invoice: Doc<"invoices">, editor: EditorQuote | undefined): Doc<"invoices"> {
-  if (!editor) return invoice;
-  return {
-    ...invoice,
-    clientEmail: editor.clientEmail,
-    clientContactName: editor.clientContactName,
-    clientGroupName: editor.clientGroupName,
-    managerUserId: editor.managerUserId,
-    managerName: editor.managerName,
-    managerEmail: editor.managerEmail,
-    totalUsd: editor.totalUsd,
-  };
 }
 
 /** The invoice once this send is through: with the form saved, and open to the client. */
@@ -127,8 +112,7 @@ async function draftApprovedChangeEmail(
   return draftOf(
     [
       await buildQuoteUpdatedEmail(ctx, {
-        // Saving the change gives a quote from before links existed one; its address doesn't matter here.
-        invoice: withEditor({ ...stored, publicApprovalToken: stored.publicApprovalToken ?? "new-link" }, source.editor),
+        invoice: withEditor(stored, source.editor),
         previousTotalUsd: approvedTotalUsd,
         newTotalUsd: source.editor.totalUsd,
         changeNote: message || undefined,

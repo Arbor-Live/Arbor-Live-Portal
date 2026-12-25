@@ -11,6 +11,7 @@ import {
 } from "./lib/auth";
 import { appError } from "./lib/errors";
 import { asManagerUserIdValidator, previewBookingEmail, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
+import { editorQuoteValue, withEditor } from "./lib/emailSource";
 import { bookingAddressFor, normalizePlainAddress } from "./lib/emailAddresses";
 import { requestInvoiceQuoteChanges } from "./lib/publicQuoteView";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
@@ -239,7 +240,12 @@ export const getForRecord = query({
  * would get without creating one.
  */
 export const bookingEmailPreview = query({
-  args: { invoiceId: v.id("invoices"), to: v.string() },
+  args: {
+    invoiceId: v.id("invoices"),
+    to: v.string(),
+    /** The quote editor's unsaved edits, which the send saves first. */
+    editor: v.optional(editorQuoteValue),
+  },
   returns: v.object({
     from: v.string(),
     replyTo: v.string(),
@@ -249,7 +255,10 @@ export const bookingEmailPreview = query({
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
-    return await previewBookingEmail(ctx, { invoiceId: args.invoiceId }, args.to);
+    const invoice = args.editor ? await ctx.db.get(args.invoiceId) : null;
+    return await previewBookingEmail(ctx, { invoiceId: args.invoiceId }, args.to, {
+      loaded: invoice ? { invoice: withEditor(invoice, args.editor) } : undefined,
+    });
   },
 });
 

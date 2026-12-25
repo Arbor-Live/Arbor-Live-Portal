@@ -218,19 +218,22 @@ export type DoubledFraming = {
 
 const NAME_WORD = "(?:(?:Dr|Prof|Mr|Mrs|Ms|Mx)\\.? +)?\\p{Lu}[\\p{L}'’-]*";
 const NAME = `${NAME_WORD}(?: +${NAME_WORD}){0,2}`;
-const NAME_LIST = `${NAME}(?:(?: *, *${NAME})* *,? +(?:and|&) +(?:${NAME}|\\p{Ll}+))?`;
 const GREETING_WORD =
   "(?:[Hh]i|[Hh]ey|[Hh]ello|[Hh]iya|[Hh]owdy|[Dd]ear|[Gg]reetings|[Gg]ood (?:morning|afternoon|evening)|HI|HEY|HELLO)";
-/** Punctuation that ends a greeting, or the end of its line. A dash needs a space before it, so "Hi-fi" isn't one. */
-const GREETING_END = "(?: *[,!.:]+| +[-–—](?=\\s)| *(?=\\n))";
+/** Punctuation that ends a greeting, or the end of its line. A hyphen needs spaces around it, so "Hi-fi" isn't one. */
+const GREETING_END = "(?: *[,!.:]+| *[–—]| +-(?=\\s)| *(?=\\n))";
 /** A word of the names in a greeting: "Alex", "A.J.", "van", "the", "team". */
 const GREETED_WORD =
   /^(?:\p{Lu}[\p{L}'’.-]*|and|&|the|all|there|everyone|everybody|team|crew|folks|friends|van|von|der|den|de|da|di|del|la|le|al|bin)$/u;
-const STARTS_WITH_THE_READER = new RegExp(`^ +(?:${NAME_WORD}|all|there|everyone|everybody|team|folks)[,.!]`, "u");
-const ENDS_WITH_A_TITLE = /(?:Dr|Prof|Mr|Mrs|Ms|Mx)\.$/;
+/** A name standing where a greeting's name would: "Good morning, | Priya Patel, …", "Good morning, | team". */
+const STARTS_WITH_A_NAME = new RegExp(
+  `^ +(?:${NAME}|all|there|everyone|everybody|team|folks)(?: *[,.!]| +(?:and|&) | *\\n)`,
+  "u",
+);
+/** "Dear Mr.", "Hi J.": the name goes on after the dot. */
+const ENDS_MID_NAME = /(?: (?:Dr|Prof|Mr|Mrs|Ms|Mx)| \p{Lu})\.$/u;
 /** No greeting is longer; the cap also keeps a pasted wall of text cheap to check on every keystroke. */
 const MAX_GREETING_CHARS = 200;
-const GREETING = new RegExp(`^${GREETING_WORD}(?: +(?:${NAME_LIST}|\\p{Ll}[\\p{L}'’-]*))?${GREETING_END}`, "u");
 
 const VALEDICTION =
   "(?:(?:(?:kind|best|warm|warmest) +)?regards|all the best|best wishes|best|cheers|sincerely(?: yours)?|yours (?:truly|sincerely)|warmly|respectfully|take care)";
@@ -273,32 +276,38 @@ function isGreetingLine(line: string) {
   return names.every((name) => GREETED_WORD.test(name));
 }
 
+/**
+ * How much of the message is its greeting. Zero when it has none, and when
+ * only part of one can be told apart: cutting half would leave broken text.
+ */
 function greetingLength(message: string, recipientName: string | undefined) {
   const text = message.slice(0, MAX_GREETING_CHARS);
   const firstLine = /^([^\n]*[^\s]) *\n/.exec(text)?.[1];
   if (firstLine && isGreetingLine(firstLine)) return firstLine.length;
-  const names = [...nameForms(recipientName)].map(escapeRegExp).join("|");
-  if (names) {
-    // Their own name first: it may not look like one ("Alex van Dijk"), or follow a comma ("Good morning, Jordan.").
-    const reader = new RegExp(`^${GREETING_WORD}(?: *, *| +)(?:${names})${GREETING_END}`, "iu").exec(text);
-    if (reader) return reader[0].length;
-  }
-  const match = GREETING.exec(text)?.[0];
+
+  // The reader's own name may not look like one ("Alex van Dijk", or "alex" typed in a hurry).
+  const reader = [...nameForms(recipientName)].map(escapeRegExp).join("|");
+  const anyCase = reader && new RegExp(`(?:${reader})(?![\\p{L}'’-])`, "iu").exec(text)?.[0];
+  // Only when it can't be read as a name: two ways to match each name would multiply down a long list.
+  const isOddName = anyCase && !new RegExp(`^${NAME}$`, "u").test(anyCase);
+  const name = isOddName ? `(?:${escapeRegExp(anyCase)}|${NAME})` : NAME;
+  const names = `${name}(?:(?: *, *${name}){0,5} *,? +(?:and|&) +(?:${name}|\\p{Ll}+))?`;
+  const apart = anyCase ? `(?: +| *, *(?=${escapeRegExp(anyCase)}))` : " +";
+  const match = new RegExp(
+    `^${GREETING_WORD}(?:${apart}(?:${names}|\\p{Ll}[\\p{L}'’-]*))?${GREETING_END}`,
+    "u",
+  ).exec(text)?.[0];
   if (match) {
     const rest = text.slice(match.length);
-    const isBareWord = !match.includes(" ") || /^good \S+$/i.test(match);
-    // Half a greeting is not ours to cut: "Good morning, | Priya.", "Hi A.|J.,", "Dear Mr. | and Mrs. Smith,".
     const isPartial =
-      (isBareWord && STARTS_WITH_THE_READER.test(rest)) ||
-      ENDS_WITH_A_TITLE.test(match) ||
-      (match.endsWith(".") && /^\S/.test(rest));
+      (new RegExp(`^${GREETING_WORD}[^\\p{L}]*$`, "u").test(match) && STARTS_WITH_A_NAME.test(rest)) ||
+      ENDS_MID_NAME.test(match);
     return isPartial ? 0 : match.length;
   }
-  // No punctuation to go by ("Hi Jordan thanks for…"), but it names the reader and only them.
-  if (!names) return 0;
-  return (
-    new RegExp(`^${GREETING_WORD} +(?:${names})(?![\\p{L}'’-])(?! +(?:and|&) )`, "iu").exec(text)?.[0].length ?? 0
-  );
+  // No punctuation to go by ("Hi Jordan thanks for…"), but it names the reader and no one else.
+  if (!anyCase) return 0;
+  const bare = new RegExp(`^${GREETING_WORD} +${escapeRegExp(anyCase)}(?= +(?!and |& )\\p{Ll})`, "u");
+  return bare.exec(text)?.[0].length ?? 0;
 }
 
 /** Where the sign-off at the end of `text` starts, or null when it has none. `text` has no trailing whitespace. */
@@ -322,12 +331,13 @@ function signOffStart(text: string, signers: ReadonlySet<string>, reader: Readon
   const mayBeSigner = (value: string) =>
     ONLY_A_NAME.test(value) && !EVERYONE.test(value) && ![...nameForms(value)].some((form) => reader.has(form));
 
-  /** Whether line `index` starts something new, rather than finishing the sentence or list above it. */
-  const standsApart = (index: number) => {
+  /** Whether the text above line `index` is over, so the line isn't its last words, its answer or its next list item. */
+  const followsFinishedText = (index: number) => {
     const above = lines[index - 1]?.text;
     if (above === undefined) return false;
-    if (LIST_ITEM.test(above) && LIST_ITEM.test(lines[index]!.text)) return false;
-    return /[.!?)]$/.test(above) || lines[index]!.afterBlank;
+    const isItem = LIST_ITEM.test(lines[index]!.text);
+    if (isItem && LIST_ITEM.test(above)) return false;
+    return /[.!)]$/.test(above) || (above.endsWith("?") && lines[index]!.afterBlank && !isItem);
   };
 
   let first = lines.length;
@@ -340,7 +350,9 @@ function signOffStart(text: string, signers: ReadonlySet<string>, reader: Readon
     if (signed && CLOSING_LINE.test(before.text)) return before.start;
     const inline = INLINE_SIGNATURE.exec(before.text);
     if (inline && isSigner(inline[1]!)) return before.start + inline.index;
-    if (!signed && OPEN_CLOSING_LINE.test(before.text) && standsApart(first - 1)) return before.start;
+    if (!signed && OPEN_CLOSING_LINE.test(before.text) && (before.afterBlank || followsFinishedText(first - 1))) {
+      return before.start;
+    }
     // A signature with a name we don't know, like a nickname: only after a closing with a comma.
     const nickname = INLINE_CLOSING_WITH_COMMA.exec(before.text)?.[1]?.trim();
     if (nickname && mayBeSigner(nickname)) return before.start;
@@ -351,10 +363,8 @@ function signOffStart(text: string, signers: ReadonlySet<string>, reader: Readon
     const isSignature = (isSigner(name!) || mayBeSigner(name!)) && rest.every((line) => isSigner(line) || TITLE_LINE.test(line));
     return isSignature ? lines[index]!.start : null;
   }
-  if (!signed || !standsApart(first)) return null;
-  // A bare "Arbor Live" under an unfinished line may belong to it; a person's name on its own signs.
-  const finished = /[.!?)]$/.test(before!.text);
-  return finished || !TEAM.test(lines[first]!.text) ? lines[first]!.start : null;
+  // A name with no closing over it is a signature only under text that is finished.
+  return signed && followsFinishedText(first) ? lines[first]!.start : null;
 }
 
 /**

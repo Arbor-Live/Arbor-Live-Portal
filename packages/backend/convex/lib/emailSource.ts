@@ -1,11 +1,12 @@
 import { type Infer, v } from "convex/values";
+import type { Doc } from "../_generated/dataModel";
 import { asManagerUserIdValidator, sendAsValidator } from "./bookingEmail";
 
 /**
  * The quote as the editor has it. Sending saves the form first, so an unsaved
  * edit is part of the email and has to be part of its preview.
  */
-const editorQuoteValue = v.object({
+export const editorQuoteValue = v.object({
   clientEmail: v.optional(v.string()),
   clientContactName: v.optional(v.string()),
   clientGroupName: v.optional(v.string()),
@@ -41,3 +42,20 @@ export const emailSourceValue = v.union(
 
 export type EmailSource = Infer<typeof emailSourceValue>;
 export type EditorQuote = Infer<typeof editorQuoteValue>;
+
+/** The invoice as saving the editor's form (`invoices.updateDraft`) would leave it. A field cleared there is cleared here. */
+export function withEditor(invoice: Doc<"invoices">, editor: EditorQuote | undefined): Doc<"invoices"> {
+  if (!editor) return invoice;
+  return {
+    ...invoice,
+    clientEmail: editor.clientEmail,
+    clientContactName: editor.clientContactName,
+    clientGroupName: editor.clientGroupName,
+    managerUserId: editor.managerUserId,
+    managerName: editor.managerName,
+    managerEmail: editor.managerEmail,
+    totalUsd: editor.totalUsd,
+    // Saving mints a missing quote link, and a request's quote has none. The address itself doesn't matter here.
+    publicApprovalToken: invoice.sourceEventRequestId ? undefined : invoice.publicApprovalToken || "new-link",
+  };
+}

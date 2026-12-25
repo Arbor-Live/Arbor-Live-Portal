@@ -66,7 +66,7 @@ export function RevisedQuoteSheet({
   const preview = sentPreview ?? livePreview;
   const email = useQuery(
     api.emailThreads.bookingEmailPreview,
-    open ? { invoiceId, to: toEmail } : "skip",
+    open ? { invoiceId, to: toEmail, editor: editorQuote } : "skip",
   );
   const [message, setMessage] = useState("");
   // The parent remounts the sheet on each open (its `key`), so this is the state when it opened.

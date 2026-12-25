@@ -444,3 +444,35 @@ test("previews a re-approval for an approved quote that never had a link", async
   });
   expect(framed.problem).toBeNull();
 });
+
+test("a request quote whose request has no link says no email goes out, whatever is unsaved", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const invoiceId = await seedRequestQuote(t);
+  await t.run(async (ctx) => {
+    const invoice = (await ctx.db.get(invoiceId))!;
+    await ctx.db.patch(invoice.sourceEventRequestId!, { publicToken: undefined });
+    await ctx.db.patch(invoiceId, { clientApprovalStatus: "approved", approvedAt: Date.now() });
+  });
+  const framed = await staff.query(api.emailPreviews.frame, {
+    source: { kind: "approved_quote_change", invoiceId, editor: editorQuote(640) },
+  });
+  expect(framed.problem).toMatch(/No email can go out/);
+});
+
+test("the send sheet's CC and subject follow unsaved edits, like the preview", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  // An unsent quote with no link yet: saving gives it one.
+  const invoiceId = await seedQuote(t, { publicApprovalToken: undefined });
+  const editor = editorQuote(640);
+  const sheet = await staff.query(api.emailThreads.bookingEmailPreview, { invoiceId, to: editor.clientEmail, editor });
+  const draft = await staff.query(internal.emailPreviews.draft, {
+    source: { kind: "quote", invoiceId, editor },
+    message: MESSAGE,
+  });
+  if (draft.problem !== null) throw new Error(draft.problem);
+  expect(sheet.cc).toContain("morgan@arbor.test");
+  expect(sheet.subject).toContain("Winter Formal");
+  expect({ cc: sheet.cc, subject: sheet.subject }).toEqual({ cc: draft.cc, subject: draft.subject });
+});
