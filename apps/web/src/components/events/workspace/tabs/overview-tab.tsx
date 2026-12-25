@@ -18,6 +18,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DateTimeRangePicker } from "@/components/ui/date-time-picker";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { DraftTextarea } from "@/components/forms/draft-text-input";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
@@ -237,7 +238,17 @@ export function OverviewTab() {
     isHash,
     hasOperationsAccess,
     myShift,
+    myShiftLoading,
   } = useEventWorkspace();
+
+  if (myShiftLoading) {
+    return (
+      <div className="space-y-4" aria-busy="true" data-testid="your-shift-loading">
+        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-11 w-full" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

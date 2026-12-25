@@ -326,3 +326,31 @@ test("rejects a caller outside Arbor Live and an unauthenticated caller", async 
   await expect(myShift(t, outsider, eventId)).rejects.toThrow();
   await expect(t.query(api.eventCrew.getMyShiftForEvent, { eventId })).rejects.toThrow();
 });
+
+test("a space with its own address and no maps link does not borrow its parent's link", async () => {
+  const t = makeTest();
+  const { user: me } = await arborMember(t);
+  const { eventId, show } = await seedEvent(t, { withVenue: true });
+  await t.run(async (ctx) => {
+    const event = await ctx.db.get(eventId);
+    await ctx.db.patch(event!.venueId!, { address: "1 Studio Way, Stanford, CA" });
+  });
+  await addShift(t, eventId, { userId: me._id, scheduleBlockId: show, role: "FOH", startsAt: START, endsAt: START + HOUR });
+
+  const result = await myShift(t, me, eventId);
+
+  expect(result?.venue).toEqual({ name: "Bing > Studio", address: "1 Studio Way, Stanford, CA" });
+});
+
+test("a section with a blank name falls back to the role and a plain Crew group", async () => {
+  const t = makeTest();
+  const { user: me } = await arborMember(t);
+  const { eventId, show } = await seedEvent(t);
+  await t.run(async (ctx) => ctx.db.patch(show, { label: "  " }));
+  await addShift(t, eventId, { userId: me._id, scheduleBlockId: show, role: "FOH", startsAt: START, endsAt: START + HOUR });
+
+  const result = await myShift(t, me, eventId);
+
+  expect(result?.shifts[0]?.section).toBe("FOH");
+  expect(result?.crew[0]?.section).toBe("Crew");
+});

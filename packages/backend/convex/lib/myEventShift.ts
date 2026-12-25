@@ -48,6 +48,8 @@ export const myEventShiftValue = v.object({
 
 type SectionBlock = Pick<Doc<"eventScheduleBlocks">, "_id" | "label" | "startsAt">;
 
+const sectionLabel = (block: SectionBlock | undefined) => block?.label.trim() || undefined;
+
 /**
  * What a crew member needs about their own shift on one event: their sections
  * and times, the venue, who to call, and who else is working. Contact details
@@ -85,9 +87,10 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
     (lead, index) => leadSlots.findIndex((other) => other.userId === lead.userId) === index,
   );
 
-  const [usersById, venue, leadContacts] = await Promise.all([
+  const [usersById, venue, venueDoc, leadContacts] = await Promise.all([
     findAuthUsersByIds(ctx, staffed.map((shift) => shift.userId!)),
     resolveVenueLocation(ctx, event),
+    event.venueId ? ctx.db.get(event.venueId) : null,
     Promise.all(leadSlotsDeduped.map((lead) => resolveUserContact(ctx, lead.userId))),
   ]);
 
@@ -110,7 +113,7 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
     const block = sectionOf(shift);
     const key = block?._id ?? "none";
     const group = groups.get(key) ?? {
-      section: block?.label ?? "Crew",
+      section: sectionLabel(block) ?? "Crew",
       startsAt: block?.startsAt,
       people: new Map(),
     };
@@ -126,20 +129,24 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
     groups.set(key, group);
   }
 
+  // A space with its own address but no maps link must not borrow a parent's link: it would open another place.
+  const googleMapsUrl =
+    venueDoc?.address?.trim() && !venueDoc.googleMapsUrl?.trim() ? undefined : venue.googleMapsUrl;
+
   return {
     shifts: [...mine]
       .sort((a, b) => a.startsAt - b.startsAt)
       .map((shift) => ({
         shiftId: shift._id,
-        section: sectionOf(shift)?.label ?? (shift.role.trim() || "Shift"),
+        section: sectionLabel(sectionOf(shift)) ?? (shift.role.trim() || "Shift"),
         role: shift.role.trim(),
         startsAt: shift.startsAt,
         endsAt: shift.endsAt,
         callTime: shift.callTime !== undefined && shift.callTime < shift.startsAt ? shift.callTime : undefined,
       })),
     venue:
-      venue.venueName || venue.address || venue.googleMapsUrl
-        ? { name: venue.venueName, address: venue.address, googleMapsUrl: venue.googleMapsUrl }
+      venue.venueName || venue.address || googleMapsUrl
+        ? { name: venue.venueName, address: venue.address, googleMapsUrl }
         : null,
     leads,
     crew: [...groups.values()]

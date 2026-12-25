@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { api } from "@/lib/convex-api";
-import { formatDateTimeRange, formatTime } from "@/lib/format";
+import { formatDateTime, formatDateTimeRange, formatTime } from "@/lib/format";
 
 export type MyShift = NonNullable<FunctionReturnType<typeof api.eventCrew.getMyShiftForEvent>>;
 
@@ -122,13 +122,23 @@ function LeadsBlock({ leads }: { leads: MyShift["leads"] }) {
 }
 
 function CrewBlock({ crew }: { crew: MyShift["crew"] }) {
+  const sectionCounts = new Map<string, number>();
+  for (const group of crew) sectionCounts.set(group.section, (sectionCounts.get(group.section) ?? 0) + 1);
   return (
     <section className="space-y-2" data-testid="your-shift-crew">
       <SectionHeading icon={UsersThreeIcon}>Crew</SectionHeading>
       <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
         {crew.map((group) => (
           <div key={`${group.section}:${group.startsAt ?? "none"}`} className="min-w-0">
-            <p className="font-medium">{group.section}</p>
+            <p className="font-medium">
+              {group.section}
+              {group.startsAt !== undefined && (sectionCounts.get(group.section) ?? 0) > 1 ? (
+                <span className="font-normal text-muted-foreground tabular-nums">
+                  {" "}
+                  · {formatDateTime(group.startsAt)}
+                </span>
+              ) : null}
+            </p>
             <ul className="text-muted-foreground">
               {group.people.map((person) => (
                 <li key={`${person.name}:${person.role}`} className="break-words">

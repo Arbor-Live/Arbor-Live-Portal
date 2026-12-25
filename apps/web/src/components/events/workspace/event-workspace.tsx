@@ -153,7 +153,7 @@ function WorkspaceRainWarning() {
 }
 
 function WorkspaceBody() {
-  const { eventData, readOnly, activeTab, myShift } = useEventWorkspace();
+  const { eventData, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
 
   if (eventData === undefined) {
     return (
@@ -181,7 +181,7 @@ function WorkspaceBody() {
     <div className="space-y-4 pb-24" data-testid="event-workspace">
       <EventWorkspaceHeader />
       <WorkspaceRainWarning />
-      {readOnly && !(activeTab === "overview" && myShift) ? <ReadOnlyNotice /> : null}
+      {readOnly && !(activeTab === "overview" && (myShift || myShiftLoading)) ? <ReadOnlyNotice /> : null}
       <EventWorkspaceNav />
       <Panel />
       <WorkspaceSaveBar />
