@@ -1,6 +1,6 @@
 // @vitest-environment edge-runtime
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
@@ -61,6 +61,12 @@ async function errorOf(promise: Promise<unknown>) {
   return (error as ConvexError<{ code: string; message: string }>).data;
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
 describe("publishing a poster", () => {
   test("a tentative public event is not offered for publish, and says why", async () => {
     const t = makeTest();
@@ -82,6 +88,10 @@ describe("publishing a poster", () => {
   });
 
   test("a confirmed public event publishes", async () => {
+    vi.useFakeTimers();
+    // The publish jobs run here too: neither may reach PostPeer or the site.
+    vi.stubEnv("POSTPEER_ACCESS_KEY", "");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
     const t = makeTest();
     const marketer = await designer(t);
     const eventId = await publicEvent(t, "ready");
@@ -97,6 +107,14 @@ describe("publishing a poster", () => {
     await expect(
       marketer.mutation(api.marketingDesigns.markReady, { id: designId }),
     ).resolves.toEqual({ ok: true });
+
+    // Left running, the jobs log after the file is done, which fails the whole Vitest run.
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const jobs = await t.run(async (ctx) => ctx.db.query("marketingPublishJobs").take(10));
+    expect(jobs.map((job) => [job.target, job.status])).toEqual([
+      ["instagram", "failed"],
+      ["website", "completed"],
+    ]);
   });
 
   test("Operations can edit the poster but are told only Marketing publishes it", async () => {
