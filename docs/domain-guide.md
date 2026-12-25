@@ -827,10 +827,11 @@ Update `YEARS` there when the Registrar publishes new dates.
     which version they still see. With nothing waiting, the saved quote is
     served as it stands. Booking an act renames its artist line from the
     lineup (`syncInvoiceLineForSlot`); the client's copy takes the new name
-    too (`recordLineupNameOnSentCopy`: kept beside the version in
-    `lineupLabels`, matched by the line's position `needId`, so the recorded
-    lines never change). That shows right away and never blocks approval,
-    while a staff edit to the same line still waits for a send. The
+    too (`recordLineupNameOnSentCopy`), and moving acts between positions
+    exchanges the positions there as well (`swapPositionsOnSentCopy`). Both
+    are kept beside the version in `lineupChanges`, by the line's place, so
+    the recorded lines never change. Lineup changes show right away and never
+    block approval, while a staff edit to the same line still waits for a send. The
     comparison ignores line order and the quantity wording, and a package
     line is compared by what its note is made of (`detailKey`), so moving a
     line, adding a series day that only rewords a quantity, or renaming an

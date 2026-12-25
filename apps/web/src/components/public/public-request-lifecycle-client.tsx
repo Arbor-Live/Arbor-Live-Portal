@@ -22,7 +22,7 @@ import { PublicQuoteFinancials } from "@/components/public/public-quote-financia
 import { PublicQuoteHistory, PublicQuoteUpdatedBanner } from "./public-quote-history";
 import { PublicPaymentProofSection } from "@/components/public/public-payment-proof-section";
 import { PublicPaymentContactsSection } from "@/components/public/public-payment-contacts-section";
-import { PublicQuoteApprovalSection } from "@/components/public/public-quote-approval-section";
+import { PublicQuoteApprovalSection, type QuoteShown } from "@/components/public/public-quote-approval-section";
 import { PublicSponsorCreditNotice } from "@/components/public/public-sponsor-credit-notice";
 import { PublicQuoteChangeRequestSection } from "@/components/public/public-quote-change-request-section";
 import { PublicQuoteFaq } from "@/components/public/public-quote-faq";
@@ -52,7 +52,7 @@ function buildLifecycleSteps(request: {
     readyForClientReview: boolean;
     clientApprovalStatus: "pending" | "approved" | "changes_requested";
   };
-}): LifecycleStep[] {
+}, quoteUpdatePending: boolean): LifecycleStep[] {
   if (request.status === "declined") {
     return [{ key: "declined", label: "Request declined", complete: true, active: true }];
   }
@@ -76,7 +76,11 @@ function buildLifecycleSteps(request: {
     },
     {
       key: "quote",
-      label: quoteReady ? "Quote ready for your review" : "Quote being prepared",
+      label: !quoteReady
+        ? "Quote being prepared"
+        : quoteUpdatePending && !quoteApproved
+          ? "Quote being updated"
+          : "Quote ready for your review",
       complete: quoteReady || quoteApproved,
       active:
         (request.status === "action_required" || request.status === "in_review") &&
@@ -151,7 +155,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     );
   }
 
-  const lifecycleSteps = buildLifecycleSteps(request);
+  const lifecycleSteps = buildLifecycleSteps(request, Boolean(quoteData?.updatePending));
   const isDeclined = request.status === "declined";
   const isQuoteVoided = request.quote?.status === "void";
   const isFinalized = isDeclined || isQuoteVoided;
@@ -203,7 +207,7 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     tabs.push({
       id: "quote",
       label: "Quote & payment",
-      attention: approvalStatus === "pending" || Boolean(payment?.canSubmit),
+      attention: (approvalStatus === "pending" && !quoteData.updatePending) || Boolean(payment?.canSubmit),
     });
   }
   if (eventEnded) {
@@ -212,12 +216,15 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
   const resolvedTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : "next";
 
   // What this page shows, sent with a decision so it is never about a version they haven't seen.
-  const seen = { seenVersion: quoteData?.shownVersion ?? undefined, seenTotalUsd: quoteData?.invoice.totalUsd };
+  const shown: QuoteShown | null = quoteData
+    ? { version: quoteData.shownVersion, totalUsd: quoteData.invoice.totalUsd }
+    : null;
 
-  const handleApprove = async (values: PublicQuoteApprovalFormValues) => {
+  const handleApprove = async (values: PublicQuoteApprovalFormValues, signedFor: QuoteShown) => {
     await approve({
       token,
-      ...seen,
+      seenVersion: signedFor.version,
+      seenTotalUsd: signedFor.totalUsd,
       signedName: values.signedName.trim(),
       clientIsPaymentSubmitter: values.clientIsPaymentSubmitter,
       paymentSubmitterName: values.clientIsPaymentSubmitter
@@ -246,7 +253,9 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
     ? "This quote has been voided. This request is finalized."
     : (request.eventName ??
       (request.quote?.readyForClientReview
-        ? "Your quote is ready for review."
+        ? quoteData?.updatePending
+          ? "We're updating your quote."
+          : "Your quote is ready for review."
         : "Follow your request from submission through quote approval."));
 
   return (
@@ -519,13 +528,18 @@ export function PublicRequestLifecycleClient({ token }: { token: string }) {
                   termsAndConditionsMarkdown={quoteData.termsAndConditionsMarkdown}
                   termsVersion={quoteData.termsVersion}
                   updatePending={quoteData.updatePending}
+                  shown={{ version: quoteData.shownVersion, totalUsd: quoteData.invoice.totalUsd }}
                   onApprove={handleApprove}
                 />
 
                 <PublicQuoteChangeRequestSection
                   disabled={quoteLocked}
                   onRequestChanges={async (note) => {
-                    await requestChanges({ token, note, ...seen });
+                    await requestChanges({
+                      token,
+                      note,
+                      ...(shown ? { seenVersion: shown.version, seenTotalUsd: shown.totalUsd } : {}),
+                    });
                   }}
                 />
 

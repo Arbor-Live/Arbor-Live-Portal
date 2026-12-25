@@ -2,33 +2,43 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { latestClientFacingRevision, snapshotInvoice, type ClientCopySnapshot } from "./invoiceRevisions";
 
+/** A recorded version's lines as the lineup has them now (see `lineupChanges`). */
+function linesAsLineupHasThem(revision: Doc<"invoiceRevisions">) {
+  const changes = new Map((revision.lineupChanges ?? []).map((change) => [change.line, change]));
+  return revision.lines.map((line, index) => {
+    const change = changes.get(index);
+    if (!change) return line;
+    return {
+      ...line,
+      ...(change.needId ? { needId: change.needId } : {}),
+      ...(change.label !== undefined ? { label: change.label } : {}),
+    };
+  });
+}
+
 /**
  * The version the client is deciding on: the newest one they were sent, with
- * the names the lineup has given its artist lines since. Null when the quote
- * is served live instead:
+ * what the lineup has changed about its artist lines since. Null when the
+ * quote is served live instead:
  * - that version predates full copies (it holds amounts only), or
  * - the quote is approved. Every change to an approved quote already needs a
  *   decision that records a version, so live is what they agreed to.
  *   `evenIfApproved` asks what the copy would be once the approval is reset.
  */
-async function loadSentCopy(
+export async function loadSentQuoteCopy(
   ctx: QueryCtx | MutationCtx,
   invoice: Doc<"invoices">,
-  options: { evenIfApproved?: boolean },
+  options: { evenIfApproved?: boolean } = {},
 ): Promise<(ClientCopySnapshot & { number: number }) | null> {
   if (!options.evenIfApproved && (invoice.clientApprovalStatus ?? "pending") === "approved") return null;
   const revision = await latestClientFacingRevision(ctx, invoice._id);
   if (!revision?.terms) return null;
-  const lineupLabel = new Map((revision.lineupLabels ?? []).map((entry) => [entry.needId, entry.label]));
   return {
     number: revision.number,
     totalUsd: revision.totalUsd,
     subtotalUsd: revision.subtotalUsd,
     discountAmountUsd: revision.discountAmountUsd,
-    lines: revision.lines.map((line) => {
-      const label = line.needId ? lineupLabel.get(line.needId) : undefined;
-      return label === undefined ? line : { ...line, label };
-    }),
+    lines: linesAsLineupHasThem(revision),
     terms: revision.terms,
     ...(revision.quoteNotes ? { quoteNotes: revision.quoteNotes } : {}),
   };
@@ -83,7 +93,7 @@ export async function loadClientQuoteCopy(
   options: { evenIfApproved?: boolean } = {},
 ) {
   const live = await snapshotInvoice(ctx, invoice);
-  const sent = await loadSentCopy(ctx, invoice, options);
+  const sent = await loadSentQuoteCopy(ctx, invoice, options);
   const nothingPending = { lines: false, terms: false, notes: false };
   if (!sent) return { copy: live, sentNumber: null, updatePending: false, pendingParts: nothingPending };
   const { number, ...sentCopy } = sent;
@@ -105,12 +115,35 @@ export async function loadClientQuoteCopy(
 }
 
 /**
+ * Keep the client's copy in step with a lineup change, which is not a quote
+ * edit: it must never read as an unsent change or hold up an approval. The
+ * version's own `lines` stay as recorded; what changed is kept beside them.
+ * `change` gets the lines as the lineup has them now and returns them changed.
+ */
+async function applyLineupChange(
+  ctx: MutationCtx,
+  invoiceId: Id<"invoices">,
+  change: (lines: ReturnType<typeof linesAsLineupHasThem>) => ReturnType<typeof linesAsLineupHasThem>,
+) {
+  const revision = await latestClientFacingRevision(ctx, invoiceId);
+  if (!revision?.terms) return;
+  const next = change(linesAsLineupHasThem(revision));
+  const lineupChanges = next.flatMap((line, index) => {
+    const recorded = revision.lines[index]!;
+    const needId = line.needId !== recorded.needId ? line.needId : undefined;
+    const label = line.label !== recorded.label ? line.label : undefined;
+    return needId === undefined && label === undefined
+      ? []
+      : [{ line: index, ...(needId ? { needId } : {}), ...(label !== undefined ? { label } : {}) }];
+  });
+  await ctx.db.patch(revision._id, { lineupChanges: lineupChanges.length > 0 ? lineupChanges : undefined });
+}
+
+/**
  * The lineup renamed an artist line: an act was booked on its position, or
- * left it. That is not a quote edit, so the client's copy takes the new name
- * too and the rename never reads as an unsent change. The line is found by
- * its position, never by its name: two open lines share a name, and a line
- * added since the send has no place in that version. The version's own
- * `lines` are left as recorded; the name is kept beside them.
+ * left it. The line is found by its position, never by its name: two open
+ * lines share a name, and a line added since the send has no place in that
+ * version.
  */
 export async function recordLineupNameOnSentCopy(
   ctx: MutationCtx,
@@ -118,11 +151,26 @@ export async function recordLineupNameOnSentCopy(
   needId: Id<"eventArtistNeeds">,
   label: string,
 ) {
-  const revision = await latestClientFacingRevision(ctx, invoiceId);
-  if (!revision?.terms) return;
-  const recorded = revision.lines.find((line) => line.needId === needId);
-  if (!recorded) return;
-  const others = (revision.lineupLabels ?? []).filter((entry) => entry.needId !== needId);
-  const lineupLabels = recorded.label === label ? others : [...others, { needId, label }];
-  await ctx.db.patch(revision._id, { lineupLabels: lineupLabels.length > 0 ? lineupLabels : undefined });
+  await applyLineupChange(ctx, invoiceId, (lines) =>
+    lines.map((line) => (line.needId === needId ? { ...line, label } : line)),
+  );
+}
+
+/**
+ * Two acts changed places on the lineup, and their invoice lines went with
+ * them: each line now stands for the other position. The same exchange on the
+ * client's copy keeps every line as it was sent, and lets a later booking on
+ * either position find the right one.
+ */
+export async function swapPositionsOnSentCopy(
+  ctx: MutationCtx,
+  invoiceId: Id<"invoices">,
+  needA: Id<"eventArtistNeeds">,
+  needB: Id<"eventArtistNeeds">,
+) {
+  await applyLineupChange(ctx, invoiceId, (lines) =>
+    lines.map((line) =>
+      line.needId === needA ? { ...line, needId: needB } : line.needId === needB ? { ...line, needId: needA } : line,
+    ),
+  );
 }

@@ -15,10 +15,15 @@ export const SEND_STAGE_LABELS: Record<QuoteSendStage, string> = {
   void: "Void",
 };
 
-/** `sentAt` is the server's `quoteSentAt`: null while the client has never been sent the quote. */
+/**
+ * `sentAt` is the server's `quoteSentAt`: null while the client has never been
+ * sent the quote. Undefined means the server didn't say (this tab is newer
+ * than it), and the status field decides as it used to.
+ */
 export function quoteSendStage(invoice: { status: InvoiceStatus }, sentAt: number | null | undefined): QuoteSendStage {
   if (invoice.status === "void") return "void";
-  return sentAt != null ? "sent" : "not_sent";
+  if (sentAt === undefined) return invoice.status === "finalized" ? "sent" : "not_sent";
+  return sentAt !== null ? "sent" : "not_sent";
 }
 
 export function sendStageTone(stage: QuoteSendStage): Tone {

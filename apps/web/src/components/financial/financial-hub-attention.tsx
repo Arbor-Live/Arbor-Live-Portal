@@ -194,14 +194,18 @@ export function FinancialHubAttention() {
 
   const quoteSections = useMemo<AttentionSectionData[]>(() => {
     const rows = invoices ?? [];
+    const sentTime = (invoice: InvoiceRow) => invoice.sentAt ?? invoice.clientReviewReadyAt ?? 0;
     const awaiting = rows
       .filter(
         (invoice) =>
           invoice.status !== "void" &&
           (invoice.clientApprovalStatus ?? "pending") === "pending" &&
-          invoice.sentAt != null,
+          // `sentAt` is undefined when the server doesn't say yet (a tab newer than it): the old rule applies.
+          (invoice.sentAt === undefined
+            ? invoice.status === "finalized" && invoice.clientReviewReadyAt != null
+            : invoice.sentAt !== null),
       )
-      .sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0));
+      .sort((a, b) => sentTime(a) - sentTime(b));
     const changes = rows
       .filter((invoice) => invoice.status !== "void" && invoice.clientApprovalStatus === "changes_requested")
       .sort((a, b) => (a.changesRequestedAt ?? 0) - (b.changesRequestedAt ?? 0));
@@ -225,7 +229,7 @@ export function FinancialHubAttention() {
         emptyLabel: "No quotes are waiting on the client.",
         items: awaiting
           .slice(0, 3)
-          .map((invoice) => toItem(invoice, invoice.sentAt ?? nowMs)),
+          .map((invoice) => toItem(invoice, sentTime(invoice) || nowMs)),
       },
       {
         key: "changes-requested",

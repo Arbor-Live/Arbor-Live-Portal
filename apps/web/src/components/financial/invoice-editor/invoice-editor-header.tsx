@@ -142,7 +142,9 @@ export function InvoiceEditorHeader({
         blocking: true,
         label: isRequestLinked
           ? "The booking request has no client email"
-          : "Add the client's email (Client, Billing details) to send it, or copy the quote link to share it yourself",
+          : approval === "changes_requested"
+            ? "Add the client's email (Client, Billing details) to send it"
+            : "Add the client's email (Client, Billing details) to send it, or copy the quote link to share it yourself",
       });
     }
   }
@@ -287,8 +289,10 @@ export function InvoiceEditorHeader({
         ? "Add line items and pick the client. Saving gives the quote its number and a client link."
         : undefined;
 
+  // A withdrawn quote with a change request open is answered with a send, not a bare link.
+  const answersChangeRequest = stage === "not_sent" && approval === "changes_requested";
   const copyLinkButton =
-    isRequestLinked || status === "void" ? null : (
+    isRequestLinked || status === "void" || answersChangeRequest ? null : (
       <Button
         data-testid="invoice-copy-quote-link"
         type="button"
@@ -568,7 +572,13 @@ function InvoiceWorkflowStrip({
         const saved = await draft.persistDraft();
         if (!saved) throw new Error("Save the quote before sending.");
       }
-      const { number } = await sendRevisedQuote({ id: invoiceId, message, ...sendAs });
+      // The sheet shows the editor's client email, so that is the one used, even if the form couldn't be saved.
+      const { number } = await sendRevisedQuote({
+        id: invoiceId,
+        message,
+        ...sendAs,
+        ...(!isRequestLinked && clientEmail ? { clientEmail } : {}),
+      });
       notify.success(`Sent v${number} to the client for approval.`);
     } finally {
       setSendingReply(false);
@@ -636,7 +646,9 @@ function InvoiceWorkflowStrip({
           <span className="min-w-0 flex-1 basis-64 text-muted-foreground" data-testid="invoice-link-not-open">
             {stage === "void"
               ? "This quote is void, so its link doesn't open."
-              : "Opens for the client once you send the quote or copy its link."}
+              : approval === "changes_requested"
+                ? "Opens for the client once you send the quote."
+                : "Opens for the client once you send the quote or copy its link."}
           </span>
         )}
         {isRequestLinked ? (

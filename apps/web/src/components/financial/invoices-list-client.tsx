@@ -304,7 +304,8 @@ export function InvoicesListClient() {
                                   void shareQuoteLink({
                                     invoiceId: invoice._id,
                                     token: invoice.publicApprovalToken!,
-                                    alreadySent: invoice.sentAt != null,
+                                    // Undefined is "the server didn't say": copy, as before, and mark nothing.
+                                    alreadySent: invoice.sentAt !== null,
                                   })
                                 }
                               >

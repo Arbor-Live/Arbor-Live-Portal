@@ -315,8 +315,12 @@ function normalizeSignedName(raw: string) {
   return trimmed;
 }
 
-/** What the client's page showed when they decided. An older tab sends neither, and is taken at its word. */
-export type QuoteSeen = { seenVersion?: number; seenTotalUsd?: number };
+/**
+ * What the client's page showed when they decided. `seenVersion` is null when
+ * the page showed a quote with no version. An older tab sends neither field,
+ * and is taken at its word.
+ */
+export type QuoteSeen = { seenVersion?: number | null; seenTotalUsd?: number };
 
 /**
  * Refuse a decision made on a page that showed something else: staff sent a
@@ -327,8 +331,7 @@ function assertClientSawThisVersion(
   shown: { sentNumber: number | null; totalUsd: number },
   thenWhat: string,
 ) {
-  const versionChanged =
-    seen.seenVersion !== undefined && shown.sentNumber !== null && seen.seenVersion !== shown.sentNumber;
+  const versionChanged = seen.seenVersion !== undefined && seen.seenVersion !== shown.sentNumber;
   const totalChanged = seen.seenTotalUsd !== undefined && Math.abs(seen.seenTotalUsd - shown.totalUsd) >= 0.005;
   if (versionChanged || totalChanged) {
     appError("QUOTE_VERSION_CHANGED", `We updated this quote while you had it open. Check the new version, then ${thenWhat}.`);

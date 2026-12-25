@@ -21,7 +21,7 @@ import { PublicQuoteFinancials } from "@/components/public/public-quote-financia
 import { PublicQuoteHistory, PublicQuoteUpdatedBanner } from "./public-quote-history";
 import { PublicPaymentProofSection } from "@/components/public/public-payment-proof-section";
 import { PublicPaymentContactsSection } from "@/components/public/public-payment-contacts-section";
-import { PublicQuoteApprovalSection } from "@/components/public/public-quote-approval-section";
+import { PublicQuoteApprovalSection, type QuoteShown } from "@/components/public/public-quote-approval-section";
 import { PublicSponsorCreditNotice } from "@/components/public/public-sponsor-credit-notice";
 import { PublicQuoteChangeRequestSection } from "@/components/public/public-quote-change-request-section";
 import { PublicQuoteFaq } from "@/components/public/public-quote-faq";
@@ -111,9 +111,13 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
   const quoteLocked = data.invoice.clientApprovalStatus !== "pending";
   const showPaymentContacts =
     data.invoice.clientApprovalStatus === "approved" && !data.paymentProof?.paymentReceived;
-  const heroSubtitle = linkedEvent
-    ? `${linkedEvent.title} · ${quoteStatusLabel(data.invoice.clientApprovalStatus)}`
-    : quoteStatusLabel(data.invoice.clientApprovalStatus);
+  // While staff are changing the quote there is nothing for the client to approve yet.
+  const awaitingClient = data.invoice.clientApprovalStatus === "pending" && !data.updatePending;
+  const statusLabel =
+    data.invoice.clientApprovalStatus === "pending" && data.updatePending
+      ? "Quote being updated"
+      : quoteStatusLabel(data.invoice.clientApprovalStatus);
+  const heroSubtitle = linkedEvent ? `${linkedEvent.title} · ${statusLabel}` : statusLabel;
 
   const payment = data.paymentProof;
   const eventEnded = feedbackStatus?.eventEnded ?? false;
@@ -152,7 +156,7 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
   tabs.push({
     id: "quote",
     label: "Quote & payment",
-    attention: data.invoice.clientApprovalStatus === "pending" || Boolean(payment?.canSubmit),
+    attention: awaitingClient || Boolean(payment?.canSubmit),
   });
   if (eventEnded) {
     tabs.push({ id: "after", label: "After the event", attention: !feedbackSubmitted });
@@ -160,12 +164,13 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
   const resolvedTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : "next";
 
   // What this page shows, sent with a decision so it is never about a version they haven't seen.
-  const seen = { seenVersion: data.shownVersion ?? undefined, seenTotalUsd: data.invoice.totalUsd };
+  const shown: QuoteShown = { version: data.shownVersion, totalUsd: data.invoice.totalUsd };
 
-  const handleApprove = async (values: PublicQuoteApprovalFormValues) => {
+  const handleApprove = async (values: PublicQuoteApprovalFormValues, signedFor: QuoteShown) => {
     await approve({
       token,
-      ...seen,
+      seenVersion: signedFor.version,
+      seenTotalUsd: signedFor.totalUsd,
       signedName: values.signedName.trim(),
       clientIsPaymentSubmitter: values.clientIsPaymentSubmitter,
       paymentSubmitterName: values.clientIsPaymentSubmitter
@@ -364,13 +369,14 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
                 termsAndConditionsMarkdown={data.termsAndConditionsMarkdown}
                 termsVersion={data.termsVersion}
                 updatePending={data.updatePending}
+                shown={shown}
                 onApprove={handleApprove}
               />
 
               <PublicQuoteChangeRequestSection
                 disabled={quoteLocked}
                 onRequestChanges={async (note) => {
-                  await requestChanges({ token, note, ...seen });
+                  await requestChanges({ token, note, seenVersion: shown.version, seenTotalUsd: shown.totalUsd });
                 }}
               />
 

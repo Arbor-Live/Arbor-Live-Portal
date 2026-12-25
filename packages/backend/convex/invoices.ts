@@ -61,7 +61,7 @@ import {
   snapshotFromRows,
   snapshotInvoice,
 } from "./lib/invoiceRevisions";
-import { loadClientQuoteCopy } from "./lib/quoteClientCopy";
+import { loadClientQuoteCopy, loadSentQuoteCopy } from "./lib/quoteClientCopy";
 import { isQuoteSent, quoteSentAt } from "./lib/quoteSendState";
 import { defaultTermsIds } from "./lib/invoiceTermsDefaults";
 import { asManagerUserIdValidator, resolveSenderName, sendAsValidator } from "./lib/bookingEmail";
@@ -1809,7 +1809,7 @@ export const approveByToken = mutation({
     paymentSubmitterName: v.optional(v.string()),
     paymentSubmitterEmail: v.optional(v.string()),
     /** The version and total the client's page showed (see `QuoteSeen`). */
-    seenVersion: v.optional(v.number()),
+    seenVersion: v.optional(v.union(v.number(), v.null())),
     seenTotalUsd: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -1840,7 +1840,7 @@ export const requestChangesByToken = mutation({
   args: {
     token: v.string(),
     note: v.string(),
-    seenVersion: v.optional(v.number()),
+    seenVersion: v.optional(v.union(v.number(), v.null())),
     seenTotalUsd: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -2837,11 +2837,7 @@ export const markReadyForClientReview = mutation({
         return { usedDefaultTerms };
       }
       if (invoice.status === "void") appError("INVOICE_VOID", "This quote is void.");
-      const editorEmail = args.clientEmail?.trim();
-      if (editorEmail && editorEmail !== invoice.clientEmail) {
-        await ctx.db.patch(invoice._id, { clientEmail: editorEmail });
-        invoice.clientEmail = editorEmail;
-      }
+      await adoptEditorClientEmail(ctx, invoice, args.clientEmail);
       const blocker = await clientReachBlocker(ctx, invoice);
       if (blocker) appError(blocker.code, blocker.message);
       const message = args.clientMessage.trim();
@@ -2886,6 +2882,18 @@ export const markSharedByLink = mutation({
     });
   },
 });
+
+/**
+ * A standalone quote is emailed to the address the send sheet shows, which is
+ * the editor's. A quote with no line to bill can't be saved first, so the
+ * send brings that address along and it is stored here.
+ */
+async function adoptEditorClientEmail(ctx: MutationCtx, invoice: Doc<"invoices">, clientEmail: string | undefined) {
+  const editorEmail = clientEmail?.trim();
+  if (invoice.sourceEventRequestId || !editorEmail || editorEmail === invoice.clientEmail) return;
+  await ctx.db.patch(invoice._id, { clientEmail: editorEmail });
+  invoice.clientEmail = editorEmail;
+}
 
 /**
  * Why copying this quote's link can't share it, or null when it can (or the
@@ -2966,6 +2974,10 @@ async function revisedQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"in
   if (!isQuoteSent(invoice)) {
     return { code: "QUOTE_NOT_SENT", message: "Send the quote to the client first." };
   }
+  // A booking-request quote needs terms, and a revised send never fills them in.
+  if (invoice.sourceEventRequestId && resolveInvoiceTermsIds(invoice).length === 0) {
+    return { code: "QUOTE_TERMS_REQUIRED", message: "Pick at least one terms template, save, then send." };
+  }
   return await clientReachBlocker(ctx, invoice);
 }
 
@@ -3028,6 +3040,8 @@ export const sendRevisedQuote = mutation({
     message: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /** The client email in the editor (see `markReadyForClientReview`). */
+    clientEmail: v.optional(v.string()),
   },
   returns: v.object({ number: v.number() }),
   handler: async (ctx, args) => {
@@ -3036,6 +3050,9 @@ export const sendRevisedQuote = mutation({
     return await withReportableErrors("invoices.sendRevisedQuote", async () => {
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+      if (invoice.status !== "void" && isQuoteSent(invoice)) {
+        await adoptEditorClientEmail(ctx, invoice, args.clientEmail);
+      }
       const blocker = await revisedQuoteBlocker(ctx, invoice);
       if (blocker) appError(blocker.code, blocker.message);
       const message = args.message.trim();
@@ -3073,14 +3090,19 @@ export const revisedQuotePreview = query({
     const current = await snapshotInvoice(ctx, invoice);
     const sentCopy = await loadClientQuoteCopy(ctx, invoice);
     const replying = invoice.clientApprovalStatus === "changes_requested";
-    // A request made before requests were versions: the note is all there is.
-    const base = replying && latest?.kind !== "changes_requested" ? null : latest;
+    const request = replying && latest?.kind === "changes_requested" ? latest : null;
+    // Compared with the version the client sees: the one they were last sent,
+    // with the act names the lineup has given it since. A quote sent before
+    // versions kept a full copy has only its latest version to go by (and a
+    // request made before requests were versions, only its note).
+    const sent = await loadSentQuoteCopy(ctx, invoice);
+    const base = sent ?? (replying && !request ? null : latest);
     return {
       blocked: null,
       basis: {
         kind: replying ? ("changes_requested" as const) : ("revision" as const),
-        note: replying ? (base?.note ?? invoice.clientApprovalNote) : undefined,
-        number: base?.number ?? null,
+        note: replying ? (request?.note ?? invoice.clientApprovalNote) : undefined,
+        number: (replying ? request?.number : undefined) ?? base?.number ?? null,
         totalUsd: base?.totalUsd ?? null,
         lines: base?.lines ?? null,
       },

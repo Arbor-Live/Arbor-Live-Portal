@@ -326,7 +326,10 @@ export function changeRequestBlocker(args: {
   if (message.receivedAt < sentAt) {
     return {
       code: "EMAIL_CHANGE_STALE",
-      message: "This message arrived before the current quote was sent for review.",
+      // A quote shared before sends were recorded has no send time, only a best guess.
+      message: invoice.clientReviewReadyAt
+        ? "This message arrived before the current quote was sent for review."
+        : "This message is older than the quote's last recorded activity, so it can't be tied to the version the client has.",
     };
   }
   if ((invoice.clientApprovalStatus ?? "pending") !== "pending") {

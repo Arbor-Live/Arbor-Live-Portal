@@ -299,7 +299,8 @@ function InvoiceSheetBody({
               void shareQuoteLink({
                 invoiceId,
                 token: invoice.publicApprovalToken!,
-                alreadySent: data.send?.sentAt != null,
+                // Undefined is "the server didn't say": copy, as before, and mark nothing.
+                alreadySent: data.send?.sentAt !== null,
               })
             }
           >

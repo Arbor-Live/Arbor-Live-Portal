@@ -1,10 +1,20 @@
 import { formatUsd } from "@/lib/format";
 import { QUOTE_SECTION_LABELS, type QuoteLineChange } from "@/lib/quote-diff";
 
-/** Added, removed and repriced lines, grouped by quote section. */
-export function QuoteChangeList({ changes }: { changes: QuoteLineChange[] }) {
+/**
+ * Added, removed and repriced lines, grouped by quote section. With no line
+ * changes it says something else moved; pass `whenEmpty` when the caller
+ * knows what did (or that nothing priced did).
+ */
+export function QuoteChangeList({
+  changes,
+  whenEmpty = "No line amounts changed (pricing, discount or terms did).",
+}: {
+  changes: QuoteLineChange[];
+  whenEmpty?: string | null;
+}) {
   if (changes.length === 0) {
-    return <p className="text-xs text-muted-foreground">No line amounts changed (pricing, discount or terms did).</p>;
+    return whenEmpty ? <p className="text-xs text-muted-foreground">{whenEmpty}</p> : null;
   }
   return (
     <ul className="max-h-56 divide-y overflow-y-auto border" data-testid="quote-change-list">

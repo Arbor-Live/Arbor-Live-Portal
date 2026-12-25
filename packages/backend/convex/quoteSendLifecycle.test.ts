@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { createDraftInvoiceFromBookingRequest } from "./lib/bookingRequestQuote";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { syncInvoiceLineForSlot } from "./lib/artistLineSync";
+import { swapPositionsOnSentCopy } from "./lib/quoteClientCopy";
 import { quoteSentAt } from "./lib/quoteSendState";
 import { REQUEST_PUBLIC_TOKEN_TTL_MS } from "./lib/requestToken";
 import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
@@ -152,6 +153,7 @@ test("a blank quote stays closed to the client until its first send, which marks
     sentAt: null,
     sentNumber: null,
     hasUnsentChanges: false,
+    unsentIfReset: false,
   });
   // Nothing has been sent, so there is nothing to revise yet.
   await expect(staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Hi" })).rejects.toThrow(
@@ -1041,4 +1043,159 @@ test("a first send goes to the client email the editor shows, even when it could
 
   expect((await invoiceOf(t, invoiceId)).clientEmail).toBe("new@client.test");
   expect((await emailsOf(t, "quote_updated")).map((email) => email.to)).toEqual(["new@client.test"]);
+});
+
+/** What moving acts on the lineup does to their invoice lines: each line goes with its act to the other position. */
+async function swapOnLineup(
+  t: Test,
+  invoiceId: Id<"invoices">,
+  a: { needId: Id<"eventArtistNeeds">; lineId?: Id<"invoiceLineItems"> },
+  b: { needId: Id<"eventArtistNeeds">; lineId?: Id<"invoiceLineItems"> },
+) {
+  await t.run(async (ctx) => {
+    if (a.lineId) await ctx.db.patch(a.lineId, { needId: b.needId });
+    if (b.lineId) await ctx.db.patch(b.lineId, { needId: a.needId });
+    await swapPositionsOnSentCopy(ctx, invoiceId, a.needId, b.needId);
+  });
+}
+
+test("moving acts on the lineup changes neither what the client was sent nor whether they can approve", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { invoiceId, openerNeedId, headlinerNeedId, openerLineId, headlinerLineId } =
+    await seedSentQuoteWithOpenArtistLines(t, staff);
+  await bookAct(t, openerNeedId, "Early Birds");
+  await bookAct(t, headlinerNeedId, "The Night Owls");
+  const sent = { updatePending: false, labels: ["Photographer", "Early Birds", "The Night Owls"] };
+  expect(await clientLabels(t)).toEqual(sent);
+
+  await swapOnLineup(
+    t,
+    invoiceId,
+    { needId: openerNeedId, lineId: openerLineId },
+    { needId: headlinerNeedId, lineId: headlinerLineId },
+  );
+  expect(await clientLabels(t)).toEqual(sent);
+
+  // A later booking on a position lands on the line that stands for it now:
+  // the opener position is held by the $400 line that was the headliner's.
+  await bookAct(t, openerNeedId, "Late Larks");
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Early Birds", "Late Larks"],
+  });
+
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("approved");
+});
+
+test("a line moved to a position with no line of its own is still found by a later booking", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { invoiceId, eventId, headlinerNeedId, headlinerLineId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+  const emptyNeedId = await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("eventArtistNeeds", { eventId, status: "open", createdAt: now, updatedAt: now });
+  });
+
+  await swapOnLineup(t, invoiceId, { needId: headlinerNeedId, lineId: headlinerLineId }, { needId: emptyNeedId });
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Artist TBD", "Artist TBD"],
+  });
+
+  await bookAct(t, emptyNeedId, "The Night Owls");
+  expect(await clientLabels(t)).toEqual({
+    updatePending: false,
+    labels: ["Photographer", "Artist TBD", "The Night Owls"],
+  });
+});
+
+test("the editor is told when resetting an approval would leave unsent changes", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+  const send = async () => (await staff.query(api.invoices.get, { id: invoiceId }))?.send;
+  expect(await send()).toMatchObject({ hasUnsentChanges: false, unsentIfReset: false });
+
+  // A change kept under the approval: the client was never sent it as a version.
+  await staff.mutation(api.invoices.updateDraft, {
+    id: invoiceId,
+    issueDate: "2026-11-03",
+    managerUserId: "manager",
+    managerName: "Alex Manager",
+    clientContactName: "Jordan Client",
+    clientEmail: "jordan@client.test",
+    equipmentPricingMode: "subsidized",
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    lineItems: [{ section: "fee", order: 0, label: "Photographer", quantity: 1, rateUsd: 800 }],
+    approvedChange: { decision: "keep_approval", note: "Internal rate correction" },
+  });
+
+  expect(await send()).toMatchObject({ hasUnsentChanges: false, unsentIfReset: true });
+
+  // The revised-quote sheet compares with the version the client sees (v2,
+  // approved at $500), not the latest version of any kind (v3, kept at $800).
+  await staff.mutation(api.invoices.resetApprovalToPending, { id: invoiceId });
+  expect(await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId })).toMatchObject({
+    basis: { kind: "revision", number: 2, totalUsd: 500 },
+    current: { totalUsd: 800 },
+    unsent: { lines: true, terms: false, notes: false },
+  });
+});
+
+test("the revised-quote sheet shows no artist change after a lineup booking", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { invoiceId, headlinerNeedId } = await seedSentQuoteWithOpenArtistLines(t, staff);
+
+  await bookAct(t, headlinerNeedId, "The Night Owls");
+
+  const preview = await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId });
+  expect(preview?.unsent).toEqual({ lines: false, terms: false, notes: false });
+  expect(preview?.basis?.lines?.map((line) => line.label)).toEqual(preview?.current?.lines.map((line) => line.label));
+});
+
+test("a page that showed a quote with no version can't approve one that has a version now", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { status: "finalized" });
+  const staff = await arborStaff(t);
+  const approve = (seenVersion: number | null) =>
+    t.mutation(api.invoices.approveByToken, {
+      token: TOKEN,
+      signedName: "Jordan Client",
+      clientIsPaymentSubmitter: true,
+      seenVersion,
+      seenTotalUsd: 500,
+    });
+  // The client opened it before any version existed; then staff sent one at the same total.
+  await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Here it is again." });
+
+  await expect(approve(null)).rejects.toThrow(/updated this quote while you had it open/);
+  await approve(1);
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("approved");
+});
+
+test("a booking-request quote with no terms isn't offered a revised send", async () => {
+  const t = makeTest();
+  const standard = await seedTerms(t, "Standard");
+  const { invoiceId } = await seedUnsentRequestQuote(t, [standard]);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  await saveRate(staff, invoiceId, 500, undefined);
+
+  expect((await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId }))?.blocked).toMatch(/terms template/);
 });

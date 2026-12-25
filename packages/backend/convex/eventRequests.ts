@@ -622,7 +622,7 @@ export const approveQuoteByRequestToken = mutation({
     paymentSubmitterName: v.optional(v.string()),
     paymentSubmitterEmail: v.optional(v.string()),
     /** The version and total the client's page showed (see `QuoteSeen`). */
-    seenVersion: v.optional(v.number()),
+    seenVersion: v.optional(v.union(v.number(), v.null())),
     seenTotalUsd: v.optional(v.number()),
   },
   returns: v.object({ ok: v.literal(true) }),
@@ -654,7 +654,7 @@ export const requestQuoteChangesByRequestToken = mutation({
   args: {
     token: v.string(),
     note: v.string(),
-    seenVersion: v.optional(v.number()),
+    seenVersion: v.optional(v.union(v.number(), v.null())),
     seenTotalUsd: v.optional(v.number()),
   },
   returns: v.object({ ok: v.literal(true) }),
