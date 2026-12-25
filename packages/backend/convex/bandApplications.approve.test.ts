@@ -87,7 +87,7 @@ test("approving refuses a name that matches an existing artist and leaves it unt
 
   await expect(
     asAdmin.mutation(api.bandApplications.approve, { applicationId }),
-  ).rejects.toThrow(/An artist named Moonlit {2}Static! already exists/);
+  ).rejects.toThrow(/An artist named Moonlit Static already exists/);
 
   expect(await profileOf(t, existingId)).toEqual(before);
   const application = await t.run(async (ctx) => ctx.db.get(applicationId));
@@ -181,7 +181,7 @@ test("a renamed artist's new name is taken", async () => {
   expect(check.status).toBe("taken");
   await expect(
     asAdmin.mutation(api.bandApplications.approve, { applicationId }),
-  ).rejects.toThrow(/An artist named bar already exists/);
+  ).rejects.toThrow(/An artist named Bar already exists/);
 
   expect(await profileOf(t, existingId)).toEqual(before);
 });
@@ -203,6 +203,19 @@ test("a renamed artist's old name is taken and names the current artist", async 
   expect(await profileOf(t, existingId)).toEqual(before);
   const application = await t.run(async (ctx) => ctx.db.get(applicationId));
   expect(application?.status).toBe("submitted");
+});
+
+test("a name that shares a slug with an artist reports that artist's own name", async () => {
+  const { t, asAdmin } = await setup();
+  await createArtist(t, "A & B", "a-b");
+  const applicationId = await seedApplication(t, "A B");
+
+  const check = await asAdmin.query(api.bandApplications.checkName, { name: "A B" });
+  expect(check).toMatchObject({ status: "taken" });
+  expect("message" in check && check.message).toContain("An artist named A & B already exists.");
+  await expect(
+    asAdmin.mutation(api.bandApplications.approve, { applicationId }),
+  ).rejects.toThrow(/An artist named A & B already exists\./);
 });
 
 test("a name with no English letters or numbers is unusable, not a duplicate", async () => {

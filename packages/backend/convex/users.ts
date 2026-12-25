@@ -415,7 +415,7 @@ export async function checkArtistName(
     status: "taken",
     message: renamed
       ? `An artist named ${name} already exists (now called ${currentName}). Change the artist name to approve this application.`
-      : `An artist named ${name} already exists. Change the artist name to approve this application.`,
+      : `An artist named ${currentName} already exists. Change the artist name to approve this application.`,
   };
 }
 
