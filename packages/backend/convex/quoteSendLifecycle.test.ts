@@ -595,6 +595,10 @@ test("a quote PDF attached to an email is the version sent, and a never-sent quo
   await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
   await saveRate(staff, invoiceId, 900);
   expect((await attachment())?.invoice.totalUsd).toBe(600);
+
+  // A send queued before a withdraw must not pick up edits made after it.
+  await staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId });
+  expect((await attachment())?.invoice.totalUsd).toBe(600);
 });
 
 test("voiding then restoring a quote shared before sends were recorded keeps the client's link", async () => {

@@ -21,6 +21,7 @@ import {
 import { schedulePublicEventsSiteRevalidation } from "./lib/scheduleSiteRevalidation";
 import { enforceRateLimit, HOUR_MS } from "./rateLimit";
 import { releaseReplacedR2Reference } from "./lib/r2Lifecycle";
+import { isQuoteSent } from "./lib/quoteSendState";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 
 const PUBLIC_CLIENT_ACTOR = "public-client";
@@ -112,6 +113,7 @@ async function resolveQuotePosterTarget(
     return null;
   }
   if (invoice.status === "void") return null;
+  if (!isQuoteSent(invoice)) return null;
 
   return { events: await listEventsLinkedToInvoice(ctx, invoice._id), voided: false };
 }

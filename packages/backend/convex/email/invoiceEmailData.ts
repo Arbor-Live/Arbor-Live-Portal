@@ -2,7 +2,6 @@ import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import { buildInvoiceDocumentData, sectionSubtotalsUsd } from "../lib/invoiceDocumentBuild";
 import { loadClientQuoteCopy } from "../lib/quoteClientCopy";
-import { isQuoteSent } from "../lib/quoteSendState";
 
 const invoiceDocumentValidator = v.object({
   invoice: v.object({
@@ -52,8 +51,8 @@ export const getInvoiceDocument = internalQuery({
     invoiceId: v.id("invoices"),
     /**
      * For a PDF that goes to the client (their download, an email attachment):
-     * the version they were sent, not edits staff haven't sent yet. A quote
-     * they were never sent has no such version and is built as it stands.
+     * the version they were last sent, not edits staff haven't sent yet. A
+     * quote they were never sent has no such version and is built as it stands.
      */
     asClientSees: v.optional(v.boolean()),
   },
@@ -66,7 +65,7 @@ export const getInvoiceDocument = internalQuery({
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.invoiceId))
       .take(500);
     const document = await buildInvoiceDocumentData(ctx, invoice, lineItems);
-    if (!args.asClientSees || !isQuoteSent(invoice)) return document;
+    if (!args.asClientSees) return document;
     const { copy } = await loadClientQuoteCopy(ctx, invoice);
     return {
       invoice: {
