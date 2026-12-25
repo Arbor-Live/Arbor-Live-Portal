@@ -305,8 +305,12 @@ export function buildEventUpdatePatch(
   if (changed.has("title")) patch.title = draft.title.trim();
   if (changed.has("status")) patch.status = draft.status;
   if (changed.has("visibility")) patch.visibility = draft.visibility;
-  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds")) {
+  // Extra invoices are this day's own. The primary goes only when it changed,
+  // or a group would take an extra-invoice edit for a change to its invoice.
+  if (changed.has("invoiceId")) {
     patch.invoiceId = draft.invoiceId ? (draft.invoiceId as Id<"invoices">) : null;
+  }
+  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds")) {
     patch.additionalInvoiceIds = draft.additionalInvoiceIds.map((id) => id as Id<"invoices">);
   }
   if (changed.has("startAt") || changed.has("endAt")) {
@@ -327,11 +331,8 @@ export function buildEventUpdatePatch(
   if (changed.has("hostGroupId") && !draft.invoiceId) {
     patch.hostGroupId = draft.hostGroupId ? (draft.hostGroupId as Id<"invoiceGroups">) : null;
   }
-  if (
-    changed.has("additionalHostGroupIds") ||
-    patch.hostGroupId !== undefined ||
-    patch.invoiceId !== undefined
-  ) {
+  // The server drops a co-host that a new primary host makes redundant.
+  if (changed.has("additionalHostGroupIds")) {
     patch.additionalHostGroupIds = draft.additionalHostGroupIds
       .filter((id) => id && id !== options.effectivePrimaryHostGroupId)
       .map((id) => id as Id<"invoiceGroups">);

@@ -43,7 +43,12 @@ import {
   getEventEditorTabPath,
   type EventEditorTabId,
 } from "@/lib/event-editor-tabs";
-import { eventGroupKind, groupDayNoun, type SeriesEditScope } from "@/lib/event-series";
+import {
+  eventGroupKind,
+  groupDayNoun,
+  groupSpreadLabels,
+  type SeriesEditScope,
+} from "@/lib/event-series";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 import type { SaveStatus } from "@/hooks/use-convex-form";
@@ -126,9 +131,11 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const [hydratedScheduleKey, setHydratedScheduleKey] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [editScopeRequest, setEditScopeRequest] = useState<
-    ((scope: SeriesEditScope | null) => void) | null
-  >(null);
+  // `fields` outlives `resolve` so the list stays put while the dialog closes.
+  const [editScopeRequest, setEditScopeRequest] = useState<{
+    fields: string[];
+    resolve: ((scope: SeriesEditScope | null) => void) | null;
+  }>({ fields: [], resolve: null });
   const hydratedEventIdRef = useRef<string | null>(null);
   // Bumped to re-hydrate from the server (e.g. after "Reset to series"); a ref
   // alone cannot re-run the effect once the updated query has already arrived.
@@ -381,11 +388,14 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     router.replace(getEventEditorTabPath(eventId, "overview"));
   }, [activeTab, baseline, visibleTabs, eventId, router]);
 
-  function requestEditScope() {
+  function requestEditScope(fields: string[]) {
     return new Promise<SeriesEditScope | null>((resolve) => {
-      setEditScopeRequest(() => (scope: SeriesEditScope | null) => {
-        setEditScopeRequest(null);
-        resolve(scope);
+      setEditScopeRequest({
+        fields,
+        resolve: (scope) => {
+          setEditScopeRequest({ fields, resolve: null });
+          resolve(scope);
+        },
       });
     });
   }
@@ -457,9 +467,16 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
         return failSave("Set when the event starts and ends.");
       }
     }
+    const patch = buildEventUpdatePatch(draftSnapshot, keys, {
+      isAdmin,
+      hasOperationsAccess,
+      effectivePrimaryHostGroupId,
+    });
+    // A save that only touches this day's own fields has nothing to spread.
+    const spreadFields = groupSpreadLabels(seriesMeta, patch);
     let editScope: SeriesEditScope | undefined;
-    if (keys.length > 0 && seriesMeta && !seriesMeta.seriesDetached) {
-      const scope = await requestEditScope();
+    if (spreadFields.length > 0) {
+      const scope = await requestEditScope(spreadFields);
       if (!scope) return;
       editScope = scope;
     }
@@ -467,11 +484,6 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setSaveError(null);
     try {
       if (keys.length > 0) {
-        const patch = buildEventUpdatePatch(draftSnapshot, keys, {
-          isAdmin,
-          hasOperationsAccess,
-          effectivePrimaryHostGroupId,
-        });
         await updateEvent({ id: eventId, ...patch, editScope });
         setBaseline(draftSnapshot);
       }

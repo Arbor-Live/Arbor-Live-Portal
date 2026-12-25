@@ -555,9 +555,20 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   server-side (max 50; a length needs a start). "Apply this day's setup" (`eventSeries.applyDaySetup`) makes
   one day's setup the template and applies it to the other days (the pull list
   copies straight across).
-- Editing a day with a scope: on a series, "this occurrence only" detaches it;
-  on a multi-day booking, other days take only the shared details (venue, type,
-  host, people) and keep their own title, times and costs.
+- Editing a day with a scope (`events.update` `editScope`): a scoped save
+  spreads only the group fields that the save changed, to the template and to
+  each day in scope. `editedGroupFields` (`packages/format/src/eventGroupFields.ts`)
+  names them for both the save path and the scope prompt. On a series they are
+  the title, times, venue, type, teams, host, people, budget, external-rentals
+  and other costs, and the invoice. On a multi-day booking they are the shared
+  details (venue, type, host, people), status, visibility, cart event and the
+  invoice; the days keep their own title, times and costs. Every other field
+  belongs to its day (notes, extra invoices, OT premium, crew buffer, Open Mic,
+  and on a series also status, visibility and cart event). A day's own field
+  never spreads and never detaches, and a save that changes only such fields
+  skips the scope prompt. On a series, "this occurrence only" with a group
+  field detaches the occurrence. Edited times move the weekly rule so that the
+  edited occurrence keeps its new window, and the occurrences in scope follow.
 - Band participation in events is tracked in `eventBandParticipations`
   (headliner/support/other). That row is the canonical **assignment**: staff
   manage it from the event workspace **Lineup** tab (not Promo).

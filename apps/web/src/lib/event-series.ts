@@ -3,6 +3,7 @@ import {
   academicDayNote,
   addDaysToDateKey,
   computeOccurrenceSlots,
+  editedGroupFieldLabels,
   occurrenceStartAt,
   pacificDateKey,
   stanfordQuarterInSession,
@@ -76,6 +77,19 @@ export type EventGroupKind = "recurring" | "multi_day";
 
 export function eventGroupKind(group: { kind?: EventGroupKind } | null | undefined): EventGroupKind {
   return group?.kind ?? "recurring";
+}
+
+/**
+ * What a save on this day would spread to its group's other days, as labels
+ * for the scope prompt. Empty means the save stays on this day: there is no
+ * scope to ask for. `patch` is the `events.update` args, which carry only what changed.
+ */
+export function groupSpreadLabels(
+  group: { kind?: EventGroupKind; seriesDetached: boolean } | null | undefined,
+  patch: Readonly<Record<string, unknown>>,
+): string[] {
+  if (!group || group.seriesDetached) return [];
+  return editedGroupFieldLabels(eventGroupKind(group), patch);
 }
 
 export const SERIES_EDIT_SCOPE_LABELS: Record<SeriesEditScope, string> = {
