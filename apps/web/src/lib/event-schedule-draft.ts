@@ -291,50 +291,113 @@ export function reconcileShiftsForReplacedBlocks<T extends ShiftBlockLink & Even
 }
 
 /**
- * Take the empty unlinked slots the server just deleted out of a draft, along
- * with ones that were never saved. A saved slot the server kept stays: someone
- * may have been put on it elsewhere, and dropping it here would delete their
- * shift on the next save. A deleted row the draft has since changed (someone
- * assigned, or moved onto a section) stays without its id, so the next save
- * adds it again.
+ * Apply the server's "delete empty unlinked slots" to a draft. The slots it
+ * deleted go, along with ones that were never saved. A saved slot the server
+ * kept (someone was put on it elsewhere, so this page is out of date) is
+ * replaced by the saved row from `savedRow`: leaving the empty draft row would
+ * clear that person on the next save. A deleted row the draft has since
+ * changed (someone assigned, or moved onto a section) stays without its id, so
+ * the next save adds it again.
  */
 export function dropDeletedEmptySlots<T extends { id?: string }>(
   shifts: T[],
   deletedShiftIds: readonly string[],
   isEmptyUnlinkedSlot: (shift: T) => boolean,
+  savedRow: (id: string) => T | undefined,
 ): T[] {
   const deleted = new Set(deletedShiftIds);
   return shifts.flatMap((shift) => {
     const deletedOnServer = shift.id !== undefined && deleted.has(shift.id);
     if (!isEmptyUnlinkedSlot(shift)) return deletedOnServer ? [{ ...shift, id: undefined }] : [shift];
-    return shift.id === undefined || deletedOnServer ? [] : [shift];
+    if (shift.id === undefined || deletedOnServer) return [];
+    return [savedRow(shift.id) ?? shift];
   });
 }
 
 /**
- * A saved-schedule snapshot (`JSON.stringify({ blocks, shifts })`) without the
- * shifts the server just deleted, so they don't show up as unsaved edits.
+ * A saved-schedule snapshot (`JSON.stringify({ blocks, shifts })`) after the
+ * cleanup: without the shifts the server deleted, and with `refreshed` rows as
+ * the server has them, so neither shows up as an unsaved edit.
  */
-export function dropDeletedShiftsFromSnapshot(snapshot: string, deletedShiftIds: readonly string[]) {
+export function cleanedScheduleSnapshot(
+  snapshot: string,
+  deletedShiftIds: readonly string[],
+  refreshed: ReadonlyArray<{ id?: string }>,
+) {
   const saved = JSON.parse(snapshot) as { blocks: unknown[]; shifts: Array<{ id?: string }> };
   const deleted = new Set(deletedShiftIds);
+  const refreshedById = new Map(refreshed.map((row) => [row.id, row]));
   return JSON.stringify({
     blocks: saved.blocks,
-    shifts: saved.shifts.filter((shift) => !shift.id || !deleted.has(shift.id)),
+    shifts: saved.shifts
+      .filter((shift) => !shift.id || !deleted.has(shift.id))
+      .map((shift) => refreshedById.get(shift.id) ?? shift),
   });
 }
 
 /**
  * What "delete empty slots" did to the board, for the toast: the rows it took
- * off the draft, and the unlinked shifts with someone assigned that it left.
+ * off, the unlinked shifts with someone assigned that it left, and the rows it
+ * replaced with their saved version because the page was out of date.
  */
-export function emptySlotCleanupMessage(deleted: number, kept: number) {
+export function emptySlotCleanupMessage(result: {
+  deleted: number;
+  keptAssigned: number;
+  outOfDate: number;
+}) {
+  const { deleted, keptAssigned, outOfDate } = result;
+  const reload = "Reload to see the latest.";
   if (deleted === 0) {
-    return "No empty slots were deleted. This page may be out of date. Save or reload, then try again.";
+    return `No empty slots were deleted. The saved schedule differs from this page. ${reload}`;
   }
-  const deletedText = `Deleted ${deleted} empty slot${deleted === 1 ? "" : "s"}.`;
-  if (kept === 0) return deletedText;
-  return `${deletedText} Kept ${kept} unlinked shift${kept === 1 ? "" : "s"} with someone assigned.`;
+  const parts = [`Deleted ${deleted} empty slot${deleted === 1 ? "" : "s"}.`];
+  if (keptAssigned > 0) {
+    parts.push(
+      `Kept ${keptAssigned} unlinked shift${keptAssigned === 1 ? "" : "s"} with someone assigned.`,
+    );
+  }
+  if (outOfDate > 0) {
+    parts.push(
+      `${outOfDate} slot${outOfDate === 1 ? " was" : "s were"} changed elsewhere and kept. ${reload}`,
+    );
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Run the cleanup's result over one editor's draft: the next draft, the rows
+ * replaced by their saved version, and the toast.
+ */
+export function applyEmptySlotCleanup<T extends { id?: string }>(args: {
+  shifts: T[];
+  deletedShiftIds: readonly string[];
+  savedRows: ReadonlyMap<string, T>;
+  isUnlinked: (shift: T) => boolean;
+  isEmpty: (shift: T) => boolean;
+}) {
+  const isEmptyUnlinked = (shift: T) => args.isEmpty(shift) && args.isUnlinked(shift);
+  const clean = (shifts: T[]) =>
+    dropDeletedEmptySlots(shifts, args.deletedShiftIds, isEmptyUnlinked, (id) =>
+      args.savedRows.get(id),
+    );
+  const deleted = new Set(args.deletedShiftIds);
+  const refreshed = args.shifts.flatMap((shift) => {
+    if (!isEmptyUnlinked(shift) || shift.id === undefined || deleted.has(shift.id)) return [];
+    return args.savedRows.get(shift.id) ?? [];
+  });
+  const refreshedIds = new Set(refreshed.map((shift) => shift.id));
+  const remaining = clean(args.shifts);
+  return {
+    clean,
+    refreshed,
+    message: emptySlotCleanupMessage({
+      deleted: args.shifts.length - remaining.length,
+      keptAssigned: remaining.filter(
+        (shift) => args.isUnlinked(shift) && !args.isEmpty(shift) && !refreshedIds.has(shift.id),
+      ).length,
+      outOfDate: refreshed.length,
+    }),
+  };
 }
 
 export function timelineBlocksFromSaved(

@@ -160,4 +160,48 @@ test.describe("series template apply keeps crew", () => {
       before.map((row) => [row.userId, row.section]),
     );
   });
+
+  test("unsaved crew template slots survive a Run of Show template save, on their sections", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const { seeded } = seedStaffedSeries("E2E Draft Series", { fullyStaffed: true });
+    const nextDay = seeded.days[1];
+    const crewPanel = page.getByTestId("event-group-panel-crew");
+    const section = (label: RegExp) =>
+      crewPanel.getByTestId("crew-template-section").filter({ hasText: label });
+    const slotsOn = (label: RegExp) => section(label).getByTestId("crew-template-slot");
+
+    await page.goto(seeded.crewTemplatePath);
+    await expect(slotsOn(/Show \(show\)/)).toHaveCount(1, { timeout: 45_000 });
+    await section(/Show \(show\)/).getByRole("button", { name: "Add empty shift" }).click();
+    await expect(slotsOn(/Show \(show\)/)).toHaveCount(2);
+
+    await page.getByRole("link", { name: "Run of Show template" }).click();
+    const runOfShow = page.getByTestId("event-group-panel-run-of-show");
+    const template = runOfShow.getByTestId("run-of-show");
+    await template.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitem", { name: /Early setup/ }).click();
+    await page.getByRole("button", { name: "Add early setup" }).click();
+    await runOfShow.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+    await expect(page.getByText(/updated the Run of Show on 2 occurrences/).first()).toBeVisible({
+      timeout: 30_000,
+    });
+
+    await page.getByRole("link", { name: "Crew template" }).click();
+    await expect(slotsOn(/Show \(show\)/)).toHaveCount(2);
+    await expect(slotsOn(/Setup \(setup\)/)).toHaveCount(1);
+    await expect(slotsOn(/Early setup \(setup\)/)).toHaveCount(0);
+
+    await crewPanel.getByRole("button", { name: /Save template.*apply shifts/ }).first().click();
+    await expect(page.getByText(/applied open slots on 2 occurrences/).first()).toBeVisible({
+      timeout: 30_000,
+    });
+    const after = await pollConvex<CrewRow[]>(
+      "e2eHelpers:getEventCrewBySection",
+      { eventId: nextDay.eventId },
+      (rows) => (rows ?? []).some((row) => row.userId === null),
+    );
+    expect(after.filter((row) => row.userId === null).map((row) => row.section)).toEqual(["Show"]);
+  });
 });

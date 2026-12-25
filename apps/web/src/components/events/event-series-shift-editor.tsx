@@ -24,6 +24,7 @@ import {
   createShiftDraftForBlock,
   formatDurationHours,
   formatOffsetHours,
+  carryShiftDraftsToSections,
   shiftDraftsToTemplates,
   shiftTemplatesToDrafts,
   sortedBlockTemplateOptions,
@@ -158,20 +159,40 @@ export function EventSeriesShiftEditor({
   // Keyed on content, not identity: the series query re-runs on any occurrence
   // change and must not wipe unsaved edits.
   const shiftTemplatesSignature = JSON.stringify(shiftTemplates ?? []);
+  const blockTemplatesSignature = JSON.stringify(blockTemplates ?? []);
   const initialShifts = useMemo(
-    () => shiftTemplatesToDrafts(JSON.parse(shiftTemplatesSignature) as SeriesShiftTemplate[]),
-    [shiftTemplatesSignature],
+    () =>
+      shiftTemplatesToDrafts(
+        JSON.parse(shiftTemplatesSignature) as SeriesShiftTemplate[],
+        undefined,
+        JSON.parse(blockTemplatesSignature) as SeriesBlockTemplate[],
+      ),
+    [shiftTemplatesSignature, blockTemplatesSignature],
   );
 
-  // Reset local shift edits whenever the template identity changes (adjusting
-  // state in response to a prop change, computed during render rather than in
-  // an effect). Keeps form.reset — a library call, not React state — in the
-  // effect below.
+  // Adjusting state in response to a prop change, during render rather than in
+  // an effect. A slot names its section by number, so when the sections change
+  // (a Run of Show template save, an import, a colleague's edit) the draft is
+  // carried onto the new sections.
+  const [draftSectionsSignature, setDraftSectionsSignature] = useState(blockTemplatesSignature);
+  if (blockTemplatesSignature !== draftSectionsSignature) {
+    setDraftSectionsSignature(blockTemplatesSignature);
+    if (shiftsOverride) {
+      setShiftsOverride(
+        carryShiftDraftsToSections(
+          shiftsOverride,
+          JSON.parse(draftSectionsSignature) as SeriesBlockTemplate[],
+          blockTemplates ?? [],
+        ),
+      );
+    }
+  }
+  // The saved template changed: follow it, unless there are unsaved edits,
+  // which stay until they are saved or discarded.
   const [syncedInitialShifts, setSyncedInitialShifts] = useState(initialShifts);
   if (initialShifts !== syncedInitialShifts) {
     setSyncedInitialShifts(initialShifts);
-    setShiftsOverride(null);
-    setShiftsDirty(false);
+    if (!shiftsDirty) setShiftsOverride(null);
   }
   const shifts = shiftsOverride ?? initialShifts;
 
@@ -259,6 +280,7 @@ export function EventSeriesShiftEditor({
       scope: values.applyScope,
       fromOccurrenceIndex: parsedFromIndex,
       shiftTemplates: templates,
+      madeAgainstBlockTemplates: blockTemplates,
     });
     onMessage(
       result.updatedCount === 0
@@ -282,8 +304,14 @@ export function EventSeriesShiftEditor({
         id: seriesId,
         eventId: importOccurrenceId as Id<"events">,
       });
+      setShiftsOverride(null);
+      setShiftsDirty(false);
+      const skipped =
+        result.skippedCount > 0
+          ? ` Skipped ${result.skippedCount} that ${result.skippedCount === 1 ? "is" : "are"} not on a section of the template.`
+          : "";
       onMessage(
-        `Imported ${result.templateCount} empty shift${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.`,
+        `Imported ${result.templateCount} empty shift${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.${skipped}`,
       );
     });
   }
@@ -417,7 +445,11 @@ export function EventSeriesShiftEditor({
                 {crewBlockOptions.map((block) => {
                   const blockShifts = shifts.filter((shift) => shift.blockTemplateIndex === block.index);
                   return (
-                    <div key={block.index} className="space-y-2 rounded-md border p-2">
+                    <div
+                      key={block.index}
+                      className="space-y-2 rounded-md border p-2"
+                      data-testid="crew-template-section"
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-sm font-medium">
                           {block.label} ({block.blockType})
@@ -433,7 +465,11 @@ export function EventSeriesShiftEditor({
                       </div>
                       {blockShifts.length ? (
                         blockShifts.map((shift) => (
-                          <div key={shift.clientId} className="grid gap-2 md:grid-cols-6">
+                          <div
+                            key={shift.clientId}
+                            className="grid gap-2 md:grid-cols-6"
+                            data-testid="crew-template-slot"
+                          >
                             <Input
                               placeholder="Role"
                               value={shift.role}

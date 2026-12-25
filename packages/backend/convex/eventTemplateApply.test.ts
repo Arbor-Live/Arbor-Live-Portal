@@ -473,6 +473,130 @@ test("removing a section takes its slots off the crew template and says so", asy
   expect(saved.removedCrewSlotCount).toBe(2);
 });
 
+test("moving a section repairs crew slots numbered before they followed their sections", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(LOAD_IN), template(SETUP), template(SHOW)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(1, SHOW)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [LOAD_IN, SETUP, SHOW],
+    shifts: [
+      { on: "Setup", userId: "sam" },
+      { on: "Show", userId: "maya" },
+    ],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template(LOAD_IN), template(SETUP), template({ ...SHOW, from: 1, to: 4 })],
+  });
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "maya", section: "Show", from: 1, to: 4, hours: 3 },
+    { who: "sam", section: "Setup", from: -2, to: 0, hours: 2 },
+  ]);
+  expect((await groupTemplates(t, groupId)).slots).toEqual([
+    [1, -2],
+    [2, 1],
+  ]);
+});
+
+test("a slot numbered past the last section survives a Run of Show save", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(SETUP), template(SHOW)],
+    shiftTemplates: [crewSlot(0, SETUP), crewSlot(2, STRIKE)],
+  });
+  await seedDay(t, { groupId, index: 0, sections: [SETUP, SHOW], shifts: [] });
+
+  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template(SETUP), template(SHOW)],
+  });
+
+  expect((await groupTemplates(t, groupId)).slots).toEqual([
+    [0, -2],
+    [2, 3],
+  ]);
+  expect(saved.removedCrewSlotCount).toBe(0);
+});
+
+test("a crew template drafted against older sections is saved on today's sections", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(LOAD_IN), template(SETUP), template(SHOW)],
+    shiftTemplates: [crewSlot(1, SETUP)],
+  });
+  await seedDay(t, { groupId, index: 0, sections: [LOAD_IN, SETUP, SHOW], shifts: [] });
+  const lateShowHand = { ...crewSlot(1, SHOW), offsetMs: 0.5 * HOUR, durationMs: 2.5 * HOUR };
+
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    shiftTemplates: [crewSlot(0, SETUP), lateShowHand],
+    madeAgainstBlockTemplates: [template(SETUP), template(SHOW)],
+  });
+
+  expect((await groupTemplates(t, groupId)).slots).toEqual([
+    [1, -2],
+    [2, 0.5],
+  ]);
+});
+
+test("importing crew from a day skips shifts on sections the template does not have", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [
+      template(SETUP),
+      template({ blockType: "custom", label: "Meet and greet", from: 2, to: 3 }),
+    ],
+  });
+  const catering: SectionSeed = { blockType: "custom", label: "Catering", from: 0, to: 1 };
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, catering],
+    shifts: [{ on: "Setup" }, { on: "Catering" }],
+  });
+  const cateringOnly = await seedDay(t, {
+    groupId,
+    index: 1,
+    sections: [catering],
+    shifts: [{ on: "Catering" }],
+  });
+
+  const imported = await staff.mutation(api.eventSeries.importShiftsFromOccurrence, {
+    id: groupId,
+    eventId: day.eventId,
+  });
+
+  expect((await groupTemplates(t, groupId)).slots).toEqual([[0, -2]]);
+  expect(imported).toEqual({ templateCount: 1, skippedCount: 1 });
+  await expect(
+    staff.mutation(api.eventSeries.importShiftsFromOccurrence, {
+      id: groupId,
+      eventId: cateringOnly.eventId,
+    }),
+  ).rejects.toThrow(/None of this day's 1 empty crew shifts are on a section of the template/);
+});
+
 test("a slot lands on its own section when two sections start together", async () => {
   const t = makeTest();
   const staff = await staffMember(t);
@@ -806,4 +930,11 @@ test("deleting unlinked shifts removes empty slots and keeps everyone assigned",
     { who: "trainee", section: null, from: 0, to: 1, hours: 1 },
   ]);
   expect(result.deletedShiftIds).toHaveLength(2);
+  expect(result.keptShifts.map((shift) => shift.userId ?? "nobody").sort()).toEqual([
+    "kay",
+    "maya",
+    "nobody",
+    "nobody",
+    "sam",
+  ]);
 });

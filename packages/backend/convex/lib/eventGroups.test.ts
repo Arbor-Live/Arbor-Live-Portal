@@ -8,6 +8,7 @@ import {
   selectDaysInScope,
 } from "./eventGroupTemplates";
 import {
+  blockIdsByTemplateIndex,
   editedSharedDayFields,
   shiftsToTemplates,
   withSharedDayFields,
@@ -248,6 +249,47 @@ describe("shiftsToTemplates for copying a day", () => {
     expect(
       shiftsToTemplates([trainee], blocks, blockTemplates, start, { copyingDay: true }),
     ).toEqual([]);
+  });
+});
+
+describe("blockIdsByTemplateIndex", () => {
+  const HOUR = 60 * 60 * 1000;
+  const id = (value: string) => value as Id<"eventScheduleBlocks">;
+  const template = (blockType: "setup" | "show" | "custom", label: string, from: number, to: number) => ({
+    blockType,
+    label,
+    dayIndex: 0,
+    offsetMs: from * HOUR,
+    durationMs: (to - from) * HOUR,
+  });
+  const dayBlock = (value: string, from: ReturnType<typeof template>) => ({
+    _id: id(value),
+    blockType: from.blockType,
+    label: from.label,
+    startsAt: from.offsetMs,
+    endsAt: from.offsetMs + from.durationMs,
+  });
+
+  it("tells apart two sections that start together", () => {
+    const foh = template("custom", "FOH", -2, 0);
+    const stage = template("custom", "Stage", -2, 2);
+    const byIndex = blockIdsByTemplateIndex(
+      [dayBlock("stage", stage), dayBlock("foh", foh)],
+      [foh, stage],
+      0,
+    );
+    expect([byIndex.get(0), byIndex.get(1)]).toEqual([id("foh"), id("stage")]);
+  });
+
+  it("never stands a block in for a template by its place alone", () => {
+    const setup = template("setup", "Setup", -2, 0);
+    const catering = dayBlock("catering", template("custom", "Catering", 0, 1));
+    const byIndex = blockIdsByTemplateIndex(
+      [dayBlock("setup", setup), catering],
+      [setup, template("custom", "Meet and greet", 2, 3)],
+      0,
+    );
+    expect([byIndex.get(0), byIndex.get(1)]).toEqual([id("setup"), undefined]);
   });
 });
 

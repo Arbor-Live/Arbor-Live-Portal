@@ -1,4 +1,6 @@
 import {
+  matchSections,
+  repairCrewSlotSections,
   occurrenceEndAtFromAnchor,
   occurrenceStartAt,
   addPacificWeeks,
@@ -27,7 +29,6 @@ import {
 } from "./eventSeriesPositions";
 import { artistTypesOf } from "./artistNeedTypes";
 import { removePositionRow } from "./positionRows";
-import { matchReplacedSections } from "./replacedSections";
 import { isActBlock, syncNeedBlocks } from "./runOfShow";
 import { isSectionBlockType, type ScheduleBlockType } from "./scheduleBlockTypes";
 import { isMultiDayGroup } from "./eventGroupKind";
@@ -85,8 +86,10 @@ type DayBlock = Pick<
 /**
  * Which of a day's blocks stands for each block template, keyed by the
  * template's place in offset order (what `blockTemplateIndex` refers to).
- * Paired with `matchReplacedSections`, so each block is claimed once and two
- * sections that start together are told apart by type, name and end time.
+ * Paired by `matchSections` without its guessing rounds: a block stands for a
+ * template only by name and times, by name, or by times. Each block is claimed
+ * once, so two sections that start together are told apart. A template with no
+ * such block on the day has no entry.
  */
 export function blockIdsByTemplateIndex(
   blocks: readonly DayBlock[],
@@ -102,9 +105,11 @@ export function blockIdsByTemplateIndex(
     endsAt: occurrenceStartAt + template.offsetMs + template.durationMs,
   }));
   const sortedBlocks = blocks.slice().sort((a, b) => a.startsAt - b.startsAt);
-  matchReplacedSections(templateSections, sortedBlocks).forEach((counterpart, index) => {
-    if (counterpart !== undefined) byIndex.set(index, sortedBlocks[counterpart]!._id);
-  });
+  matchSections(templateSections, sortedBlocks, { exactOnly: true }).forEach(
+    (counterpart, index) => {
+      if (counterpart !== undefined) byIndex.set(index, sortedBlocks[counterpart]!._id);
+    },
+  );
   return byIndex;
 }
 
@@ -181,9 +186,11 @@ export function shiftsToTemplates(
  * shift once, in three rounds over all slots: on the slot's section at its
  * exact times, then at its exact times, then on its section. Times come before
  * the section alone because series saved before crew slots followed their
- * sections (`remapShiftTemplates`) can point a slot at the wrong section, and
+ * sections (`remapCrewSlots`) can point a slot at the wrong section, and
  * someone else may be on that one. The section alone still counts, for a slot
- * whose stored times went stale when its section moved.
+ * whose stored times went stale when its section moved. Slots are put back on
+ * their sections first (`repairCrewSlotSections`), so such a series applies
+ * correctly even if its Run of Show template is never saved again.
  *
  * Matching reads at most 500 shifts and 500 blocks. Existing open slots are
  * not deduplicated. A positive template rate takes precedence over the default;
@@ -215,7 +222,7 @@ export async function insertShiftsFromTemplates(
       .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
       .take(500)
   ).filter((shift) => Boolean(shift.userId?.trim()));
-  const slots = shiftTemplates.map((template) => {
+  const slots = repairCrewSlotSections(blockTemplates ?? [], shiftTemplates).map((template) => {
     const startsAt = occurrenceStartAt + template.offsetMs;
     return {
       template,
@@ -398,7 +405,7 @@ export async function insertScheduleBlocksFromTemplates(
 /**
  * Replace a day's sections with the template's, among its first 500 blocks and
  * 500 shifts. Crew move with their section: every shift on a replaced section
- * is relinked to its counterpart (`matchReplacedSections`) and takes that
+ * is relinked to its counterpart (`matchSections`) and takes that
  * section's times, unless its own times were customized. Its call time moves
  * by as much as its start. A shift whose section
  * has no counterpart is kept and unlinked, so the crew board shows it. When a
@@ -425,7 +432,7 @@ export async function replaceScheduleBlocksFromTemplates(
   const inserted = (
     await insertScheduleBlocksFromTemplates(ctx, eventId, occurrenceStartAt, templates, now)
   ).sort((a, b) => a.startsAt - b.startsAt);
-  const counterparts = matchReplacedSections(replaced, inserted);
+  const counterparts = matchSections(replaced, inserted);
   const nextByReplacedId = new Map(
     replaced.map((block, position) => {
       const counterpart = counterparts[position];

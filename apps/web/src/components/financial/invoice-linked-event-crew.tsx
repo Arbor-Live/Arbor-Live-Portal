@@ -22,9 +22,8 @@ import {
   blockDraftFromRow,
   rebaseActBlocks,
   buildQuickAddScheduleBlocks,
-  dropDeletedEmptySlots,
-  dropDeletedShiftsFromSnapshot,
-  emptySlotCleanupMessage,
+  applyEmptySlotCleanup,
+  cleanedScheduleSnapshot,
   eventTypeHasCrewAssignment,
   getBlockRef,
   reconcileShiftsForReplacedBlocks,
@@ -372,21 +371,21 @@ export function InvoiceLinkedEventCrewSection({
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      const isUnlinked = (shift: (typeof shifts)[number]) =>
-        !isTraineeShift(shift) && !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block));
-      const isEmptyUnlinked = (shift: (typeof shifts)[number]) =>
-        isOpenSlot(shift) && isUnlinked(shift);
-      setShifts((prev) => dropDeletedEmptySlots(prev, result.deletedShiftIds, isEmptyUnlinked));
+      const savedRows = shiftsFromEventRows(result.keptShifts);
+      const cleanup = applyEmptySlotCleanup({
+        shifts,
+        deletedShiftIds: result.deletedShiftIds,
+        savedRows: new Map(savedRows.flatMap((row) => (row.id ? [[row.id, row] as const] : []))),
+        isUnlinked: (shift) =>
+          !isTraineeShift(shift) &&
+          !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block)),
+        isEmpty: isOpenSlot,
+      });
+      setShifts(cleanup.clean);
       setLastSavedSignature((prev) =>
-        prev ? dropDeletedShiftsFromSnapshot(prev, result.deletedShiftIds) : prev,
+        prev ? cleanedScheduleSnapshot(prev, result.deletedShiftIds, cleanup.refreshed) : prev,
       );
-      const remaining = dropDeletedEmptySlots(shifts, result.deletedShiftIds, isEmptyUnlinked);
-      onMessage?.(
-        emptySlotCleanupMessage(
-          shifts.length - remaining.length,
-          remaining.filter((shift) => isUnlinked(shift) && !isOpenSlot(shift)).length,
-        ),
-      );
+      onMessage?.(cleanup.message);
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

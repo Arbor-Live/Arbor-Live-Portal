@@ -300,11 +300,16 @@ export const upsertShifts = mutation({
  * Delete the event's empty crew slots that sit on no section, among its first
  * 500 shifts. A shift with someone on it is never deleted, linked or not: it
  * stays for staff to move onto a section. Trainees stay too. Returns the ids
- * deleted, so an open editor can drop them from its draft.
+ * deleted and the shifts still on the event, so an open editor can drop the
+ * first from its draft and take the saved version of a slot it expected to
+ * lose (someone was put on it elsewhere).
  */
 export const deleteUnassignedShifts = mutation({
   args: { eventId: v.id("events") },
-  returns: v.object({ deletedShiftIds: v.array(v.id("eventCrewShifts")) }),
+  returns: v.object({
+    deletedShiftIds: v.array(v.id("eventCrewShifts")),
+    keptShifts: v.array(schema.doc("eventCrewShifts")),
+  }),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -353,7 +358,11 @@ export const deleteUnassignedShifts = mutation({
 
     await syncEventCrewCostUsd(ctx, args.eventId, now);
 
-    return { deletedShiftIds: emptySlots.map((row) => row._id) };
+    const deleted = new Set(emptySlots.map((row) => row._id));
+    return {
+      deletedShiftIds: [...deleted],
+      keptShifts: existing.filter((row) => !deleted.has(row._id)),
+    };
     });
   },
 });

@@ -559,16 +559,26 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   to the section that stands for its old one and takes its times (its call time
   moves by as much), unless the shift's own times were customized. Sections
   pair within one block type, strongest signal first: same name and times, same
-  name, same times, same place among sections of that type, then the next
-  unclaimed one (`lib/replacedSections.ts`). An ambiguous rename can therefore
-  land crew on the nearest section of the same type. A shift with no
-  counterpart stays on the day, unlinked. Crew template slots name their
-  section by its place in offset order, so saving or importing a Run of Show
-  template moves them with their sections (`lib/crewTemplateSections.ts`); a
-  slot whose section was removed is taken off the crew template, and the save
-  says how many. When the crew template is applied, a staffed shift fills a
-  slot of its role: on the slot's section at its times, then at its times, then
-  on its section. A position
+  name, same times, then two guesses: same place among sections of that type,
+  then the next unclaimed one (`matchSections` in `@arbor/format`
+  `crewTemplateSections.ts`). A guess can land crew on the nearest section of
+  the same type after an ambiguous rename, or when one section is removed and
+  another of its type is added in the same edit. A shift with no counterpart
+  stays on the day, unlinked. Crew template slots name their section by its
+  place in offset order, so saving or importing a Run of Show template moves
+  them with their sections (`remapCrewSlots`, same guesses); a slot whose
+  section was removed with no stand-in is taken off the crew template, and the
+  save says how many. Templates saved before that can carry stale section
+  numbers: a slot is put back on the one section whose times it has exactly
+  (`repairCrewSlotSections`), on every save and apply, and a slot that points
+  at no section is kept as it is. The crew template editor keeps an unsaved
+  draft through any change to the sections and carries its slots along, and a
+  crew save names the sections it was made against so the server can do the
+  same. When the crew template is applied, a staffed shift fills a slot of its
+  role: on the slot's section at its times, then at its times, then on its
+  section. Importing crew from a day takes a slot only when its section pairs
+  with a template section by name or times, and says how many it skipped. A
+  position
   with the same name as a template position (hand-added, or keyed to a replaced
   template) is adopted rather than duplicated; importing from a day keys that
   day's positions and takes a booked act's times. Templates are validated

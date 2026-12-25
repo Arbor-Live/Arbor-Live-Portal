@@ -135,8 +135,12 @@ Human-readable docs live in `docs/` (`getting-started.md`, `architecture.md`, `d
   "apply this day's setup", pull-list template) uses `selectDaysForSetupApply`,
   where "all" leaves out days that are over.
 - Replacing a day's sections keeps its crew: shifts move to the matching new
-  section (`lib/replacedSections.ts`) and follow its times; one with no match
-  stays, unlinked. "Delete empty slots" never deletes a shift with someone on it.
+  section (`matchSections`, `@arbor/format`) and follow its times; one with no
+  match stays, unlinked. "Delete empty slots" never deletes a shift with someone on it.
+- Crew template slots name their section by number (`blockTemplateIndex`, in
+  offset order). Anything that writes `blockTemplates` must move the slots with
+  `remapCrewSlots`; anything that reads the numbers repairs them first
+  (`repairCrewSlotSections`).
 - Invoice "series" logic (`findSeriesByInvoiceId`, billable counts, series pull
   list, the event Billing tab's series costs) is **recurring-only**; multi-day
   days bill as ordinary linked days.

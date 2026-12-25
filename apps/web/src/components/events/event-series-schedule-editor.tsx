@@ -342,8 +342,8 @@ export function EventSeriesScheduleEditor({
           </Form>
           <p className="text-xs text-muted-foreground">
             Applying replaces the sections on the selected {groupDayNoun(kind, true)}. Crew move
-            with their section and follow its new times. Detached and cancelled{" "}
-            {groupDayNoun(kind, true)} are skipped.
+            with their section and follow its new times. Removing a section also removes its
+            crew template slots. Detached and cancelled {groupDayNoun(kind, true)} are skipped.
           </p>
           {form.saveError ? (
             <p className="text-sm text-destructive">{form.saveError}</p>
