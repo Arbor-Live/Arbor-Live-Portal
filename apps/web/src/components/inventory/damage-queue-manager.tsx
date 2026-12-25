@@ -53,12 +53,15 @@ export function DamageQueueManager() {
   // `?new=1` (the command palette's "Report damage") opens the wizard once,
   // then leaves the URL so a reload or a back press doesn't reopen it.
   const startNewReport = searchParams.get("new") === "1";
+  // `?asset=` (the staff bar on a scanned tag's page) starts the report on that unit.
+  const [startAsset] = useState(() => searchParams.get("asset") ?? undefined);
   useEffect(() => {
     if (!startNewReport) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot open from a deep link
     setWizardOpen(true);
     const params = new URLSearchParams(window.location.search);
     params.delete("new");
+    params.delete("asset");
     const query = params.toString();
     window.history.replaceState(null, "", query ? `${pathname}?${query}` : pathname);
   }, [startNewReport, pathname]);
@@ -283,7 +286,7 @@ export function DamageQueueManager() {
         }}
       />
 
-      <DamageReportWizard open={wizardOpen} onOpenChange={setWizardOpen} />
+      <DamageReportWizard open={wizardOpen} onOpenChange={setWizardOpen} initialAssetRaw={startAsset} />
     </div>
   );
 }

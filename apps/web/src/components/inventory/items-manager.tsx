@@ -37,6 +37,11 @@ const TAG_OPTIONS = [
   { value: "serial_only", label: "Serial only" },
 ];
 
+const OUT_OPTIONS = [
+  { value: "out", label: "Out on a rental" },
+  { value: "in", label: "Not out" },
+];
+
 const DAMAGE_OPTIONS = [
   { value: "open", label: "Has open damage" },
   { value: "none", label: "No open damage" },
@@ -127,6 +132,7 @@ export function ItemsManager() {
         ],
       },
       { id: "lifecycle", label: "Status", options: LIFECYCLE_OPTIONS },
+      { id: "out", label: "Out", options: OUT_OPTIONS, single: true },
       { id: "damage", label: "Damage", options: DAMAGE_OPTIONS, single: true },
       { id: "container", label: "Container", options: CONTAINER_OPTIONS, single: true },
       { id: "tag", label: "Asset tag", options: TAG_OPTIONS, single: true },
@@ -452,7 +458,11 @@ export function ItemsManager() {
                         <RowFlag tone="rose">{openDamage === 1 ? "Open damage" : `${openDamage} open damage`}</RowFlag>
                       ) : null}
                       <RowCell className="w-48 truncate" align="left" hideBelow="md" muted>
-                        {lifecycle === "retired" ? "—" : (item.location?.path ?? "No location")}
+                        {lifecycle === "retired"
+                          ? "—"
+                          : item.outOn
+                            ? `Out on ${item.outOn.eventTitle}`
+                            : (item.location?.path ?? "No location")}
                       </RowCell>
                       <RowCell className="w-36 truncate" align="left" hideBelow="lg" muted>
                         {item.containedInAsset

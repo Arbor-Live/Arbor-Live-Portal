@@ -16,6 +16,7 @@ import {
   type InventoryPackageOption,
   type InventoryTypeOption,
 } from "@/components/inventory/inventory-search-select";
+import { LineAvailability, useShortages } from "@/components/inventory/availability-warning";
 import { DamageReportWizard } from "@/components/inventory/damage-report-wizard";
 import { RentalFulfillmentSheet } from "@/components/events/rental-fulfillment-sheet";
 import { useConvexForm } from "@/hooks/use-convex-form";
@@ -191,6 +192,19 @@ export function EventPullList({
   // initial-items signature) whenever the persisted pull list changes, so
   // `items`/the form's defaultValues are already fresh on every mount and no
   // resync effect is needed here.
+
+  const availabilityLines = useMemo(
+    () =>
+      items.map((item) => ({
+        lineKind: item.lineKind,
+        typeId: item.typeId,
+        packageId: item.packageId,
+        excludedTypeIds: item.excludedTypeIds,
+        quantity: item.quantityRequired,
+      })),
+    [items],
+  );
+  const shortages = useShortages(eventId ? { eventId } : null, availabilityLines);
 
   const totalPieces = useMemo(
     () => items.reduce((sum, item) => sum + item.quantityRequired, 0),
@@ -506,6 +520,7 @@ export function EventPullList({
                           <p className="mt-1 text-xs text-muted-foreground">{contentsText}</p>
                         ) : null}
                         {item.notes ? <p className="mt-1 text-xs text-muted-foreground">{item.notes}</p> : null}
+                        <LineAvailability item={item} shortages={shortages} />
                       </div>
                     </li>
                   );

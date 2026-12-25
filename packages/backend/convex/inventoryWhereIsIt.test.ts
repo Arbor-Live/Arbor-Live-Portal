@@ -1,0 +1,502 @@
+// @vitest-environment edge-runtime
+import { describe, expect, test } from "vitest";
+import { api } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { windowsOverlap } from "./lib/inventoryAvailability";
+import { pickOutUnit } from "./lib/rentalOut";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  setActiveOrg,
+  type Test,
+  type TestUser,
+} from "./test/setup.helpers";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const BASE = Date.UTC(2027, 2, 10, 18, 0, 0);
+
+async function arborStaff(t: Test): Promise<TestUser> {
+  const user = await createUser(t, { role: "admin" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  await addMembership(t, user._id, arbor.organizationId, "org_admin", true);
+  await setActiveOrg(t, user._id, arbor.organizationId);
+  return user;
+}
+
+async function bandMember(t: Test): Promise<TestUser> {
+  const user = await createUser(t);
+  const band = await createOrg(t, { type: "band" });
+  await addMembership(t, user._id, band.organizationId, "member", true);
+  await setActiveOrg(t, user._id, band.organizationId);
+  return user;
+}
+
+async function seedType(t: Test, name: string): Promise<Id<"inventoryTypes">> {
+  const now = Date.now();
+  return await t.run(async (ctx) =>
+    ctx.db.insert("inventoryTypes", {
+      name,
+      category: "sound",
+      model: name,
+      manualUrls: [],
+      capabilities: [],
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+}
+
+async function seedUnits(
+  t: Test,
+  typeId: Id<"inventoryTypes">,
+  count: number,
+  lifecycle?: "retired" | "in_repair",
+  prefix = "SM",
+): Promise<Id<"inventoryItems">[]> {
+  const now = Date.now();
+  return await t.run(async (ctx) => {
+    const ids: Id<"inventoryItems">[] = [];
+    for (let index = 0; index < count; index += 1) {
+      ids.push(
+        await ctx.db.insert("inventoryItems", {
+          assetId: `${prefix}${lifecycle ?? "ok"}${index}`,
+          typeId,
+          lifecycle,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    }
+    return ids;
+  });
+}
+
+async function seedEvent(
+  t: Test,
+  opts: {
+    title: string;
+    startAt: number;
+    endAt: number;
+    status?: Doc<"events">["status"];
+    eventType?: string;
+    lines?: Array<{ typeId?: Id<"inventoryTypes">; packageId?: Id<"inventoryPackages">; quantity: number }>;
+  },
+): Promise<Id<"events">> {
+  const now = Date.now();
+  return await t.run(async (ctx) => {
+    const eventId = await ctx.db.insert("events", {
+      title: opts.title,
+      status: opts.status ?? "ready",
+      visibility: "internal",
+      startAt: opts.startAt,
+      endAt: opts.endAt,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: false,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: false,
+      eventType: opts.eventType ?? "Crewed Event",
+      createdAt: now,
+      updatedAt: now,
+    });
+    let sortOrder = 0;
+    for (const line of opts.lines ?? []) {
+      await ctx.db.insert("eventPullListItems", {
+        eventId,
+        lineKind: line.packageId ? "package" : "type",
+        typeId: line.typeId,
+        packageId: line.packageId,
+        label: "line",
+        quantityRequired: line.quantity,
+        quantityPulled: 0,
+        quantityCheckedOut: 0,
+        source: "manual",
+        sortOrder: sortOrder++,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return eventId;
+  });
+}
+
+describe("windowsOverlap", () => {
+  const window = { startAt: 100, endAt: 200 };
+  test.each([
+    ["inside", { startAt: 120, endAt: 150 }, true],
+    ["straddles the start", { startAt: 50, endAt: 101 }, true],
+    ["straddles the end", { startAt: 199, endAt: 300 }, true],
+    ["swallows it", { startAt: 0, endAt: 500 }, true],
+    ["ends exactly at the start", { startAt: 0, endAt: 100 }, false],
+    ["starts exactly at the end", { startAt: 200, endAt: 300 }, false],
+    ["before", { startAt: 0, endAt: 50 }, false],
+    ["after", { startAt: 250, endAt: 300 }, false],
+  ])("%s", (_name, other, expected) => {
+    expect(windowsOverlap(other, window)).toBe(expected);
+  });
+});
+
+describe("inventoryAvailability.check", () => {
+  async function seedScenario(t: Test) {
+    const sm58 = await seedType(t, "SM58");
+    await seedUnits(t, sm58, 6);
+    await seedUnits(t, sm58, 2, "retired", "RET");
+    await seedUnits(t, sm58, 1, "in_repair", "REP");
+    const target = await seedEvent(t, {
+      title: "Target show",
+      startAt: BASE,
+      endAt: BASE + 4 * HOUR,
+      lines: [{ typeId: sm58, quantity: 8 }],
+    });
+    return { sm58, target };
+  }
+
+  test("owned active units minus overlapping pull lists, ignoring retired and in repair", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const { sm58, target } = await seedScenario(t);
+    const overlapping = await seedEvent(t, {
+      title: "Overlapping show",
+      startAt: BASE + 2 * HOUR,
+      endAt: BASE + 6 * HOUR,
+      eventType: "Dry Rental",
+      lines: [{ typeId: sm58, quantity: 4 }],
+    });
+
+    const result = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      eventId: target,
+      lines: [{ typeId: sm58, quantity: 8 }],
+    });
+
+    expect(result.shortages).toHaveLength(1);
+    expect(result.shortages[0]).toMatchObject({ typeName: "SM58", needed: 8, owned: 6, claimed: 4, free: 2 });
+    expect(result.shortages[0]!.conflicts.map((claim) => [claim.eventId, claim.title, claim.quantity])).toEqual([
+      [overlapping, "Overlapping show", 4],
+    ]);
+  });
+
+  test("edges: touching events, cancelled events and far-off events never conflict", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const { sm58, target } = await seedScenario(t);
+    const lines = [{ typeId: sm58, quantity: 5 }];
+    await seedEvent(t, { title: "Ends as we start", startAt: BASE - 3 * HOUR, endAt: BASE, lines });
+    await seedEvent(t, { title: "Starts as we end", startAt: BASE + 4 * HOUR, endAt: BASE + 8 * HOUR, lines });
+    await seedEvent(t, {
+      title: "Cancelled overlap",
+      startAt: BASE,
+      endAt: BASE + 4 * HOUR,
+      status: "cancelled",
+      lines,
+    });
+    await seedEvent(t, { title: "Next month", startAt: BASE + 30 * DAY, endAt: BASE + 30 * DAY + HOUR, lines });
+    const result = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      eventId: target,
+      lines: [{ typeId: sm58, quantity: 6 }],
+    });
+    expect(result.shortages).toEqual([]);
+
+    const justInside = await seedEvent(t, {
+      title: "One minute of overlap",
+      startAt: BASE + 4 * HOUR - 60_000,
+      endAt: BASE + 9 * HOUR,
+      lines: [{ typeId: sm58, quantity: 1 }],
+    });
+    const tight = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      eventId: target,
+      lines: [{ typeId: sm58, quantity: 6 }, { typeId: sm58, quantity: 1 }],
+    });
+    expect(tight.shortages[0]).toMatchObject({ needed: 7, claimed: 1, free: 5 });
+    expect(tight.shortages[0]!.conflicts.map((claim) => claim.eventId)).toEqual([justInside]);
+  });
+
+  test("a long event that began before the window still counts", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    await seedUnits(t, sm58, 3);
+    await seedEvent(t, {
+      title: "Week-long rental",
+      startAt: BASE - 6 * DAY,
+      endAt: BASE + 1 * DAY,
+      eventType: "Dry Rental",
+      lines: [{ typeId: sm58, quantity: 3 }],
+    });
+
+    const result = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      startAt: BASE,
+      endAt: BASE + 4 * HOUR,
+      lines: [{ typeId: sm58, quantity: 1 }],
+    });
+
+    expect(result.shortages[0]).toMatchObject({ needed: 1, owned: 3, claimed: 3, free: 0 });
+  });
+
+  test("package lines count their contents, on both sides", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    await seedUnits(t, sm58, 6);
+    const now = Date.now();
+    const packageId = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("inventoryPackages", {
+        name: "Vocal kit",
+        packagePriceCents: 0,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("inventoryPackageItems", {
+        packageId: id,
+        typeId: sm58,
+        quantity: 2,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return id;
+    });
+    await seedEvent(t, {
+      title: "Two vocal kits",
+      startAt: BASE,
+      endAt: BASE + 4 * HOUR,
+      lines: [{ packageId, quantity: 2 }],
+    });
+
+    const result = await asUser(t, staff).query(api.inventoryAvailability.check, {
+      startAt: BASE,
+      endAt: BASE + 4 * HOUR,
+      lines: [{ lineKind: "package", packageId, quantity: 2 }],
+    });
+
+    expect(result.shortages[0]).toMatchObject({ needed: 4, owned: 6, claimed: 4, free: 2 });
+  });
+
+  test("only staff in Arbor Live can ask", async () => {
+    const t = makeTest();
+    const band = await bandMember(t);
+    const sm58 = await seedType(t, "SM58");
+
+    await expect(
+      asUser(t, band).query(api.inventoryAvailability.check, {
+        startAt: BASE,
+        endAt: BASE + HOUR,
+        lines: [{ typeId: sm58, quantity: 1 }],
+      }),
+    ).rejects.toThrow();
+  });
+});
+
+describe("pickOutUnit", () => {
+  const unit = (overrides: Partial<Doc<"eventRentalUnits">>) =>
+    ({
+      _id: "unit" as Id<"eventRentalUnits">,
+      outboundStatus: "scanned",
+      inventoryItemId: "item" as Id<"inventoryItems">,
+      ...overrides,
+    }) as Doc<"eventRentalUnits">;
+
+  test("out until the return is processed", () => {
+    expect(pickOutUnit([unit({})])).not.toBeNull();
+    expect(pickOutUnit([unit({ returnStatus: "pending" })])).not.toBeNull();
+    expect(pickOutUnit([unit({ returnStatus: "scanned" })])).toBeNull();
+    expect(pickOutUnit([unit({ returnStatus: "manual" })])).toBeNull();
+  });
+
+  test("the newest packed unit decides, and unpacked rows are skipped", () => {
+    const newest = unit({ _id: "new" as Id<"eventRentalUnits">, returnStatus: "scanned" });
+    const stale = unit({ _id: "old" as Id<"eventRentalUnits"> });
+    expect(pickOutUnit([newest, stale])).toBeNull();
+    const pendingRow = unit({ outboundStatus: "pending", inventoryItemId: undefined });
+    expect(pickOutUnit([pendingRow, stale])?._id).toBe("old");
+  });
+});
+
+describe("out on a rental", () => {
+  async function seedRental(
+    t: Test,
+    itemId: Id<"inventoryItems">,
+    opts: {
+      eventId: Id<"events">;
+      outbound?: "in_progress" | "completed";
+      returnStatus?: Doc<"eventRentalUnits">["returnStatus"];
+      completedAt?: number;
+    },
+  ) {
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      const fulfillmentId = await ctx.db.insert("eventRentalFulfillments", {
+        eventId: opts.eventId,
+        direction: "outbound",
+        status: opts.outbound ?? "completed",
+        startedAt: now,
+        completedAt: (opts.outbound ?? "completed") === "completed" ? (opts.completedAt ?? now) : undefined,
+      });
+      await ctx.db.insert("eventRentalUnits", {
+        eventId: opts.eventId,
+        fulfillmentId,
+        inventoryItemId: itemId,
+        label: "SM58",
+        outboundStatus: "scanned",
+        returnStatus: opts.returnStatus,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+  }
+
+  test("a delivered, unreturned unit reports the event and date, and the Out filter finds it", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    const [out, shelved] = await seedUnits(t, sm58, 2);
+    const eventId = await seedEvent(t, {
+      title: "Spring formal rental",
+      startAt: BASE,
+      endAt: BASE + DAY,
+      eventType: "Dry Rental",
+    });
+    await seedRental(t, out!, { eventId, completedAt: BASE - HOUR });
+
+    const detail = await asUser(t, staff).query(api.inventoryItems.get, { id: out! });
+    expect(detail?.outOnRental).toEqual({ eventId, eventTitle: "Spring formal rental", since: BASE - HOUR });
+    const onShelf = await asUser(t, staff).query(api.inventoryItems.get, { id: shelved! });
+    expect(onShelf?.outOnRental).toBeNull();
+
+    const page = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(page.page.map((row) => row._id)).toEqual([out]);
+    expect(page.page[0]!.outOn?.eventTitle).toBe("Spring formal rental");
+    const inList = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["in"] },
+    });
+    expect(inList.page.map((row) => row._id)).toEqual([shelved]);
+  });
+
+  test("back on the shelf once returned, and not out while the delivery is still being packed", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    const [returned, packing] = await seedUnits(t, sm58, 2);
+    const eventId = await seedEvent(t, { title: "Rental", startAt: BASE, endAt: BASE + DAY, eventType: "Dry Rental" });
+    await seedRental(t, returned!, { eventId, returnStatus: "scanned" });
+    await seedRental(t, packing!, { eventId, outbound: "in_progress" });
+
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: returned! }))?.outOnRental).toBeNull();
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: packing! }))?.outOnRental).toBeNull();
+    const page = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(page.page).toEqual([]);
+  });
+
+  test("a stale unreturned row doesn't make a unit out once a later rental came back", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const sm58 = await seedType(t, "SM58");
+    const [item] = await seedUnits(t, sm58, 1);
+    const first = await seedEvent(t, { title: "Old rental", startAt: BASE - 30 * DAY, endAt: BASE - 29 * DAY });
+    const second = await seedEvent(t, { title: "Newer rental", startAt: BASE, endAt: BASE + DAY });
+    await seedRental(t, item!, { eventId: first });
+    await seedRental(t, item!, { eventId: second, returnStatus: "scanned" });
+
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: item! }))?.outOnRental).toBeNull();
+    const page = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(page.page).toEqual([]);
+  });
+});
+
+describe("inventoryItems.staffFinderContext", () => {
+  async function seedTagged(t: Test) {
+    const typeId = await seedType(t, "SM58");
+    const [itemId] = await seedUnits(t, typeId, 1, undefined, "QR");
+    const assetId = await t.run(async (ctx) => (await ctx.db.get(itemId!))!.assetId!);
+    return { itemId: itemId!, assetId };
+  }
+
+  test("staff get the unit to act on; anonymous visitors and artists get nothing", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const band = await bandMember(t);
+    const { itemId, assetId } = await seedTagged(t);
+
+    const forStaff = await asUser(t, staff).query(api.inventoryItems.staffFinderContext, { assetId });
+    expect(forStaff).toMatchObject({ itemId, assetId, typeName: "SM58", locationPath: null, outOnRental: null });
+    expect(await t.query(api.inventoryItems.staffFinderContext, { assetId })).toBeNull();
+    expect(await asUser(t, band).query(api.inventoryItems.staffFinderContext, { assetId })).toBeNull();
+  });
+
+  test("the public finder payload is unchanged for staff and anonymous alike", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const { assetId } = await seedTagged(t);
+
+    const anonymous = await t.query(api.publicInventory.equipmentByAssetId, { assetId });
+    const asStaff = await asUser(t, staff).query(api.publicInventory.equipmentByAssetId, { assetId });
+    expect(asStaff).toEqual(anonymous);
+    expect(Object.keys(anonymous ?? {}).sort()).toEqual(["assetId", "lostFound", "type"]);
+  });
+});
+
+describe("borrow request loan progress", () => {
+  test("approved requests carry when the pickup and return were completed", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const now = Date.now();
+    const eventId = await seedEvent(t, {
+      title: "Borrow",
+      startAt: BASE,
+      endAt: BASE + DAY,
+      eventType: "Dry Rental",
+    });
+    const requestId = await t.run(async (ctx) => {
+      await ctx.db.insert("eventRentalFulfillments", {
+        eventId,
+        direction: "outbound",
+        status: "completed",
+        startedAt: now,
+        completedAt: BASE,
+      });
+      return await ctx.db.insert("equipmentBorrowRequests", {
+        status: "approved",
+        requestNumber: "ALBRW-TEST",
+        requesterUserId: staff._id,
+        requesterName: "Requester",
+        requesterEmail: "requester@arbor.test",
+        purpose: "Backyard show",
+        startAt: BASE,
+        endAt: BASE + DAY,
+        lines: [],
+        convertedEventId: eventId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const rows = await asUser(t, staff).query(api.equipmentBorrowRequests.list, {});
+    expect(rows.find((row) => row._id === requestId)).toMatchObject({ pickedUpAt: BASE });
+    expect(rows.find((row) => row._id === requestId)?.returnedAt).toBeUndefined();
+
+    await t.run(async (ctx) => {
+      await ctx.db.insert("eventRentalFulfillments", {
+        eventId,
+        direction: "return",
+        status: "completed",
+        startedAt: now,
+        completedAt: BASE + DAY,
+      });
+    });
+    const after = await asUser(t, staff).query(api.equipmentBorrowRequests.list, {});
+    expect(after.find((row) => row._id === requestId)).toMatchObject({ pickedUpAt: BASE, returnedAt: BASE + DAY });
+  });
+});

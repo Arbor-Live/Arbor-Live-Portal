@@ -155,7 +155,7 @@ the URL looks like cloud.
 | Package public listing | Covered | `inventory/package-public-listing.spec.ts` (Batch 10) — section required, bucket mapping, archiving drops it from the public query |
 | Inventory item create / containment | Covered | `inventory/item-storage-crud.spec.ts` (Batch 10) — duplicate asset ID refused, container location inheritance |
 | Storage locations | Covered | `inventory/item-storage-crud.spec.ts` (Batch 10) — nested path composition and both delete guards |
-| Lost-and-found `/e/[assetId]` | Covered | `inventory/lost-found-public.spec.ts` (Batch 6) |
+| Lost-and-found `/e/[assetId]` | Covered | `inventory/lost-found-public.spec.ts` (Batch 6) — Arbor staff also get an action bar (open in inventory, report damage, home location, rental it's out on); anonymous visitors never do |
 | Inventory CSV import | Covered | `inventory/csv-import.spec.ts` (Batch 12) — uploads types + assets from fixture files, asserts via `getInventoryTypeByName` / `getInventoryItemByAssetId` |
 | Type icon / promo / manual uploads | Deferred | Needs R2 in CI |
 
@@ -250,7 +250,7 @@ the URL looks like cloud.
 | `events/event-group-multi-day.spec.ts` | Multi-day booking group: header pill, group page, position template across days, re-apply idempotency, apply a day's setup, cancel from a day, "All days" edit scope isolation, add a day (#341) |
 | `timecards/timecard-view.spec.ts` | Crew + admin timecard read path (Batch 6) |
 | `marketing/short-link-crud.spec.ts` | Short link create → delete (Batch 6) |
-| `inventory/lost-found-public.spec.ts` | Public `/e/{assetId}` found + not-found (Batch 6) |
+| `inventory/lost-found-public.spec.ts` | Public `/e/{assetId}` found + not-found + staff action bar vs anonymous (Batch 6) |
 | `smoke/public-directories.spec.ts` | `/crew`, `/artists`, `/events` render (Batch 6); public event show page newsletter + calendar |
 | `bands/band-payouts-queue.spec.ts` | Send signature request + mark paid from the queue (Batch 6) |
 | `auth/admin-route-guards.spec.ts` | Non-admin refused on the 9 sidebar `adminOnly` routes (Batch 7) |

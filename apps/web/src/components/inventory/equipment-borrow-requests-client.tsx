@@ -28,6 +28,7 @@ import {
 import { ListRow } from "@/components/list-row";
 import { PageHeader, PageTabs, StatusPill, type Tone } from "@/components/page-header";
 import { BorrowCourtesyDialog } from "@/components/inventory/borrow-courtesy-dialog";
+import { AvailabilityWarning, useShortages } from "@/components/inventory/availability-warning";
 import { EquipmentBorrowRequestForm } from "@/components/inventory/equipment-borrow-request-form";
 import { useSessionShell } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
@@ -45,12 +46,16 @@ import {
   borrowRequestTabHref,
   type BorrowRequestTabId,
 } from "@/lib/borrow-request-tabs";
+import { borrowStage, type BorrowStage } from "@/lib/borrow-loan-stage";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatDateTime, formatDateTimeRange, plural } from "@/lib/format";
 import { notify } from "@/lib/notify";
 
 type BorrowLine = {
+  lineKind?: "type" | "package";
+  typeId?: Id<"inventoryTypes">;
+  packageId?: Id<"inventoryPackages">;
   label: string;
   quantity: number;
 };
@@ -81,10 +86,33 @@ type BorrowRequest = {
   reviewedByUserName?: string;
   reviewedAt?: number;
   convertedEventId?: Id<"events">;
+  /** When the booked rental's pickup and return were completed, if they were. */
+  pickedUpAt?: number;
+  returnedAt?: number;
   createdAt: number;
 };
 
 type BorrowStatus = "submitted" | "approved" | "rejected" | "cancelled";
+
+const STAGE_LABELS: Record<BorrowStage, string> = {
+  submitted: "Pending review",
+  approved: "Approved",
+  rejected: "Not approved",
+  cancelled: "Cancelled",
+  picked_up: "Picked up",
+  returned: "Returned",
+  overdue: "Overdue",
+};
+
+const STAGE_TONES: Record<BorrowStage, Tone> = {
+  submitted: "amber",
+  approved: "emerald",
+  rejected: "rose",
+  cancelled: "neutral",
+  picked_up: "blue",
+  returned: "neutral",
+  overdue: "rose",
+};
 
 const STATUS_LABELS: Record<BorrowStatus, string> = {
   submitted: "Pending review",
@@ -93,20 +121,6 @@ const STATUS_LABELS: Record<BorrowStatus, string> = {
   cancelled: "Cancelled",
 };
 
-const STATUS_TONES: Record<BorrowStatus, Tone> = {
-  submitted: "amber",
-  approved: "emerald",
-  rejected: "rose",
-  cancelled: "neutral",
-};
-
-function statusLabel(status: string) {
-  return STATUS_LABELS[status as BorrowStatus] ?? status;
-}
-
-function statusTone(status: string): Tone {
-  return STATUS_TONES[status as BorrowStatus] ?? "neutral";
-}
 
 const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as BorrowStatus[]).map((value) => ({
   value,
@@ -227,8 +241,8 @@ function useRequestActions(): RequestActions {
 export function EquipmentBorrowRequestsClient() {
   const shell = useSessionShell();
   // Reviewing is Arbor-internal: an admin switched into (or previewing) an artist org borrows like the artist.
-  const canReview =
-    (shell?.viewer?.isAdmin ?? false) && shell?.activeOrganization?.organizationType === "arbor_internal";
+  const isArborStaff = shell?.activeOrganization?.organizationType === "arbor_internal";
+  const canReview = (shell?.viewer?.isAdmin ?? false) && isArborStaff;
   const searchParams = useSearchParams();
   const tab = borrowRequestTabFromParam(searchParams.get("tab"), canReview);
   const [formOpen, setFormOpen] = useState(false);
@@ -316,9 +330,14 @@ export function EquipmentBorrowRequestsClient() {
           ) : null}
 
           {tab === "review" ? (
-            <ReviewTab actions={actions} onOpen={openRequest} />
+            <ReviewTab actions={actions} onOpen={openRequest} canOpenEvents={isArborStaff} />
           ) : (
-            <MineTab actions={actions} onOpen={openRequest} onNew={() => setFormOpen(true)} />
+            <MineTab
+              actions={actions}
+              onOpen={openRequest}
+              onNew={() => setFormOpen(true)}
+              canOpenEvents={isArborStaff}
+            />
           )}
         </>
       )}
@@ -336,6 +355,7 @@ export function EquipmentBorrowRequestsClient() {
             key={panelRequest._id}
             request={panelRequest}
             canReview={canReview}
+            canOpenEvents={isArborStaff}
             isMine={detail?.isMine ?? false}
             actions={actions}
             onDone={closeRequest}
@@ -358,7 +378,15 @@ export function EquipmentBorrowRequestsClient() {
   );
 }
 
-function ReviewTab({ actions, onOpen }: { actions: RequestActions; onOpen: (request: BorrowRequest) => void }) {
+function ReviewTab({
+  actions,
+  onOpen,
+  canOpenEvents,
+}: {
+  actions: RequestActions;
+  onOpen: (request: BorrowRequest) => void;
+  canOpenEvents: boolean;
+}) {
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<FilterState>(REVIEW_DEFAULT_FILTERS);
   const [nowMs] = useState(() => Date.now());
@@ -421,6 +449,7 @@ function ReviewTab({ actions, onOpen }: { actions: RequestActions; onOpen: (requ
         rows={rows}
         showRequester
         canReview
+        canOpenEvents={canOpenEvents}
         actions={actions}
         onOpen={onOpen}
         summaryTestId="borrow-requests-review-summary"
@@ -457,10 +486,12 @@ function MineTab({
   actions,
   onOpen,
   onNew,
+  canOpenEvents,
 }: {
   actions: RequestActions;
   onOpen: (request: BorrowRequest) => void;
   onNew: () => void;
+  canOpenEvents: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<FilterState>({});
@@ -504,6 +535,7 @@ function MineTab({
       <RequestList
         rows={rows}
         canReview={false}
+        canOpenEvents={canOpenEvents}
         actions={actions}
         onOpen={onOpen}
         summaryTestId="borrow-requests-mine-summary"
@@ -550,6 +582,7 @@ function RequestList({
   rows,
   showRequester = false,
   canReview,
+  canOpenEvents,
   actions,
   onOpen,
   summaryTestId,
@@ -560,12 +593,15 @@ function RequestList({
   showRequester?: boolean;
   /** Rows offer approve / reject; otherwise they offer cancel on the viewer's own pending requests. */
   canReview: boolean;
+  /** Arbor staff can open the booked event; artists can't. */
+  canOpenEvents: boolean;
   actions: RequestActions;
   onOpen: (request: BorrowRequest) => void;
   summaryTestId: string;
   order: string;
   empty: React.ReactNode;
 }) {
+  const [nowMs] = useState(() => Date.now());
   if (rows === undefined) {
     return (
       <div className="space-y-2">
@@ -602,7 +638,7 @@ function RequestList({
                   actions={
                     <RowMenu label={`More for ${request.requestNumber}`}>
                       <DropdownMenuItem onSelect={() => onOpen(request)}>Open details</DropdownMenuItem>
-                      {request.convertedEventId ? (
+                      {canOpenEvents && request.convertedEventId ? (
                         <DropdownMenuItem asChild>
                           <Link href={`/dashboard/events/${request.convertedEventId}`}>View event</Link>
                         </DropdownMenuItem>
@@ -645,10 +681,10 @@ function RequestList({
                     {formatDate(request.endAt)}
                   </RowCell>
                   <StatusPill
-                    tone={statusTone(request.status)}
+                    tone={STAGE_TONES[borrowStage(request, nowMs)]}
                     className="hidden h-6 w-32 shrink-0 justify-center sm:inline-flex"
                   >
-                    {statusLabel(request.status)}
+                    {STAGE_LABELS[borrowStage(request, nowMs)]}
                   </StatusPill>
                 </ListRow>
               );
@@ -663,21 +699,34 @@ function RequestList({
 function RequestSheetBody({
   request,
   canReview,
+  canOpenEvents,
   isMine,
   actions,
   onDone,
 }: {
   request: BorrowRequest;
   canReview: boolean;
+  canOpenEvents: boolean;
   isMine: boolean;
   actions: RequestActions;
   /** Closes the panel; called only after an action succeeds. */
   onDone: () => void;
 }) {
   const [note, setNote] = useState("");
+  const [nowMs] = useState(() => Date.now());
+  const stage = borrowStage(request, nowMs);
   const [busy, setBusy] = useState<"approve" | "reject" | "cancel" | null>(null);
   const pendingReview = request.status === "submitted";
   const reviewable = canReview && pendingReview;
+  const shortages = useShortages(
+    reviewable ? { startAt: request.startAt, endAt: request.endAt } : null,
+    request.lines.map((line) => ({
+      lineKind: line.lineKind,
+      typeId: line.typeId,
+      packageId: line.packageId,
+      quantity: line.quantity,
+    })),
+  );
   const cancellable = isMine && pendingReview;
 
   async function run(kind: "approve" | "reject" | "cancel", action: () => Promise<boolean>) {
@@ -692,8 +741,8 @@ function RequestSheetBody({
       <DetailSheetHeader
         title={request.purpose}
         pill={
-          <StatusPill tone={statusTone(request.status)} className="h-6">
-            {statusLabel(request.status)}
+          <StatusPill tone={STAGE_TONES[stage]} className="h-6">
+            {STAGE_LABELS[stage]}
           </StatusPill>
         }
         description={`${request.requestNumber} · requested by ${request.requesterName} on ${formatDate(request.createdAt)}`}
@@ -711,6 +760,8 @@ function RequestSheetBody({
             <SheetField label="Artist">{request.requesterOrganizationName}</SheetField>
           ) : null}
           {request.notes ? <SheetField label="Notes">{request.notes}</SheetField> : null}
+          {request.pickedUpAt ? <SheetField label="Picked up">{formatDateTime(request.pickedUpAt)}</SheetField> : null}
+          {request.returnedAt ? <SheetField label="Returned">{formatDateTime(request.returnedAt)}</SheetField> : null}
         </SheetFields>
       </SheetSection>
 
@@ -727,6 +778,13 @@ function RequestSheetBody({
             ))}
           </ul>
         )}
+        {shortages.length > 0 ? (
+          <div className="mt-2 space-y-1" data-testid="borrow-request-availability">
+            {shortages.map((shortage) => (
+              <AvailabilityWarning key={shortage.typeId} shortage={shortage} showName />
+            ))}
+          </div>
+        ) : null}
       </SheetSection>
 
       <SheetSection title="Loan agreement">
@@ -762,13 +820,17 @@ function RequestSheetBody({
             {request.reviewNote ? <SheetField label="Note">{request.reviewNote}</SheetField> : null}
             {request.convertedEventId ? (
               <SheetField label="Booked as">
-                <Link
-                  href={`/dashboard/events/${request.convertedEventId}`}
-                  className="inline-flex items-center gap-1 underline-offset-4 hover:underline"
-                >
-                  Dry rental event
-                  <ArrowSquareOutIcon className="size-3" aria-hidden />
-                </Link>
+                {canOpenEvents ? (
+                  <Link
+                    href={`/dashboard/events/${request.convertedEventId}`}
+                    className="inline-flex items-center gap-1 underline-offset-4 hover:underline"
+                  >
+                    Dry rental event
+                    <ArrowSquareOutIcon className="size-3" aria-hidden />
+                  </Link>
+                ) : (
+                  "Will-call dry rental"
+                )}
               </SheetField>
             ) : null}
           </SheetFields>
