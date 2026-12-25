@@ -94,7 +94,7 @@ export function EmailPreviewButton({ source, message }: { source: EmailSource; m
                 <EnvelopeRow label="To">{preview.to}</EnvelopeRow>
                 {preview.cc.length > 0 ? <EnvelopeRow label="CC">{preview.cc.join(", ")}</EnvelopeRow> : null}
                 {preview.others.length > 0 ? (
-                  <EnvelopeRow label="Own copy">{preview.others.join(", ")}</EnvelopeRow>
+                  <EnvelopeRow label="Also to">{preview.others.join(", ")}</EnvelopeRow>
                 ) : null}
                 {preview.attachment ? <EnvelopeRow label="Attached">{preview.attachment}</EnvelopeRow> : null}
               </dl>
