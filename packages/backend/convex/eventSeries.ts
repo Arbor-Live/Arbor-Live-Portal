@@ -406,7 +406,10 @@ async function requireGroup(ctx: MutationCtx, id: Id<"eventSeries">) {
   return series;
 }
 
-/** For writes that carry fields `get` withholds: a limited copy sent back would erase them. */
+/**
+ * For writes to the group's templates and costs. `get` sends people who can't
+ * edit a copy without rates and notes, and saving that would erase them.
+ */
 async function requireGroupEdit(ctx: MutationCtx, group: Doc<"eventSeries">) {
   const user = await requireAuth(ctx);
   const days = await listOccurrencesForSeries(ctx, group._id);
@@ -460,6 +463,7 @@ export const regenerateFutureBlocks = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.regenerateFutureBlocks", async () => {
     const series = await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, series);
     assertValidReferenceIndex(args.fromOccurrenceIndex);
     const templates = args.blockTemplates ?? series.blockTemplates ?? undefined;
     if (!templates || templates.length === 0) {
@@ -491,6 +495,7 @@ export const importScheduleFromOccurrence = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.importScheduleFromOccurrence", async () => {
     const series = await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, series);
     const event = await requireGroupDay(ctx, args.id, args.eventId);
     const now = Date.now();
     const { blockTemplates = [] } = await captureDayTemplates(ctx, event, { schedule: true }, now);
@@ -573,6 +578,7 @@ export const importShiftsFromOccurrence = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.importShiftsFromOccurrence", async () => {
     const series = await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, series);
     const event = await requireGroupDay(ctx, args.id, args.eventId);
     const blockTemplates = series.blockTemplates ?? undefined;
     if (!blockTemplates || blockTemplates.length === 0) {
@@ -622,6 +628,7 @@ export const regenerateFuturePositions = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.regenerateFuturePositions", async () => {
     const series = await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, series);
     assertValidReferenceIndex(args.fromOccurrenceIndex);
     const templates = args.positionTemplates ?? series.positionTemplates ?? [];
     assertValidPositionTemplates(templates);
@@ -649,7 +656,7 @@ export const importPositionsFromOccurrence = mutation({
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.importPositionsFromOccurrence", async () => {
-    await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, await requireGroup(ctx, args.id));
     const event = await requireGroupDay(ctx, args.id, args.eventId);
     const now = Date.now();
     const { positionTemplates = [] } = await captureDayTemplates(

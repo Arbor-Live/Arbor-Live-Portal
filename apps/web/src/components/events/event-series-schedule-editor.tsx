@@ -46,6 +46,7 @@ type SeriesScheduleEditorProps = {
   onMessage: (message: string) => void;
   /** Reports unsaved edits (the group page marks the tab). */
   onDirtyChange?: (dirty: boolean) => void;
+  readOnly?: boolean;
 };
 
 function normalizeEventType(value: string | undefined) {
@@ -91,6 +92,7 @@ export function EventSeriesScheduleEditor({
   blockTemplates,
   occurrences,
   onMessage,
+  readOnly = false,
 }: SeriesScheduleEditorProps) {
   const regenerateBlocks = useMutation(api.eventSeries.regenerateFutureBlocks);
   const importSchedule = useMutation(api.eventSeries.importScheduleFromOccurrence);
@@ -289,7 +291,7 @@ export function EventSeriesScheduleEditor({
               setBlocksOverride(withStableBlockRefs(next));
               setBlocksDirty(true);
             }}
-            readOnly={false}
+            readOnly={readOnly}
             actsEditable={false}
             eventStartAt={anchorStartAt}
             acts={NO_ACTS}
@@ -351,16 +353,18 @@ export function EventSeriesScheduleEditor({
         </CardContent>
       </Card>
 
-      <FormSaveBar
-        tier="C"
-        saveStatus={form.saveStatus}
-        saveError={form.saveError}
-        isDirty={isDirty}
-        saveLabel="Save template & apply blocks"
-        onSave={() => void form.handleSubmit(onSaveTemplate)()}
-        onDiscard={handleDiscard}
-        onRetry={() => void form.handleSubmit(onSaveTemplate)()}
-      />
+      {readOnly ? null : (
+        <FormSaveBar
+          tier="C"
+          saveStatus={form.saveStatus}
+          saveError={form.saveError}
+          isDirty={isDirty}
+          saveLabel="Save template & apply blocks"
+          onSave={() => void form.handleSubmit(onSaveTemplate)()}
+          onDiscard={handleDiscard}
+          onRetry={() => void form.handleSubmit(onSaveTemplate)()}
+        />
+      )}
     </>
   );
 }

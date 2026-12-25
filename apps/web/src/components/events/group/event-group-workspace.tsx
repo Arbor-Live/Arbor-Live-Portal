@@ -204,6 +204,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
         eventType={series.eventType}
         rentalFulfillmentMode={series.rentalFulfillmentMode}
         blockTemplates={series.blockTemplates}
+        readOnly={!canEdit}
         occurrences={occurrences}
         onMessage={notify.success}
         onDirtyChange={dirtyHandlers["run-of-show"]}

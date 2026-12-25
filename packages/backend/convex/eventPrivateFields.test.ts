@@ -223,10 +223,6 @@ function expectNothingPrivate(result: unknown) {
   expect(JSON.stringify(result)).not.toContain(SECRET);
 }
 
-function expectNoNotes(result: unknown) {
-  expect([...deepKeys(result)]).not.toContain("notes");
-}
-
 describe("events.get for someone who can't edit the event", () => {
   test("refuses an artist org admin and a signed-out caller", async () => {
     const { t, eventId, bandAdmin } = await world();
@@ -393,8 +389,25 @@ describe("the group page", () => {
   });
 
   test("refuses writes that would erase what the reader wasn't sent", async () => {
-    const { t, seriesId, crew } = await world();
+    const { t, seriesId, eventId, crew } = await world();
     const crewApi = asUser(t, crew);
+    for (const importFrom of [
+      api.eventSeries.importScheduleFromOccurrence,
+      api.eventSeries.importShiftsFromOccurrence,
+      api.eventSeries.importPositionsFromOccurrence,
+    ]) {
+      await expect(crewApi.mutation(importFrom, { id: seriesId, eventId })).rejects.toThrow(
+        "do not have permission",
+      );
+    }
+    for (const apply of [
+      api.eventSeries.regenerateFutureBlocks,
+      api.eventSeries.regenerateFuturePositions,
+    ]) {
+      await expect(
+        crewApi.mutation(apply, { id: seriesId, scope: "all", fromOccurrenceIndex: 0 }),
+      ).rejects.toThrow("do not have permission");
+    }
     await expect(
       crewApi.mutation(api.eventSeries.updateSeriesCosts, { id: seriesId, budgetUsd: 1 }),
     ).rejects.toThrow("do not have permission");
@@ -503,6 +516,16 @@ describe("the other queries the event pages call", () => {
     const { t, eventId, crew, teammate, otherManager, manager, operations } = await world();
     await t.run(async (ctx) => {
       const event = (await ctx.db.get(eventId))!;
+      for (const user of [teammate, otherManager]) {
+        await ctx.db.insert("userAdminProfiles", {
+          userId: user._id,
+          status: "active",
+          verticals: ["Crew"],
+          disciplines: ["Sound"],
+          createdAt: START,
+          updatedAt: START,
+        });
+      }
       for (const [userId, notes] of [
         [teammate._id, "Leaving by 11"],
         [otherManager._id, SECRET],
@@ -533,29 +556,36 @@ describe("the other queries the event pages call", () => {
       expect((await notesSeenBy(user)).get(otherManager._id)).toBe(SECRET);
     }
 
-    const overview = await asUser(t, crew).query(api.eventCrewAvailability.listForAdminOverview, {
-      rangeStart: START - HOUR,
-      rangeEnd: START + HOUR,
-      unconfirmedOnly: false,
-    });
-    expect(overview).toHaveLength(1);
-    expectNoNotes(overview);
+    const overviewNotesSeenBy = async (user: typeof crew) => {
+      const [day] = await asUser(t, user).query(api.eventCrewAvailability.listForAdminOverview, {
+        rangeStart: START - HOUR,
+        rangeEnd: START + HOUR,
+        unconfirmedOnly: false,
+      });
+      return day?.responders.map((person) => person.notes ?? null).sort();
+    };
+    expect(await overviewNotesSeenBy(crew)).toEqual([null, null]);
+    expect(await overviewNotesSeenBy(operations)).toEqual(["Leaving by 11", SECRET]);
   });
 
   test("a quote can't be saved by someone who isn't sent the pay rates it bills from", async () => {
     const { t, invoiceId, manager } = await world();
+    const draft = {
+      issueDate: "2026-11-03",
+      managerUserId: manager._id,
+      managerName: manager.name,
+      equipmentPricingMode: "subsidized" as const,
+      crewRateMode: "normal" as const,
+      discountType: "amount" as const,
+      discountValue: 0,
+      lineItems: [],
+    };
+    const caller = asUser(t, manager);
     await expect(
-      asUser(t, manager).mutation(api.invoices.updateDraft, {
-        id: invoiceId,
-        issueDate: "2026-11-03",
-        managerUserId: manager._id,
-        managerName: manager.name,
-        equipmentPricingMode: "subsidized",
-        crewRateMode: "normal",
-        discountType: "amount",
-        discountValue: 0,
-        lineItems: [],
-      }),
+      caller.mutation(api.invoices.updateDraft, { id: invoiceId, ...draft }),
     ).rejects.toThrow("Only Operations and admins");
+    await expect(caller.mutation(api.invoices.createDraft, draft)).rejects.toThrow(
+      "Only Operations and admins",
+    );
   });
 });

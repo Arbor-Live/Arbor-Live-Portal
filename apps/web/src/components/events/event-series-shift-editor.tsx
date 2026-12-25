@@ -566,16 +566,18 @@ export function EventSeriesShiftEditor({
         </CardContent>
       </Card>
 
-      <FormSaveBar
-        tier="C"
-        saveStatus={form.saveStatus}
-        saveError={form.saveError}
-        isDirty={isDirty}
-        saveLabel="Save template & apply shifts"
-        onSave={() => void form.handleSubmit(onSaveTemplate)()}
-        onDiscard={handleDiscard}
-        onRetry={() => void form.handleSubmit(onSaveTemplate)()}
-      />
+      {readOnly ? null : (
+        <FormSaveBar
+          tier="C"
+          saveStatus={form.saveStatus}
+          saveError={form.saveError}
+          isDirty={isDirty}
+          saveLabel="Save template & apply shifts"
+          onSave={() => void form.handleSubmit(onSaveTemplate)()}
+          onDiscard={handleDiscard}
+          onRetry={() => void form.handleSubmit(onSaveTemplate)()}
+        />
+      )}
     </>
   );
 }

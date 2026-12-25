@@ -52,7 +52,8 @@ canonical description of the domain itself.
   days; everyone else sees it read-only, without the Budget tab. `invoices.get`
   answers only for people who can edit an event the invoice bills, and
   `invoices.listManagers` sends pay rates only to admins and Operations, who are
-  also the only ones who can save a quote (`invoices.updateDraft`). A crew
+  also the only ones who can save a quote from the editor. Shift notes are
+  printed on the event brief, which any Arbor member can open. A crew
   member's availability note ("Note for the scheduler") reaches people who can't
   edit the event only once its writer is on a shift.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band

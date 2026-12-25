@@ -7,6 +7,7 @@ import {
   hasOperationsAccess,
   requireArborInternalContext,
   requireAuth,
+  type AuthUser,
 } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
@@ -1508,6 +1509,17 @@ export const recordPublicQuoteView = mutation({
   },
 });
 
+/**
+ * Who may save a quote from the editor. It prices crew from the pay rates
+ * `listManagers` sends, and falls back to the default rate without them, so a
+ * save from anyone who doesn't get them would carry the wrong total.
+ */
+async function requireInvoiceEditor(ctx: MutationCtx, viewer: AuthUser) {
+  if (!(await hasOperationsAccess(ctx, viewer))) {
+    appError("INVOICE_EDIT_FORBIDDEN", "Only Operations and admins can edit invoices.");
+  }
+}
+
 export const createDraft = mutation({
   args: {
     issueDate: v.string(),
@@ -1537,9 +1549,10 @@ export const createDraft = mutation({
     lineItems: v.array(lineItemInput),
   },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.createDraft", async () => {
+    await requireInvoiceEditor(ctx, viewer);
     const publicApprovalToken = await generateUniquePublicApprovalToken(ctx);
     const normalizedTermsIds = normalizeTermsIds(args.termsIds);
     const totals = await computeTotals(
@@ -1647,11 +1660,7 @@ export const updateDraft = mutation({
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.updateDraft", async () => {
-    // Without pay rates (`listManagers`) the editor reprices crew at the default
-    // rate, so a save from anyone who doesn't get them would change the total.
-    if (!(await hasOperationsAccess(ctx, viewer))) {
-      appError("INVOICE_EDIT_FORBIDDEN", "Only Operations and admins can edit invoices.");
-    }
+    await requireInvoiceEditor(ctx, viewer);
     const existing = await ctx.db.get(args.id);
     if (!existing) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     const publicApprovalToken = existing.sourceEventRequestId
