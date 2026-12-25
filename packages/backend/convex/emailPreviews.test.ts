@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import type { FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { EMAIL_FROM } from "./email/constants";
 import { renderEmailHtml } from "./email/templates";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
@@ -33,11 +34,25 @@ async function arborStaff(t: Test) {
   return asUser(t, staff);
 }
 
+/** A $500 photographer: a quote with no lines can't be sent. */
+async function insertLine(ctx: MutationCtx, invoiceId: Id<"invoices">) {
+  await ctx.db.insert("invoiceLineItems", {
+    invoiceId,
+    section: "fee",
+    order: 0,
+    label: "Photographer",
+    quantity: 1,
+    rateUsd: 500,
+    amountUsd: 500,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+}
+
 /** A standalone $500 quote with a client and a live link, never sent. */
 async function seedQuote(t: Test, extra: Record<string, unknown> = {}) {
   const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-PREVW01", clientEmail: "jordan@client.test" });
   await t.run(async (ctx) => {
-    const now = Date.now();
     await ctx.db.patch(invoiceId, {
       clientContactName: "Jordan Client",
       publicApprovalToken: "preview-quote-token",
@@ -46,17 +61,7 @@ async function seedQuote(t: Test, extra: Record<string, unknown> = {}) {
       totalUsd: 500,
       ...extra,
     });
-    await ctx.db.insert("invoiceLineItems", {
-      invoiceId,
-      section: "fee",
-      order: 0,
-      label: "Photographer",
-      quantity: 1,
-      rateUsd: 500,
-      amountUsd: 500,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await insertLine(ctx, invoiceId);
   });
   return invoiceId;
 }
@@ -79,7 +84,8 @@ async function seedRequestQuote(t: Test) {
       submittedAt: now,
       linkedInvoiceId: invoiceId,
     });
-    await ctx.db.patch(invoiceId, { termsIds: [termsId], totalUsd: 500 });
+    await ctx.db.patch(invoiceId, { termsIds: [termsId], feesSubtotalUsd: 500, subtotalUsd: 500, totalUsd: 500 });
+    await insertLine(ctx, invoiceId);
   });
   return invoiceId;
 }
