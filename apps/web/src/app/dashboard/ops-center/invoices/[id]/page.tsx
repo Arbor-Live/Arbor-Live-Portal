@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { InvoiceEditor } from "@/components/financial/invoice-editor";
+import { OperationsOrAdminGuard } from "@/components/org-context-guard";
 import { api, type Id } from "@/lib/convex-api";
 import { fetchAuthQueryOrNull } from "@/lib/auth-server";
 
@@ -20,5 +21,9 @@ export default async function InvoiceEditPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  return <InvoiceEditor invoiceId={id as Id<"invoices">} />;
+  return (
+    <OperationsOrAdminGuard>
+      <InvoiceEditor invoiceId={id as Id<"invoices">} />
+    </OperationsOrAdminGuard>
+  );
 }

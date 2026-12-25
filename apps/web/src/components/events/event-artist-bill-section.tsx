@@ -75,7 +75,10 @@ function EventArtistBillPanel({
   const performers = useQuery(api.eventBands.listPerformersForEvent, { eventId });
   const riders = useQuery(api.bandRiders.listForEvent, { eventId });
   const eventDetail = useQuery(api.events.get, { id: eventId });
-  const invoiceId = eventDetail?.event.invoiceId ?? eventDetail?.series?.invoiceId;
+  // Only to import acts from the quote, which takes edit access.
+  const invoiceId = canEdit
+    ? (eventDetail?.event.invoiceId ?? eventDetail?.series?.invoiceId)
+    : undefined;
   const invoiceDetail = useQuery(
     api.invoices.get,
     invoiceId ? { id: invoiceId } : "skip",

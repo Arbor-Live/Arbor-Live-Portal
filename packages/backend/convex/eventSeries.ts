@@ -48,7 +48,8 @@ import {
 } from "./lib/eventGroupTemplates";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
-import { requireEventEditAccess } from "./lib/eventAccess";
+import { canEditEventGroupForUser, requireEventEditAccess } from "./lib/eventAccess";
+import { limitedSeries, limitedSeriesDay } from "./lib/eventViewer";
 import { syncCrewCostAfterStatusChange, syncEventCrewCostUsd } from "./lib/crewCost";
 import {
   detachInvoiceFromAdditionalLinks,
@@ -134,34 +135,35 @@ async function computeShiftStats(ctx: QueryCtx | MutationCtx, event: Doc<"events
   };
 }
 
-export const list = query({
-  args: {
-    status: v.optional(v.union(v.literal("active"), v.literal("paused"), v.literal("ended"))),
-  },
-  handler: async (ctx, args) => {
-    await requireAuth(ctx);
-    await requireArborInternalContext(ctx);
-    const rows = await ctx.db
-      .query("eventSeries")
-      .withIndex("by_createdAt")
-      .order("desc")
-      .take(200);
-    const filtered = args.status ? rows.filter((row) => row.status === args.status) : rows;
-    return filtered.sort((a, b) => b.createdAt - a.createdAt);
-  },
-});
-
+/**
+ * An event group with its days. People who can't edit it get
+ * `lib/eventViewer.ts`'s fields only, and no costs or invoice.
+ */
 export const get = query({
-  args: { id: v.id("eventSeries") },
+  args: {
+    id: v.id("eventSeries"),
+    /**
+     * The caller can draw the page without costs. A tab opened before they were
+     * withheld can't, so without this someone who can't edit gets `null`, which
+     * that tab shows as "not found".
+     */
+    allowLimited: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const series = await ctx.db.get(args.id);
     if (!series) return null;
     const occurrences = await listOccurrencesForSeries(ctx, args.id);
+    const canEdit = await canEditEventGroupForUser(ctx, user, series, occurrences);
+    if (!canEdit && !args.allowLimited) return null;
     const occurrencesWithStats = await Promise.all(
       occurrences.map(async (event) => {
+        const status = normalizeEventStatus(event.status);
         const shiftStats = await computeShiftStats(ctx, event);
+        if (!canEdit) {
+          return { ...limitedSeriesDay(event), status, ...shiftStats, costSummary: undefined };
+        }
         const crewUsd = event.crewCostUsd ?? 0;
         const bandsUsd = event.bandsCostUsd ?? 0;
         const externalUsd = event.externalRentalsCostUsd ?? 0;
@@ -169,7 +171,7 @@ export const get = query({
         const budgetCrewUsd = effectiveCrewUsd(event, series);
         return {
           ...event,
-          status: normalizeEventStatus(event.status),
+          status,
           ...shiftStats,
           costSummary: {
             crewUsd,
@@ -184,13 +186,21 @@ export const get = query({
       }),
     );
     const totalOccurrences = series.occurrenceCount ?? occurrences.length;
-    const costSummary = computeSeriesCostSummary(series, occurrences);
+    if (!canEdit) {
+      return {
+        canEdit,
+        series: limitedSeries(series),
+        occurrences: occurrencesWithStats,
+        totalOccurrences,
+      };
+    }
     const invoice = series.invoiceId ? await ctx.db.get(series.invoiceId) : null;
     return {
+      canEdit,
       series,
       occurrences: occurrencesWithStats,
       totalOccurrences,
-      costSummary,
+      costSummary: computeSeriesCostSummary(series, occurrences),
       invoiceNumber: invoice?.invoiceNumber,
       /** A void invoice bills nothing: the booking can get a new quote. */
       invoiceIsVoid: invoice?.status === "void",
@@ -396,6 +406,15 @@ async function requireGroup(ctx: MutationCtx, id: Id<"eventSeries">) {
   return series;
 }
 
+/** For writes that carry fields `get` withholds: a limited copy sent back would erase them. */
+async function requireGroupEdit(ctx: MutationCtx, group: Doc<"eventSeries">) {
+  const user = await requireAuth(ctx);
+  const days = await listOccurrencesForSeries(ctx, group._id);
+  if (!(await canEditEventGroupForUser(ctx, user, group, days))) {
+    appError("EVENT_EDIT_FORBIDDEN", "You do not have permission to edit this event.");
+  }
+}
+
 async function requireGroupDay(ctx: MutationCtx, id: Id<"eventSeries">, eventId: Id<"events">) {
   const event = await ctx.db.get(eventId);
   if (!event || event.seriesId !== id) {
@@ -507,6 +526,7 @@ export const regenerateFutureShifts = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("eventSeries.regenerateFutureShifts", async () => {
     const series = await requireGroup(ctx, args.id);
+    await requireGroupEdit(ctx, series);
     assertValidReferenceIndex(args.fromOccurrenceIndex);
     const blockTemplates = series.blockTemplates ?? [];
     const sent =
@@ -1053,6 +1073,7 @@ export const updateSeriesCosts = mutation({
     return await withReportableErrors("eventSeries.updateSeriesCosts", async () => {
     const series = await ctx.db.get(args.id);
     if (!series) appError("EVENT_SERIES_NOT_FOUND", "Event series not found.");
+    await requireGroupEdit(ctx, series);
     const now = Date.now();
     await ctx.db.patch(args.id, {
       budgetUsd: args.budgetUsd ?? series.budgetUsd,

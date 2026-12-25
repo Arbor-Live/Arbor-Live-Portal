@@ -67,6 +67,8 @@ type EventSeriesShiftEditorProps = {
   title?: string;
   description?: string;
   billableOccurrenceCount?: number;
+  /** For people who can't edit the group: the slots, without rates, notes or costs. */
+  readOnly?: boolean;
 };
 
 function normalizeEventType(value: string | undefined) {
@@ -114,6 +116,7 @@ export function EventSeriesShiftEditor({
   description,
   billableOccurrenceCount = 1,
   embedded = false,
+  readOnly = false,
 }: EventSeriesShiftEditorProps) {
   const cardClassName = embedded ? EMBEDDED_CARD : undefined;
   const cardTitle = title ?? (kind === "multi_day" ? "Booking crew template" : "Series crew shift template");
@@ -348,66 +351,68 @@ export function EventSeriesShiftEditor({
           <p className="text-sm text-muted-foreground">{cardDescription}</p>
         </CardHeader>
         <CardContent className="space-y-4">
-          <Form {...form}>
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="space-y-1">
-                <Label>Default hourly rate</Label>
-                <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm font-medium">
-                  {defaultHourlyRateUsd !== undefined
-                    ? `${formatUsd(defaultHourlyRateUsd)}/hr`
-                    : "Not set"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Average of Normal and Lead rates from{" "}
-                  <Link href="/dashboard/users/crew-rates" className="underline underline-offset-2">
-                    Crew Rates
-                  </Link>
-                  . Used for empty shifts without a per-shift rate.
-                </p>
+          {readOnly ? null : (
+            <Form {...form}>
+              <div className="grid gap-3 md:grid-cols-3">
+                <div className="space-y-1">
+                  <Label>Default hourly rate</Label>
+                  <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm font-medium">
+                    {defaultHourlyRateUsd !== undefined
+                      ? `${formatUsd(defaultHourlyRateUsd)}/hr`
+                      : "Not set"}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Average of Normal and Lead rates from{" "}
+                    <Link href="/dashboard/users/crew-rates" className="underline underline-offset-2">
+                      Crew Rates
+                    </Link>
+                    . Used for empty shifts without a per-shift rate.
+                  </p>
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <Label>
+                    Estimated template crew cost
+                    {billableOccurrenceCount > 1
+                      ? ` (${billableOccurrenceCount} ${groupDayNoun(kind, true)})`
+                      : ` (per ${groupDayNoun(kind)})`}
+                  </Label>
+                  <p className="rounded-md border bg-muted/30 px-3 py-2 text-lg font-semibold">
+                    {formatUsd(estimatedSeriesTotal)}
+                    {billableOccurrenceCount > 1 ? (
+                      <span className="ml-2 text-sm font-normal text-muted-foreground">
+                        ({formatUsd(estimatedPerOccurrence)} × {billableOccurrenceCount})
+                      </span>
+                    ) : null}
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1 md:col-span-2">
-                <Label>
-                  Estimated template crew cost
-                  {billableOccurrenceCount > 1
-                    ? ` (${billableOccurrenceCount} ${groupDayNoun(kind, true)})`
-                    : ` (per ${groupDayNoun(kind)})`}
-                </Label>
-                <p className="rounded-md border bg-muted/30 px-3 py-2 text-lg font-semibold">
-                  {formatUsd(estimatedSeriesTotal)}
-                  {billableOccurrenceCount > 1 ? (
-                    <span className="ml-2 text-sm font-normal text-muted-foreground">
-                      ({formatUsd(estimatedPerOccurrence)} × {billableOccurrenceCount})
-                    </span>
-                  ) : null}
-                </p>
-              </div>
-            </div>
 
-            <div className="mt-4 grid gap-3 md:grid-cols-2">
-              <div className="space-y-1">
-                <Label>Import open crew slots from {groupDayNoun(kind)}</Label>
-                <SearchableSelect
-                  value={form.watch("importOccurrenceId")}
-                  onChange={(value) =>
-                    form.setValue("importOccurrenceId", value, { shouldDirty: true })
-                  }
-                  options={occurrenceOptions}
-                  placeholder={`Select ${groupDayNoun(kind)}...`}
-                  emptyLabel={`Select ${groupDayNoun(kind)}`}
-                />
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <div className="space-y-1">
+                  <Label>Import open crew slots from {groupDayNoun(kind)}</Label>
+                  <SearchableSelect
+                    value={form.watch("importOccurrenceId")}
+                    onChange={(value) =>
+                      form.setValue("importOccurrenceId", value, { shouldDirty: true })
+                    }
+                    options={occurrenceOptions}
+                    placeholder={`Select ${groupDayNoun(kind)}...`}
+                    emptyLabel={`Select ${groupDayNoun(kind)}`}
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={form.saveStatus === "saving"}
+                    onClick={() => void handleImportFromOccurrence()}
+                  >
+                    Import into template
+                  </Button>
+                </div>
               </div>
-              <div className="flex items-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={form.saveStatus === "saving"}
-                  onClick={() => void handleImportFromOccurrence()}
-                >
-                  Import into template
-                </Button>
-              </div>
-            </div>
-          </Form>
+            </Form>
+          )}
 
           {blockOptions.length === 0 ? (
             <p className="text-sm text-status-amber-700">
@@ -453,14 +458,16 @@ export function EventSeriesShiftEditor({
                         <p className="text-sm font-medium">
                           {block.label} ({block.blockType})
                         </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => addShiftForBlock(block.index)}
-                        >
-                          Add empty shift
-                        </Button>
+                        {readOnly ? null : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => addShiftForBlock(block.index)}
+                          >
+                            Add empty shift
+                          </Button>
+                        )}
                       </div>
                       {blockShifts.length ? (
                         blockShifts.map((shift) => (
@@ -484,25 +491,29 @@ export function EventSeriesShiftEditor({
                               value={formatOffsetHours(shift.offsetMs)}
                               aria-label="Shift offset"
                             />
-                            <Input
-                              value={shift.estimatedHourlyRateUsd}
-                              onChange={(event) =>
-                                updateShift(shift.clientId, { estimatedHourlyRateUsd: event.target.value })
-                              }
-                              placeholder={defaultRatePlaceholder}
-                            />
-                            <Input
-                              value={shift.notes}
-                              onChange={(event) => updateShift(shift.clientId, { notes: event.target.value })}
-                              placeholder="Notes"
-                            />
-                            <Button
-                              type="button"
-                              variant="outline"
-                              onClick={() => removeShift(shift.clientId)}
-                            >
-                              Remove
-                            </Button>
+                            {readOnly ? null : (
+                              <>
+                                <Input
+                                  value={shift.estimatedHourlyRateUsd}
+                                  onChange={(event) =>
+                                    updateShift(shift.clientId, { estimatedHourlyRateUsd: event.target.value })
+                                  }
+                                  placeholder={defaultRatePlaceholder}
+                                />
+                                <Input
+                                  value={shift.notes}
+                                  onChange={(event) => updateShift(shift.clientId, { notes: event.target.value })}
+                                  placeholder="Notes"
+                                />
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  onClick={() => removeShift(shift.clientId)}
+                                >
+                                  Remove
+                                </Button>
+                              </>
+                            )}
                           </div>
                         ))
                       ) : (
@@ -515,39 +526,43 @@ export function EventSeriesShiftEditor({
             </>
           )}
 
-          <Form {...form}>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="min-w-0 flex-1">
-                <GroupApplyScopeFields
-                  idPrefix="series-crew"
-                  kind={kind}
-                  days={occurrences}
-                  scope={form.watch("applyScope")}
-                  dayIndex={form.watch("fromOccurrenceIndex")}
-                  onScopeChange={(value) => form.setValue("applyScope", value, { shouldDirty: true })}
-                  onDayIndexChange={(value) =>
-                    form.setValue("fromOccurrenceIndex", value, { shouldDirty: true })
-                  }
-                />
-              </div>
-              <div className="flex items-end">
-                <Button
-                  type="button"
-                  disabled={form.saveStatus === "saving"}
-                  onClick={() => void form.handleSubmit(onSaveTemplate)()}
-                >
-                  Save template &amp; apply shifts
-                </Button>
-              </div>
-            </div>
-          </Form>
-          <p className="text-xs text-muted-foreground">
-            Applying syncs the Run of Show sections on each selected {groupDayNoun(kind)}, then
-            replaces its open crew slots from this template. Assigned crew stay on their sections.
-          </p>
-          {form.saveError ? (
-            <p className="text-sm text-destructive">{form.saveError}</p>
-          ) : null}
+          {readOnly ? null : (
+            <>
+              <Form {...form}>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="min-w-0 flex-1">
+                    <GroupApplyScopeFields
+                      idPrefix="series-crew"
+                      kind={kind}
+                      days={occurrences}
+                      scope={form.watch("applyScope")}
+                      dayIndex={form.watch("fromOccurrenceIndex")}
+                      onScopeChange={(value) => form.setValue("applyScope", value, { shouldDirty: true })}
+                      onDayIndexChange={(value) =>
+                        form.setValue("fromOccurrenceIndex", value, { shouldDirty: true })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <Button
+                      type="button"
+                      disabled={form.saveStatus === "saving"}
+                      onClick={() => void form.handleSubmit(onSaveTemplate)()}
+                    >
+                      Save template &amp; apply shifts
+                    </Button>
+                  </div>
+                </div>
+              </Form>
+              <p className="text-xs text-muted-foreground">
+                Applying syncs the Run of Show sections on each selected {groupDayNoun(kind)}, then
+                replaces its open crew slots from this template. Assigned crew stay on their sections.
+              </p>
+              {form.saveError ? (
+                <p className="text-sm text-destructive">{form.saveError}</p>
+              ) : null}
+            </>
+          )}
         </CardContent>
       </Card>
 

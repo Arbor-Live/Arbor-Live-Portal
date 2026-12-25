@@ -2,6 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { getUserId, hasOperationsAccess, requireAuth, type AuthUser } from "./auth";
 import { appError } from "./errors";
+import { listEventsLinkedToInvoice } from "./invoiceEvents";
 
 export function isEventLead(
   userId: string,
@@ -32,6 +33,32 @@ export async function canEditEvent(
 ): Promise<boolean> {
   const user = await requireAuth(ctx);
   return await canEditEventForUser(ctx, user, event);
+}
+
+type EventLeads = Parameters<typeof isEventLead>[1];
+
+/** A group (series or multi-day booking) is open to whoever may edit it or any of its days. */
+export async function canEditEventGroupForUser(
+  ctx: QueryCtx | MutationCtx,
+  user: AuthUser,
+  group: EventLeads,
+  days: readonly EventLeads[],
+): Promise<boolean> {
+  const userId = getUserId(user);
+  if (userId && [group, ...days].some((row) => isEventLead(userId, row))) return true;
+  return await hasOperationsAccess(ctx, user);
+}
+
+/** An invoice's figures are open to whoever may edit an event it bills. */
+export async function canSeeInvoiceForUser(
+  ctx: QueryCtx | MutationCtx,
+  user: AuthUser,
+  invoiceId: Id<"invoices">,
+): Promise<boolean> {
+  if (await hasOperationsAccess(ctx, user)) return true;
+  const userId = getUserId(user);
+  const events = await listEventsLinkedToInvoice(ctx, invoiceId);
+  return events.some((event) => isEventLead(userId, event));
 }
 
 export async function requireEventEditAccess(ctx: QueryCtx | MutationCtx, eventId: Id<"events">) {

@@ -117,7 +117,7 @@ export function EventGroupBudgetTab({
     [invoices],
   );
 
-  if (!data || !series) return null;
+  if (!data?.costSummary || !series) return null;
   const { costSummary } = data;
   const multiDay = kind === "multi_day";
   const noun = groupDayNoun(kind);
@@ -126,7 +126,7 @@ export function EventGroupBudgetTab({
   // A void invoice bills nothing, so the booking can get a new quote.
   const hasLiveInvoice = Boolean(series.invoiceId) && !(multiDay && data.invoiceIsVoid);
   const quoteStart = bookingQuoteStart(data.occurrences, series.invoiceId);
-  // Admins and Operations edit every event; a booking's quote covers all its days.
+  // Admins and Operations edit every event, and work on its invoice.
   const canCreateQuote = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
 
   const onSaveCosts = costsForm.submitMutation(async (values) => {
@@ -247,7 +247,7 @@ export function EventGroupBudgetTab({
             <div className="flex flex-wrap items-end gap-2">
               <Button
                 type="button"
-                disabled={!viewer?.userId}
+                disabled={!canCreateQuote}
                 onClick={() => {
                   const userId = viewer?.userId;
                   if (!userId) return;

@@ -88,7 +88,7 @@ function shiftDraftFromRow(row: ShiftRow): ShiftDraft {
     personName: row.personName ?? "",
     startsAt: toLocalDateTimeInput(row.startsAt),
     endsAt: toLocalDateTimeInput(row.endsAt),
-    postedToExpense: row.postedToExpense,
+    postedToExpense: row.postedToExpense === true,
     notes: row.notes ?? "",
     timesOverridden: row.timesOverridden === true,
   };
@@ -149,7 +149,12 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   // Hashing switching on or off rewrites the schedule in one write: it deletes
   // every booking, or takes over the section. Nothing in the draft survives that,
   // so the flip reloads the schedule rather than trying to merge it.
-  const scheduleKey = eventData?.event ? `${eventData.event._id}:${hydrationToken}:${isHash}` : null;
+  // Gaining edit access reloads it too: the read-only copy has no shift notes, and
+  // saving that copy would erase them.
+  const canEdit = eventData?.canEdit ?? false;
+  const scheduleKey = eventData?.event
+    ? `${eventData.event._id}:${hydrationToken}:${isHash}:${canEdit}`
+    : null;
 
   const linkedInvoiceIdForLookup = (draft.invoiceId || eventData?.event.invoiceId) as
     | Id<"invoices">
@@ -158,7 +163,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   // Loaded on every tab: the global save bar resolves the primary host from it.
   const linkedInvoiceDetail = useQuery(
     api.invoices.get,
-    linkedInvoiceIdForLookup ? { id: linkedInvoiceIdForLookup } : "skip",
+    canEdit && linkedInvoiceIdForLookup ? { id: linkedInvoiceIdForLookup } : "skip",
   );
   const linkedInvoice = linkedInvoiceDetail?.invoice ?? null;
 
@@ -320,7 +325,6 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     : draft.hostGroupId;
 
   const seriesMeta = eventData?.series ?? null;
-  const canEdit = eventData?.canEdit ?? false;
   const readOnly = eventData !== undefined && !canEdit;
   // Crew who can't edit get their own shift first; a hash's crew work from its runner.
   const askedForMyShift =

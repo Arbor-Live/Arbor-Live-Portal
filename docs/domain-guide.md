@@ -44,6 +44,14 @@ canonical description of the domain itself.
   already shows every Arbor user, and the crew by section (names and roles
   only). The staff form moves under a collapsed "Event details". Editors, hash
   events and cancelled events are unchanged; trainees are never listed.
+- People who can't edit an event don't receive its money or private notes:
+  `events.get` and `eventSeries.get` send them only the fields listed in
+  `lib/eventViewer.ts` (no pay rates, shift notes, costs, budgets, expense
+  reports or invoice summaries). Add a field there when a crew screen needs it.
+  A group (series or booking) is open in full to anyone who can edit one of its
+  days; everyone else sees it read-only, without the Budget tab. `invoices.get`
+  answers only for people who can edit an event the invoice bills, and
+  `invoices.listManagers` sends pay rates only to admins and Operations.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.

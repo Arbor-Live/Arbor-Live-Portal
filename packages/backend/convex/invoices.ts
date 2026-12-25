@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { requireArborInternalContext, requireAuth, findAuthUsersByIds } from "./lib/auth";
+import {
+  findAuthUsersByIds,
+  hasOperationsAccess,
+  requireArborInternalContext,
+  requireAuth,
+} from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
 import { isAlumniStatus, resolveUserStatus } from "./lib/userStatus";
@@ -15,7 +20,7 @@ import {
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
-import { requireEventEditAccess } from "./lib/eventAccess";
+import { canSeeInvoiceForUser, requireEventEditAccess } from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
@@ -1071,17 +1076,23 @@ async function patchTotalsFromStoredLines(ctx: MutationCtx, invoice: Doc<"invoic
   });
 }
 
+/**
+ * Assignable staff for every people picker. Pay rates come only for admins and
+ * Operations, who bill crew from them in the invoice editor.
+ */
 export const listManagers = query({
   args: {},
   handler: async (ctx) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     const orgContext = await requireArborInternalContext(ctx);
     const orgUserIds = await loadActiveOrgMemberUserIds(ctx, orgContext.organizationId);
     const userByKey = await findAuthUsersByIds(ctx, [...orgUserIds]);
     // Arbor staff quoting events need per-person Normal/Lead/Custom rates so
     // assigned leads bill at lead rate on the invoice (not only global Normal).
     const settings = await loadInvoiceCrewRateSettings(ctx);
-    const rateRows = await loadCompensationRatesByUserIds(ctx, orgUserIds);
+    const rateRows = (await hasOperationsAccess(ctx, user))
+      ? await loadCompensationRatesByUserIds(ctx, orgUserIds)
+      : [];
     const rateByUserId = new Map(
       rateRows.map((rate) => [
         rate.userId,
@@ -1274,10 +1285,11 @@ export const list = query({
 export const get = query({
   args: { id: v.id("invoices") },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
-    if (!invoice) return null;
+    // Null, not an error: the event page of a crew member's open tab asks for this.
+    if (!invoice || !(await canSeeInvoiceForUser(ctx, user, args.id))) return null;
     const lineItems = await ctx.db
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.id))
