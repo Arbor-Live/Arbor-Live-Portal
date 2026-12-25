@@ -39,6 +39,11 @@ export type InvoiceCrewRow = {
   people?: string;
   /** Billed $/hr for this row (assignee rate, open-slot default, or manual). */
   rateUsd?: string;
+  /**
+   * "event": built from a linked schedule, and rebuilt whenever it is read.
+   * "manual": added by hand on a linked quote. Unset: typed into a quote that
+   * has no event yet.
+   */
   source?: "event" | "manual";
   userId?: string;
   /** Assignee compensation mode — used for Lead tagging / rate resolution. */
@@ -391,12 +396,25 @@ export function buildCrewRowsFromLinkedEvent(
   return buildCrewRowsFromSlots(slots, sectionOrder, options);
 }
 
+/**
+ * The crew rows after reading a linked schedule: its rows, then every row no
+ * schedule produced. Those were added by hand, including rows typed before
+ * the quote had an event, and stay on the quote as extra hours.
+ */
 export function mergeEventCrewWithManualRows(
   eventRows: InvoiceCrewRow[],
   currentRows: InvoiceCrewRow[],
 ): InvoiceCrewRow[] {
-  const manualRows = currentRows.filter((row) => row.source === "manual");
-  return [...eventRows, ...manualRows];
+  const handRows = currentRows
+    .filter((row) => row.source !== "event")
+    .map((row) => (row.source === "manual" ? row : { ...row, source: "manual" as const }));
+  return [...eventRows, ...handRows];
+}
+
+/** The rows left when a quote loses its schedule: the hand-added ones. */
+export function withoutScheduleCrewRows<Row extends Pick<InvoiceCrewRow, "source">>(rows: Row[]): Row[] {
+  const kept = rows.filter((row) => row.source !== "event");
+  return kept.length === rows.length ? rows : kept;
 }
 
 export function buildInvoiceCrewRowsFromShiftTemplateDrafts(args: {

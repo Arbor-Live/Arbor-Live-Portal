@@ -12,6 +12,7 @@ import {
   buildInvoiceCrewRowsFromShiftTemplateDrafts,
   applyCrewDayRates,
   mergeEventCrewWithManualRows,
+  withoutScheduleCrewRows,
   type CrewAssigneeRate,
   type CrewOtherShift,
   type InvoiceCrewRow,
@@ -72,9 +73,16 @@ export type ApprovedChange = {
 export function useInvoiceDraft({
   invoiceId,
   initialIssueDate,
+  savePrefill = false,
 }: {
   invoiceId?: Id<"invoices">;
   initialIssueDate?: string;
+  /**
+   * The quote was just created from an event or series and has no lines of its
+   * own yet: save the lines the link fills in once they are ready, so the
+   * quote lists and sends with what the editor shows.
+   */
+  savePrefill?: boolean;
 }) {
   const router = useRouter();
   const { confirm } = useAppDialog();
@@ -107,6 +115,7 @@ export function useInvoiceDraft({
   const savedCrewSnapshotRef = useRef<CrewRow[]>([]);
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
+  const prefillSavedRef = useRef(false);
 
   const {
     managerList,
@@ -135,6 +144,12 @@ export function useInvoiceDraft({
     lines,
   });
 
+  // Null until the linked event has loaded (or while a new quote has none to load).
+  const linkedDayIds = useMemo(
+    () =>
+      linkedEvent === undefined ? null : new Set<string>(linkedDayEvents.map((day) => day._id)),
+    [linkedDayEvents, linkedEvent],
+  );
   const primaryLinkedEventIds = new Set<string>(linkedDayEvents.map((day) => day._id));
   if (linkedEvent?._id) primaryLinkedEventIds.add(linkedEvent._id);
   const otherLinkedEvents = (invoiceData?.additionallyLinkedEvents ?? []).filter(
@@ -280,11 +295,12 @@ export function useInvoiceDraft({
 
   useEffect(() => {
     if (!activeInvoiceId || !linkedEvent || linkedSeries) return;
-    const hydrateKey = `${activeInvoiceId}:${crewRatesByUserId.size}:${defaultCrewHourlyRateUsd}`;
-    if (crewBucketsHydratedInvoiceRef.current === hydrateKey) return;
-
     const days = linkedEvent.linkedEvents ?? [];
     const dayIds = days.length > 0 ? days.map((day) => day._id) : [linkedEvent._id];
+    // The days are part of the key: linking or unlinking one re-reads the schedule.
+    const hydrateKey = `${activeInvoiceId}:${dayIds.join(",")}:${crewRatesByUserId.size}:${defaultCrewHourlyRateUsd}`;
+    if (crewBucketsHydratedInvoiceRef.current === hydrateKey) return;
+
     const blocksByEvent = new Map<string, typeof linkedEvent.blocks>();
     const shiftsByEvent = new Map<string, typeof linkedEvent.shifts>();
     for (const block of linkedEvent.blocks) {
@@ -445,7 +461,7 @@ export function useInvoiceDraft({
       ...(row.memberCount && row.performanceHours
         ? { people: row.memberCount.toString(), hours: row.performanceHours.toString() }
         : {}),
-      ...(row.crewSource === "manual" ? { source: "manual" as const } : {}),
+      ...(row.crewSource ? { source: row.crewSource } : {}),
     }));
     const savedCustomRate =
       invoice.crewRateMode === "custom"
@@ -549,9 +565,40 @@ export function useInvoiceDraft({
     }
 
     if (savedCrewSnapshotRef.current.length) {
-      setCrewRows(savedCrewSnapshotRef.current);
+      // On a series quote, a saved line that isn't hand-added came from the
+      // template (older saves left it unmarked), so the template replaces it.
+      // On an unlinked quote, unmarked lines were typed in and stay as they are.
+      const fromTemplate = Boolean(linkedSeries);
+      setCrewRows(
+        savedCrewSnapshotRef.current.map((row) =>
+          fromTemplate && !row.source ? { ...row, source: "event" as const } : row,
+        ),
+      );
     }
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
+
+  /**
+   * An event came off the quote in the editor. Schedule crew lines follow the
+   * linked days, so the last day takes them with it. Its artist lines go too
+   * while other days remain (they'd otherwise bill on a remaining day); with
+   * no day left they stay on the quote as plain lines.
+   */
+  const forgetLinkedDay = useCallback(
+    (eventId: Id<"events">, isLastDay: boolean) => {
+      crewRowsByEventRef.current.delete(eventId);
+      crewBucketsHydratedInvoiceRef.current = null;
+      if (isLastDay) setCrewRows(withoutScheduleCrewRows);
+      setSection("artists", (rows) => {
+        if (!rows.some((row) => row.eventId === eventId)) return rows;
+        return isLastDay
+          ? rows.map((row) =>
+              row.eventId === eventId ? { ...row, eventId: undefined, needId: undefined } : row,
+            )
+          : rows.filter((row) => row.eventId !== eventId);
+      });
+    },
+    [setCrewRows, setSection],
+  );
 
   useEffect(() => {
     if (!invoiceFieldsHydrated) return;
@@ -635,6 +682,7 @@ export function useInvoiceDraft({
         return type ? `${type.name} · ${type.model}` : undefined;
       },
       singleDayEventId: linkedDayEvents.length === 1 ? linkedDayEvents[0]!._id : undefined,
+      linkedDayIds: linkedDayIds ?? undefined,
       crewRateMode: fields.crewRateMode,
       customCrewRateUsd: fields.customCrewRateUsd,
       settings,
@@ -959,6 +1007,20 @@ export function useInvoiceDraft({
     return true;
   }
 
+  useEffect(() => {
+    if (!savePrefill || prefillSavedRef.current) return;
+    if (!activeInvoiceId || !invoiceFieldsHydrated || !editorBaselineReady || saving) return;
+    const timer = window.setTimeout(() => {
+      prefillSavedRef.current = true;
+      void persistDraft().then((saved) => {
+        // The flag has done its job: a reload shouldn't save again.
+        if (saved) router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft is recreated each render; this runs once when the baseline is ready
+  }, [savePrefill, activeInvoiceId, invoiceFieldsHydrated, editorBaselineReady, saving]);
+
   const { autosaveEnabled } = useInvoiceDraftAutosave({
     invoiceData,
     persistDraft,
@@ -1009,6 +1071,7 @@ export function useInvoiceDraft({
     handleEventCrewRowsChange,
     handleSeriesShiftDraftsChange,
     invalidateCrewBuckets,
+    forgetLinkedDay,
     dueDateTouched,
     setDueDateTouched,
     adoptSavedDueDate,

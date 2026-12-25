@@ -25,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import type { SearchableSelectOption } from "@/components/inventory/searchable-select";
+import { CreateQuoteButton } from "@/components/events/create-quote-button";
 import { EventLinkedInvoicesField } from "@/components/events/event-linked-invoices-field";
 import { formatDateTime, formatHours, formatUsd } from "@/lib/format";
 import {
@@ -111,6 +112,7 @@ export function BillingTab() {
     readOnly,
     canEdit,
     isAdmin,
+    dirty,
     seriesMeta: groupMeta,
     linkedInvoice,
     effectivePrimaryHostGroupId,
@@ -201,6 +203,10 @@ export function BillingTab() {
       }
     : null;
   const hasInvoice = Boolean(draft.invoiceId) || draft.additionalInvoiceIds.length > 0;
+  // A recurring series shares one invoice, created from the series page.
+  const canCreateQuote =
+    canEdit && !readOnly && !seriesMeta && !draft.invoiceId && !eventData?.event.invoiceId;
+  const hasUnsavedEdits = dirty.size > 0;
   const costLabel = seriesMeta ? "Total series cost (projected)" : "Total event cost";
 
   function costField(key: keyof Pick<EventDraft, "externalRentalsCostUsd" | "otherCostUsd">) {
@@ -236,8 +242,8 @@ export function BillingTab() {
               </p>
             ) : (
               <p data-testid="event-linked-invoice-missing">
-                No invoice linked. That&apos;s expected for internal events; link one below to track
-                billed vs. cost margin.
+                No invoice linked. That&apos;s expected for internal events; create or link one below
+                to track billed vs. cost margin.
               </p>
             )}
           </div>
@@ -253,7 +259,17 @@ export function BillingTab() {
         </CardHeader>
         <CardContent className="space-y-4">
           <Field label="Linked invoices" icon={ReceiptIcon}>
+            {canCreateQuote ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <CreateQuoteButton eventId={eventId} disabled={hasUnsavedEdits} />
+                {hasUnsavedEdits ? (
+                  <span className="text-xs text-muted-foreground">Save your changes first.</span>
+                ) : null}
+              </div>
+            ) : null}
             <EventLinkedInvoicesField
+              eventId={eventId}
+              eventTitle={draft.title}
               primaryInvoiceId={draft.invoiceId}
               additionalInvoiceIds={draft.additionalInvoiceIds}
               options={invoiceOptions}

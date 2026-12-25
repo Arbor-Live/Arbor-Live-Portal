@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ARTIST_TBD_VALUE } from "@/components/bands/artist-select";
 import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
+import type { Id } from "@/lib/convex-api";
 import {
   adoptServerArtistChanges,
+  buildInvoiceLineItems,
   crewLineRateUsd,
+  emptyDraftLines,
   layoutArtistBill,
   type ArtistRow,
   type ServerArtistLines,
@@ -116,5 +119,47 @@ describe("crewLineRateUsd with day rates", () => {
     const dt = applyCrewDayRates(row("past_regular", "22"), true);
     expect(dt.label).toContain("· DT after 8 hrs");
     expect(crewLineRateUsd(dt, "normal", "", settings)).toBe(44);
+  });
+});
+
+describe("buildInvoiceLineItems", () => {
+  const context = {
+    packageNameById: () => undefined,
+    typeLabelById: () => undefined,
+    crewRateMode: "normal" as const,
+    customCrewRateUsd: "",
+    settings: { crewNormalRateUsd: 20 },
+  };
+
+  it("saves where each crew line came from, so a reload can tell them apart", () => {
+    const lines = {
+      ...emptyDraftLines(),
+      crewRows: [
+        { label: "Setup — Sound (Open slot)", quantity: "3", source: "event" as const },
+        { label: "Late strike", quantity: "2", source: "manual" as const },
+        { label: "Stage manager", quantity: "4" },
+      ],
+    };
+    expect(buildInvoiceLineItems(lines, context).map((line) => line.crewSource)).toEqual([
+      "event",
+      "manual",
+      undefined,
+    ]);
+  });
+
+  it("saves an artist line as a plain line once its day left the quote", () => {
+    const friday = "event-friday" as Id<"events">;
+    const lines = {
+      ...emptyDraftLines(),
+      artists: [
+        row({ label: "The Foos", organizationId: "org-a", rateUsd: "100", eventId: friday, needId: "n1" }),
+        row({ label: "The Bars", organizationId: "org-b", rateUsd: "100", eventId: "event-saturday", needId: "n2" }),
+      ],
+    };
+    const saved = buildInvoiceLineItems(lines, { ...context, linkedDayIds: new Set([friday]) });
+    expect(saved.map((line) => [line.label, line.eventId, line.needId])).toEqual([
+      ["The Foos", friday, "n1"],
+      ["The Bars", undefined, undefined],
+    ]);
   });
 });

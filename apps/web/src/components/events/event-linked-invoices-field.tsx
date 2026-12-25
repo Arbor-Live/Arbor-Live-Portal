@@ -1,46 +1,79 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import { useConvex } from "convex/react";
 import { TrashIcon } from "@phosphor-icons/react";
+import { api, type Id } from "@/lib/convex-api";
+import { useBookingLinkPrompt } from "@/components/events/booking-link-prompt";
 import { Button } from "@/components/ui/button";
 import {
   SearchableSelect,
   type SearchableSelectOption,
 } from "@/components/inventory/searchable-select";
+import { getConvexErrorMessage } from "@/lib/convex-error";
+import { addLinkedInvoice, type LinkedInvoiceIds } from "@/lib/event-linked-invoices";
+import { notify } from "@/lib/notify";
 
 /** Matches `MAX_ADDITIONAL_INVOICES_PER_EVENT` in `eventInvoiceLinks.ts`. */
 const MAX_ADDITIONAL_INVOICES = 12;
 
 export function EventLinkedInvoicesField({
+  eventId,
+  eventTitle,
   primaryInvoiceId,
   additionalInvoiceIds,
   options,
   onChange,
 }: {
+  /** The event being edited, so "already bills another event" leaves it out. */
+  eventId: Id<"events">;
+  eventTitle: string;
   primaryInvoiceId: string;
   additionalInvoiceIds: string[];
   options: SearchableSelectOption[];
-  onChange: (next: { primaryInvoiceId: string; additionalInvoiceIds: string[] }) => void;
+  onChange: (next: LinkedInvoiceIds) => void;
 }) {
+  const convex = useConvex();
+  const bookingLinkPrompt = useBookingLinkPrompt();
+  const [checking, setChecking] = useState(false);
   const linkedIds = [
     ...(primaryInvoiceId ? [primaryInvoiceId] : []),
     ...additionalInvoiceIds.filter((id) => id && id !== primaryInvoiceId),
   ];
   const optionById = new Map(options.map((option) => [option.value, option]));
   const addOptions = options.filter((option) => option.value && !linkedIds.includes(option.value));
-  const showPrimary = linkedIds.length > 1;
   const atAdditionalLimit = additionalInvoiceIds.length >= MAX_ADDITIONAL_INVOICES;
+  const current = { primaryInvoiceId, additionalInvoiceIds };
 
-  function addInvoice(invoiceId: string) {
-    if (!invoiceId || linkedIds.includes(invoiceId) || atAdditionalLimit) return;
-    if (!primaryInvoiceId) {
-      onChange({ primaryInvoiceId: invoiceId, additionalInvoiceIds });
+  async function addInvoice(invoiceId: string) {
+    if (!invoiceId || linkedIds.includes(invoiceId) || atAdditionalLimit || checking) return;
+    if (primaryInvoiceId) {
+      onChange(addLinkedInvoice(current, invoiceId));
       return;
     }
-    onChange({
-      primaryInvoiceId,
-      additionalInvoiceIds: [...additionalInvoiceIds, invoiceId],
-    });
+    // Making it the primary groups this event with any event it already bills
+    // into one multi-day booking, so ask before doing that.
+    setChecking(true);
+    try {
+      const billed = (
+        await convex.query(api.invoices.listPrimaryEvents, { id: invoiceId as Id<"invoices"> })
+      ).filter((event) => event._id !== eventId);
+      if (billed.length === 0) {
+        onChange(addLinkedInvoice(current, invoiceId));
+        return;
+      }
+      const choice = await bookingLinkPrompt.ask({
+        quoteLabel: optionById.get(invoiceId)?.label ?? "This invoice",
+        eventTitle: eventTitle.trim() || "this event",
+        billedEventTitles: billed.map((event) => event.title),
+      });
+      if (choice) onChange(addLinkedInvoice(current, invoiceId, choice));
+    } catch (error) {
+      notify.error(getConvexErrorMessage(error, "Could not check what this invoice already bills."));
+    } finally {
+      setChecking(false);
+    }
   }
 
   function removeInvoice(invoiceId: string) {
@@ -56,11 +89,11 @@ export function EventLinkedInvoicesField({
   }
 
   function makePrimary(invoiceId: string) {
-    if (!primaryInvoiceId || invoiceId === primaryInvoiceId) return;
+    if (invoiceId === primaryInvoiceId) return;
     onChange({
       primaryInvoiceId: invoiceId,
       additionalInvoiceIds: [
-        primaryInvoiceId,
+        ...(primaryInvoiceId ? [primaryInvoiceId] : []),
         ...additionalInvoiceIds.filter((id) => id !== invoiceId),
       ],
     });
@@ -73,10 +106,11 @@ export function EventLinkedInvoicesField({
       ) : (
         <SearchableSelect
           value=""
-          onChange={addInvoice}
+          onChange={(invoiceId) => void addInvoice(invoiceId)}
           options={addOptions}
           placeholder="Search invoices…"
           emptyLabel="Add invoice"
+          disabled={checking}
         />
       )}
       {linkedIds.length > 0 ? (
@@ -85,6 +119,8 @@ export function EventLinkedInvoicesField({
             const option = optionById.get(invoiceId);
             const label = option?.label ?? "Invoice";
             const isPrimary = invoiceId === primaryInvoiceId;
+            // One invoice that is the primary needs no tag; anything else says what it is.
+            const tag = isPrimary ? (linkedIds.length > 1 ? "Primary" : null) : primaryInvoiceId ? null : "Extra invoice";
             return (
               <li
                 key={invoiceId}
@@ -94,11 +130,9 @@ export function EventLinkedInvoicesField({
                 {option?.description ? (
                   <span className="min-w-0 truncate text-muted-foreground">{option.description}</span>
                 ) : null}
-                {showPrimary && isPrimary ? (
-                  <span className="text-xs text-muted-foreground">Primary</span>
-                ) : null}
+                {tag ? <span className="text-xs text-muted-foreground">{tag}</span> : null}
                 <span className="ml-auto flex items-center gap-1">
-                  {showPrimary && !isPrimary ? (
+                  {!isPrimary ? (
                     <Button
                       type="button"
                       variant="link"
@@ -127,6 +161,7 @@ export function EventLinkedInvoicesField({
           })}
         </ul>
       ) : null}
+      {bookingLinkPrompt.dialog}
     </div>
   );
 }

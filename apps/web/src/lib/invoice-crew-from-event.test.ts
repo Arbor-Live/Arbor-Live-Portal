@@ -4,6 +4,9 @@ import {
   buildCrewRowsFromLinkedEvent,
   buildCrewRowsFromShifts,
   crewOtherShiftsFromConflicts,
+  mergeEventCrewWithManualRows,
+  withoutScheduleCrewRows,
+  type InvoiceCrewRow,
 } from "@/lib/invoice-crew-from-event";
 
 const blockId = "block1" as Id<"eventScheduleBlocks">;
@@ -147,5 +150,32 @@ describe("invoice crew rows count a person's shared time once", () => {
     expect(
       buildCrewRowsFromShifts(blocks, draft, { otherShifts: [{ ...other, cancelled: true }] }).map((row) => row.quantity),
     ).toEqual(["1.25"]);
+  });
+});
+
+describe("crew rows across linking and relinking an event", () => {
+  const typed: InvoiceCrewRow = { label: "Stage manager", quantity: "4", hours: "4", people: "1" };
+  const extraHours: InvoiceCrewRow = { label: "Late strike", quantity: "2", source: "manual" };
+  const schedule = (label: string): InvoiceCrewRow => ({ label, quantity: "3", source: "event" });
+
+  it("keeps rows typed before the quote had an event, as hand-added hours", () => {
+    const rows = mergeEventCrewWithManualRows([schedule("Setup — Sound (Open slot)")], [typed]);
+    expect(rows).toEqual([schedule("Setup — Sound (Open slot)"), { ...typed, source: "manual" }]);
+  });
+
+  it("replaces the old schedule rows and keeps every hand-added row on a relink", () => {
+    const linked = mergeEventCrewWithManualRows([schedule("Setup — Sound (Open slot)")], [typed, extraHours]);
+    // Unlinking leaves the hand-added rows; linking again reads the new schedule.
+    const unlinked = withoutScheduleCrewRows(linked);
+    expect(unlinked).toEqual([{ ...typed, source: "manual" }, extraHours]);
+    const relinked = mergeEventCrewWithManualRows([schedule("Show — Lights (Alex)")], unlinked);
+    expect(relinked).toEqual([schedule("Show — Lights (Alex)"), { ...typed, source: "manual" }, extraHours]);
+  });
+
+  it("drops a schedule row left on the quote instead of doubling it", () => {
+    const stale = schedule("Setup — Sound (Open slot)");
+    expect(mergeEventCrewWithManualRows([schedule("Setup — Sound (Alex)")], [stale])).toEqual([
+      schedule("Setup — Sound (Alex)"),
+    ]);
   });
 });

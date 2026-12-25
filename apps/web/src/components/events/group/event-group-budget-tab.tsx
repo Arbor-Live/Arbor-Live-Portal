@@ -22,6 +22,7 @@ import { groupDayNoun } from "@/lib/event-series";
 import { eventSeriesCostsSchema, type EventSeriesCostsFormValues } from "@/lib/validations/event";
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 import { useEventGroup } from "@/components/events/group/event-group-context";
+import { CreateQuoteButton } from "@/components/events/create-quote-button";
 
 type GroupDoc = NonNullable<ReturnType<typeof useEventGroup>["data"]>["series"];
 
@@ -119,6 +120,8 @@ export function EventGroupBudgetTab({
   const noun = groupDayNoun(kind);
   const invoiceLinkId = invoiceLinkOverride ?? series.invoiceId ?? "";
   const linkedInvoiceNumber = data.invoiceNumber ?? "Linked invoice";
+  // Any day stands for the booking: the quote links every day that has no invoice.
+  const firstUnbilledDayId = data.occurrences.find((day) => !day.invoiceId)?._id;
 
   const onSaveCosts = costsForm.submitMutation(async (values) => {
     await updateSeriesCosts({
@@ -205,7 +208,10 @@ export function EventGroupBudgetTab({
               ) : null}
             </div>
           ) : multiDay ? (
-            <p className="text-sm text-muted-foreground">No invoice is linked to these days.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-muted-foreground">No invoice is linked to these days.</p>
+              {firstUnbilledDayId ? <CreateQuoteButton eventId={firstUnbilledDayId} /> : null}
+            </div>
           ) : (
             <div className="flex flex-wrap items-end gap-2">
               <Button

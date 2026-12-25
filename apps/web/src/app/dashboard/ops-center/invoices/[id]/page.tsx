@@ -16,9 +16,12 @@ export async function generateMetadata({
 
 export default async function InvoiceEditPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ prefill?: string }>;
 }) {
   const { id } = await params;
-  return <InvoiceEditor invoiceId={id as Id<"invoices">} />;
+  const { prefill } = await searchParams;
+  return <InvoiceEditor invoiceId={id as Id<"invoices">} savePrefill={prefill === "1"} />;
 }

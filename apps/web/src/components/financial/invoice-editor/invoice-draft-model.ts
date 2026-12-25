@@ -422,7 +422,7 @@ export type InvoiceLineItemInput = {
   needId?: Id<"eventArtistNeeds">;
   memberCount?: number;
   performanceHours?: number;
-  crewSource?: "manual";
+  crewSource?: "manual" | "event";
   opensPosition?: boolean;
 };
 
@@ -431,6 +431,12 @@ export type LineItemContext = {
   typeLabelById: (id: string) => string | undefined;
   /** The only linked day, when there is exactly one (artist lines default to it). */
   singleDayEventId?: Id<"events">;
+  /**
+   * The days the quote bills, once known. An artist line still pointing at a
+   * day that left the quote saves as a plain line: the server refuses a line
+   * for an event that isn't on the invoice.
+   */
+  linkedDayIds?: ReadonlySet<string>;
   crewRateMode: CrewRateMode;
   customCrewRateUsd: string;
   settings: CrewRateSettings;
@@ -487,6 +493,7 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
     if (!label || personHours <= 0) continue;
     const people = Math.max(0, Number(row.people || "0"));
     const hours = Math.max(0, Number(row.hours || "0"));
+    const dayLeftQuote = Boolean(row.eventId && ctx.linkedDayIds && !ctx.linkedDayIds.has(row.eventId));
     rows.push({
       section: "artist",
       order: order++,
@@ -494,9 +501,9 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       quantity: personHours,
       rateUsd: Number(row.rateUsd || "0"),
       organizationId: isTbdArtist(row) ? undefined : row.organizationId,
-      eventId: (row.eventId as Id<"events"> | undefined) ?? ctx.singleDayEventId,
-      needId: row.needId as Id<"eventArtistNeeds"> | undefined,
-      opensPosition: !row.needId && row.opensPosition ? true : undefined,
+      eventId: dayLeftQuote ? undefined : ((row.eventId as Id<"events"> | undefined) ?? ctx.singleDayEventId),
+      needId: dayLeftQuote ? undefined : (row.needId as Id<"eventArtistNeeds"> | undefined),
+      opensPosition: !dayLeftQuote && !row.needId && row.opensPosition ? true : undefined,
       // A fixed total bills as one line with no split, so the booking keeps it fixed.
       memberCount: !row.fixedTotal && people > 0 ? people : undefined,
       performanceHours: !row.fixedTotal && hours > 0 ? hours : undefined,
@@ -512,8 +519,8 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       quantity: Number(row.quantity),
       rateUsd: crewLineRateUsd(row, ctx.crewRateMode, ctx.customCrewRateUsd, ctx.settings),
       ...(split ? { memberCount: split.people, performanceHours: split.hours } : {}),
-      // Hand-added hours on a linked quote, so they come back on load (schedule lines are rebuilt).
-      ...(row.source === "manual" ? { crewSource: "manual" as const } : {}),
+      // Where the line came from, so a reload keeps hand-added hours and rebuilds schedule lines.
+      ...(row.source ? { crewSource: row.source } : {}),
     });
   }
   for (const row of lines.fees) {
