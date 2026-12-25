@@ -25,10 +25,8 @@ test.describe("payment tracking clarity", () => {
     );
     const overdue = page.getByTestId("payment-group-overdue");
     await expect(overdue.getByTestId(`payment-row-${rows["overdue-31"].invoiceId}`)).toContainText("Overdue · 31 days");
-    // Unpaid and a year old, well outside the 90-day event window: still collectable, still listed.
     await expect(overdue.getByTestId(`payment-row-${rows["overdue-year-old"].invoiceId}`)).toBeVisible();
 
-    // An estimate isn't collectable yet: never under Waiting on payment, never with "Mark received".
     await expect(page.getByTestId("payment-group-pending").getByTestId(`payment-row-${rows["not-open-estimate"].invoiceId}`)).toHaveCount(0);
     const notOpen = page.getByTestId("payment-group-not_open");
     await notOpen.getByRole("button", { name: "Show", exact: true }).click();
@@ -46,7 +44,6 @@ test.describe("payment tracking clarity", () => {
 
     const dialog = page.getByTestId("mark-received-dialog");
     await expect(dialog.getByLabel("Received on")).not.toHaveValue("");
-    // $500 plus one $25 late fee.
     await expect(dialog.getByLabel("Amount received (USD)")).toHaveValue("525");
     await dialog.getByLabel("Method or reference").fill("ASSU ePay 24278");
     await dialog.getByTestId("mark-received-confirm").click();

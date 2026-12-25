@@ -12,7 +12,6 @@ test.describe("staff payment proof verify", () => {
     const row = page.getByTestId("payment-group-pending").getByTestId(`payment-row-${seeded.invoiceId}`);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.getByRole("button", { name: "Mark received", exact: true }).click();
-    // One tap to confirm: the date is prefilled and everything else is optional.
     await page.getByTestId("mark-received-confirm").click();
 
     // It moves to Received (collapsed by default).
