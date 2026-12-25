@@ -80,7 +80,8 @@ export function InvoiceEditor({
 
       <FormSaveBar
         tier="C"
-        saveStatus={draft.saveStatus}
+        // An edit after a save puts the form ahead of it again: that is unsaved, not "Saved".
+        saveStatus={draft.isDraftDirty && draft.saveStatus === "saved" ? "idle" : draft.saveStatus}
         saveError={draft.saveError}
         isDirty={draft.isDraftDirty}
         isSubmitting={draft.saving || draft.saveStatus === "saving"}

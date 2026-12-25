@@ -2675,7 +2675,11 @@ async function sendQuoteOnRequestPortal(
       "A message to the client is required before sending the quote.",
     );
   }
-  if (resolveInvoiceTermsIds(invoice).length === 0) {
+  // A draft with no terms picked (made before drafts started with the
+  // defaults, or never saved with them) goes out with the default terms.
+  const hasTerms = resolveInvoiceTermsIds(invoice).length > 0;
+  const fallbackTermsIds = hasTerms ? undefined : await defaultTermsIds(ctx);
+  if (!hasTerms && !fallbackTermsIds) {
     appError(
       "QUOTE_TERMS_REQUIRED",
       "Select at least one terms template before sending the quote.",
@@ -2689,6 +2693,7 @@ async function sendQuoteOnRequestPortal(
     status: "finalized",
     clientReviewReadyAt: now,
     clientReadyMessage,
+    ...(fallbackTermsIds ? { termsIds: fallbackTermsIds } : {}),
     ...(resetAfterChangesRequested
       ? {
           clientApprovalStatus: "pending" as const,

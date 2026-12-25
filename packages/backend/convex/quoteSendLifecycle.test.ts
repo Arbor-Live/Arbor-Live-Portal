@@ -235,6 +235,24 @@ test("a booking-request quote with no terms is refused before anything is sent",
   expect((await invoiceOf(t, invoiceId)).clientReviewReadyAt).toBeUndefined();
 });
 
+test("a booking-request quote with no terms picked goes out with the default terms", async () => {
+  const t = makeTest();
+  const standard = await seedTerms(t, "Standard", { isDefault: true });
+  await seedTerms(t, "Discount Terms");
+  const { invoiceId } = await seedUnsentRequestQuote(t);
+  const staff = await arborStaff(t);
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  const sent = await invoiceOf(t, invoiceId);
+  expect(sent.status).toBe("finalized");
+  expect(sent.termsIds).toEqual([standard]);
+  // The version they were sent carries those terms.
+  const view = await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN });
+  expect(view?.invoice.termsIds).toEqual([standard]);
+  expect(view?.updatePending).toBe(false);
+});
+
 test("copying an unsent quote's link shares it without an email", async () => {
   const t = makeTest();
   const invoiceId = await seedUnsentQuote(t, { clientEmail: undefined });

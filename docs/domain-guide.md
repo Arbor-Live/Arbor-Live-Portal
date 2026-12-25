@@ -836,9 +836,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   - **Default terms.** Terms templates have an `isDefault` flag (Ops Center →
     Settings, "Default on new quotes"). New quotes start with the active
     defaults: booking-request drafts and series drafts on the server
-    (`defaultTermsIds`), blank quotes in the editor. Terms are required to
-    send a booking-request quote; when none is picked the editor lists it next
-    to Send, with a one-click "Use default terms".
+    (`defaultTermsIds`), blank quotes in the editor. A booking-request quote
+    needs terms to be sent: one with none picked goes out with the defaults,
+    and is refused only when no template is marked default. The editor lists
+    the missing terms next to Send, with a one-click "Use default terms".
   Default due date is first linked event start (Day 1) + 30 days; staff can
   override, then resync.
 - An event can link more than one invoice. `events.invoiceId` is the primary:
