@@ -592,6 +592,8 @@ export * from "./cartCrew";
 
 export * from "./crewTemplateSections";
 
+export * from "./emailFraming";
+
 export * from "./emailSummaryBlock";
 
 export * from "./eventGroupFields";

@@ -48,6 +48,7 @@ import {
   type QuoteSendStage,
 } from "./invoice-status";
 import { InvoiceBillingState } from "./invoice-billing-state";
+import { editorQuoteForEmail } from "./invoice-draft-model";
 import { RevisedQuoteSheet } from "./revised-quote-sheet";
 import type { InvoiceDraft } from "./use-invoice-draft";
 
@@ -511,6 +512,7 @@ export function InvoiceEditorHeader({
         toEmail={clientEmail}
         onRequestPortal={isRequestLinked}
         manager={formManager(fields)}
+        editorQuote={unsavedQuote(draft)}
         sending={sendingQuote}
         onSend={sendQuoteToClient}
       />
@@ -800,6 +802,7 @@ function InvoiceWorkflowStrip({
           isReply={approval === "changes_requested"}
           toEmail={clientEmail}
           manager={formManager(draft.fields)}
+          editorQuote={unsavedQuote(draft)}
           isRequestLinked={isRequestLinked}
           hasUnsavedEdits={draft.isDraftDirty}
           sending={sendingReply}
@@ -809,6 +812,12 @@ function InvoiceWorkflowStrip({
       {approval === "approved" && invoice.status !== "void" ? <InvoiceBillingState draft={draft} /> : null}
     </div>
   );
+}
+
+/** The form's unsaved edits as the client's email will show them; undefined when all is saved. */
+function unsavedQuote(draft: InvoiceDraft) {
+  const payload = draft.isDraftDirty ? draft.buildPayload() : null;
+  return payload ? editorQuoteForEmail(payload, draft.draftTotals.totalUsd) : undefined;
 }
 
 /** The manager as the form has it: sending saves the form first, so that is who the server sees. */

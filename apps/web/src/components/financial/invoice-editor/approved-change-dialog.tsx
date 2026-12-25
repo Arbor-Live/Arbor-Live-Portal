@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "convex/react";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,14 +12,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
 import { diffQuoteLines, formatUsdDelta } from "@/lib/quote-diff";
 import { QuoteChangeList } from "../quote-change-list";
+import { editorQuoteForEmail } from "./invoice-draft-model";
 import type { ApprovedChange, InvoiceDraft } from "./use-invoice-draft";
 
 type Decision = ApprovedChange["decision"];
@@ -203,18 +203,25 @@ function ApprovedChangeBody({ draft }: { draft: InvoiceDraft }) {
         </p>
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="approved-change-note">
-          {keeping ? "Why the approval still stands" : matching ? "Note (optional)" : "Note to the client (optional)"}
-        </Label>
-        <Textarea
-          id="approved-change-note"
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder={keeping ? "e.g. Crew hours rounded; the client agreed by email." : "e.g. Added two crew for load-out."}
-          rows={2}
-        />
-      </div>
+      <EmailMessageField
+        id="approved-change-note"
+        label={keeping ? "Why the approval still stands" : matching ? "Note (optional)" : "Note to the client (optional)"}
+        value={note}
+        onChange={setNote}
+        placeholder={keeping ? "e.g. Crew hours rounded; the client agreed by email." : "e.g. Added two crew for load-out."}
+        rows={2}
+        // Only a re-approval emails the client; the other choices keep the note in the quote's history.
+        source={
+          decision === "request_reapproval" && draft.activeInvoiceId && payload
+            ? {
+                kind: "approved_quote_change",
+                invoiceId: draft.activeInvoiceId,
+                editor: editorQuoteForEmail(payload, proposed?.totalUsd ?? draft.draftTotals.totalUsd),
+              }
+            : null
+        }
+        sending={submitting}
+      />
 
       <DialogFooter>
         <Button type="button" variant="outline" onClick={() => draft.setApprovedChangeOpen(false)}>

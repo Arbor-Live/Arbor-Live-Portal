@@ -6,6 +6,7 @@ import {
   listAdminEmailsForVertical,
   requireAdminOrOperations,
 } from "./lib/auth";
+import { buildBandApplicationDeclinedEmail } from "./email/bandApplicationEmails";
 import {
   bandApplicationsAdminUrl,
   SITE_URL,
@@ -488,17 +489,7 @@ export const decline = mutation({
       updatedAt: now,
     });
 
-    await enqueueEmail(ctx, {
-      template: "band_application_declined",
-      to: application.contactEmail,
-      subject: subjectForTemplate("band_application_declined", application.bandDisplayName),
-      idempotencyKey: `band_application_declined:${application._id}`,
-      payload: {
-        recipientName: application.contactName.split(" ")[0] ?? application.contactName,
-        bandName: application.bandDisplayName,
-        declineReason,
-      },
-    });
+    await enqueueEmail(ctx, buildBandApplicationDeclinedEmail(application, declineReason));
 
     return null;
     });

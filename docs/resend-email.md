@@ -208,6 +208,8 @@ notification stores `booking: { threadId, from }`.
 - **Previews.** The send-quote and revised-quote sheets show the Reply-To, CC
   and subject from `emailThreads.bookingEmailPreview`, which runs the same logic
   read-only and creates no thread.
+- **Typed messages.** See [Text a person types](#text-a-person-types) for what
+  surrounds a message and how the composers show and preview it.
 - **Sending.** Booking emails without attachments go through the component
   with `In-Reply-To` / `References` headers. The quote PDF (`booking_quote_ready`)
   uses the raw SDK (see [Outbound sending](#outbound-sending)).
@@ -291,6 +293,35 @@ request's or invoice's email. Resend Receiving does not give us an SPF or DKIM
 result and we store none, so the header can be spoofed. The confirm dialog and
 the staff member's judgment of the message are the safeguard; nothing automatic
 acts on an emailed message.
+
+### Text a person types
+
+Staff write into seven emails: `booking_quote_ready`, `quote_updated`,
+`booking_reply`, `booking_request_declined`, `payment_proof_rejected`,
+`equipment_borrow_request_decided` and `band_application_declined`.
+
+- **One source for the words around it.** `EMAIL_FRAMES` in
+  [`packages/format/src/emailFraming.ts`](../packages/format/src/emailFraming.ts)
+  holds each email's greeting, the paragraphs next to the typed text and the
+  sign-off. The template renders them and the composer shows them. Change the
+  wording there; `typed-message-frame.test.ts` fails if a template drifts.
+- **Line breaks.** Templates print typed text with `MessageCopy` (paragraphs) or
+  `MessageLines` (a details row): a blank line starts a paragraph, a single break
+  stays a break.
+- **One payload.** Each email has a `build…Email` function next to its
+  `schedule…Email`. The send queues what it returns and the preview renders it.
+- **The field.** Composers use `EmailMessageField`
+  (`apps/web/src/components/email-message/`) with a `source` naming the action
+  that will send. `emailPreviews.frame` answers with the frame, live, including
+  Send as and the quote editor's unsaved edits. It points out a greeting or
+  sign-off the email already has and never changes or blocks the message.
+- **Preview email.** `emailPreviewRender.render` returns the finished HTML with
+  its From, To, CC, subject and attachment name. It asks for the send's own
+  access and reads only: nothing is sent, queued or stored. The web app shows it
+  in a fully sandboxed iframe, where links don't open.
+
+A new email with typed text needs a frame, a `build…Email` function and a source
+in `lib/emailSource.ts`.
 
 ### Email summary in event notes
 

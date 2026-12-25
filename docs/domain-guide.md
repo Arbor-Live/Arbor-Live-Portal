@@ -870,7 +870,8 @@ Update `YEARS` there when the Registrar publishes new dates.
    work in progress (or creating a draft quote + tentative event via
    `convertToEvent`) moves the request to `action_required`.
 3. Staff use **Send quote to client** (`markReadyForClientReview`) with a
-   required personal message. That marks the quote sent, emails
+   required personal message, shown between the email's own words with a preview
+   (see `docs/resend-email.md`, "Text a person types"). That marks the quote sent, emails
    `booking_quote_ready` (PDF attached; Reply-To = the booking address, CC =
    `arborlive@stanford.edu` + the quote's manager), sets `clientReviewReadyAt`, and moves the
    request to `pending_client`. The draft starts with the default terms (see

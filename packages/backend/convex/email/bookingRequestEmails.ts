@@ -1,4 +1,5 @@
-import type { Doc } from "../_generated/dataModel";
+import type { BookingQuoteReadyEmailProps, BookingRequestDeclinedEmailProps } from "@arbor/email/types";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { listAdminEmailsForVertical } from "../lib/auth";
 import {
@@ -6,7 +7,7 @@ import {
   requestTrackingUrl,
   subjectForTemplate,
 } from "./constants";
-import { enqueueEmail } from "./enqueue";
+import { type EnqueueEmailArgs, enqueueEmail } from "./enqueue";
 
 export async function scheduleBookingRequestReceivedEmail(
   ctx: MutationCtx,
@@ -70,25 +71,25 @@ export async function scheduleBookingRequestReceivedEmail(
   }
 }
 
-export async function scheduleBookingRequestDeclinedEmail(
-  ctx: MutationCtx,
-  request: Pick<
-    Doc<"eventRequests">,
-    | "_id"
-    | "email"
-    | "firstName"
-    | "requestNumber"
-    | "eventName"
-    | "eventDateText"
-    | "publicToken"
-    | "declinedAt"
-    | "declineClientMessage"
-  >,
-) {
+type DeclinedRequest = Pick<
+  Doc<"eventRequests">,
+  | "_id"
+  | "email"
+  | "firstName"
+  | "requestNumber"
+  | "eventName"
+  | "eventDateText"
+  | "publicToken"
+  | "declinedAt"
+  | "declineClientMessage"
+>;
+
+/** The email `scheduleBookingRequestDeclinedEmail` queues and the decline dialog previews. */
+export function buildBookingRequestDeclinedEmail(request: DeclinedRequest): EnqueueEmailArgs | null {
   const publicToken = request.publicToken;
-  if (!publicToken) return;
+  if (!publicToken) return null;
   const requestNumber = request.requestNumber ?? `LEGACY-${request._id}`;
-  await enqueueEmail(ctx, {
+  return {
     template: "booking_request_declined",
     to: request.email,
     booking: { ref: { requestId: request._id } },
@@ -100,65 +101,80 @@ export async function scheduleBookingRequestDeclinedEmail(
       eventDateText: request.eventDateText,
       clientMessage: request.declineClientMessage?.trim() || undefined,
       trackingUrl: requestTrackingUrl(publicToken),
-    },
-  });
+    } satisfies BookingRequestDeclinedEmailProps,
+  };
 }
 
-export async function scheduleBookingQuoteReadyEmail(
-  ctx: MutationCtx,
-  args: {
-    request: Pick<
-      Doc<"eventRequests">,
-      "_id" | "email" | "firstName" | "requestNumber" | "eventName" | "publicToken"
-    >;
-    invoice: Pick<
-      Doc<"invoices">,
-      | "_id"
-      | "invoiceNumber"
-      | "totalUsd"
-      | "managerName"
-      | "managerEmail"
-      | "clientReviewReadyAt"
-      | "clientReadyMessage"
-      | "billingFinalizedAt"
-      | "paymentOpenedEarlyAt"
-    >;
-    /**
-     * The person sending: From and the sign-off name them. Leave it out for an
-     * email nobody wrote, which comes from the manager; `null` is a sender with no name.
-     */
-    senderName?: string | null;
-  },
-) {
-  const { request, invoice, senderName } = args;
+export async function scheduleBookingRequestDeclinedEmail(ctx: MutationCtx, request: DeclinedRequest) {
+  const email = buildBookingRequestDeclinedEmail(request);
+  if (email) await enqueueEmail(ctx, email);
+}
+
+type QuoteReadyEmailArgs = {
+  request: Pick<
+    Doc<"eventRequests">,
+    "_id" | "email" | "firstName" | "requestNumber" | "eventName" | "publicToken"
+  >;
+  invoice: Pick<
+    Doc<"invoices">,
+    | "_id"
+    | "invoiceNumber"
+    | "totalUsd"
+    | "managerName"
+    | "managerEmail"
+    | "billingFinalizedAt"
+    | "paymentOpenedEarlyAt"
+  >;
+  managerMessage: string;
+  /** The send this email belongs to, so a retry of it queues nothing new. */
+  readyAt: number;
+  /**
+   * The person sending: From and the sign-off name them. Leave it out for an
+   * email nobody wrote, which comes from the manager; `null` is a sender with no name.
+   */
+  senderName?: string | null;
+};
+
+/** The email `scheduleBookingQuoteReadyEmail` queues and the send sheets preview. */
+export function buildBookingQuoteReadyEmail(args: QuoteReadyEmailArgs): EnqueueEmailArgs | null {
+  const { request, invoice, managerMessage, senderName } = args;
   const publicToken = request.publicToken;
-  const readyAt = invoice.clientReviewReadyAt;
-  const managerMessage = invoice.clientReadyMessage?.trim();
-  if (!publicToken || !readyAt || !managerMessage) return;
-
-  const requestNumber = request.requestNumber ?? `LEGACY-${request._id}`;
-  const recipientName = request.firstName.trim() || undefined;
-  const eventName = request.eventName?.trim() || undefined;
-  const managerEmail = invoice.managerEmail?.trim();
-
-  await enqueueEmail(ctx, {
+  if (!publicToken) return null;
+  return {
     template: "booking_quote_ready",
     to: request.email,
     booking: { ref: { requestId: request._id }, senderName },
-    idempotencyKey: `booking_quote_ready:${invoice._id}:${readyAt}`,
+    idempotencyKey: `booking_quote_ready:${invoice._id}:${args.readyAt}`,
     payload: {
-      recipientName,
-      requestNumber,
-      eventName,
+      recipientName: request.firstName.trim() || undefined,
+      requestNumber: request.requestNumber ?? `LEGACY-${request._id}`,
+      eventName: request.eventName?.trim() || undefined,
       invoiceNumber: invoice.invoiceNumber,
       quoteTotalUsd: invoice.totalUsd,
       paymentOpen: Boolean(invoice.billingFinalizedAt || invoice.paymentOpenedEarlyAt),
       trackingUrl: requestTrackingUrl(publicToken),
       managerName: invoice.managerName,
-      managerEmail,
+      managerEmail: invoice.managerEmail?.trim(),
       managerMessage,
       ...(senderName ? { senderName } : {}),
       invoiceId: invoice._id,
-    },
-  });
+    } satisfies BookingQuoteReadyEmailProps & { invoiceId: Id<"invoices"> },
+  };
+}
+
+export async function scheduleBookingQuoteReadyEmail(
+  ctx: MutationCtx,
+  args: {
+    request: QuoteReadyEmailArgs["request"];
+    invoice: QuoteReadyEmailArgs["invoice"] &
+      Pick<Doc<"invoices">, "clientReviewReadyAt" | "clientReadyMessage">;
+    senderName?: string | null;
+  },
+) {
+  const { request, invoice, senderName } = args;
+  const readyAt = invoice.clientReviewReadyAt;
+  const managerMessage = invoice.clientReadyMessage?.trim();
+  if (!readyAt || !managerMessage) return;
+  const email = buildBookingQuoteReadyEmail({ request, invoice, managerMessage, readyAt, senderName });
+  if (email) await enqueueEmail(ctx, email);
 }

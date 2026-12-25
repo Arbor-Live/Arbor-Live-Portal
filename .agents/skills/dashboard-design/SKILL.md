@@ -200,6 +200,9 @@ uppercase type chip per row (`TypeChip` and `RAIL_STYLES` in
   `ArtistSelect` / `UserSelect`), `Button`, `ToggleGroup`, `DropdownMenu`,
   `Dialog`, `Sheet`, `Switch`, `Label`. No raw `<select>`, `<textarea>`, or
   hand-rolled `<div role="dialog">` overlays.
+- Text that goes out in an email uses `EmailMessageField`
+  (`components/email-message/email-message-field.tsx`), never a bare
+  `Textarea`: it shows what the email puts around the text and previews it.
 - Every `Label` has `htmlFor` pointing at its input `id`. Use distinct id
   prefixes when two forms can render at once.
 - Dropdowns inside a `Dialog` or `Sheet` must not shift the layout. The shared
@@ -335,6 +338,7 @@ labels (`TAB_ICONS` in `event-workspace-nav.tsx`, `MOMENT_ICONS` in
 | Magic / auto-build | `MagicWandIcon` (Build run of show); quick fill `LightningIcon` |
 | Signature / e-sign | `SignatureIcon` (awaiting signature, artist payouts) |
 | Version history (quote versions) | `ClockCounterClockwiseIcon` |
+| Preview (the finished email, a page as others see it) | `EyeIcon` |
 | Expand / collapse a tree row | `CaretRightIcon` / `CaretDownIcon` (`weight="bold"`, `TreeRowLeading` in `components/tree-row.tsx`) |
 | Review queue (things waiting on staff) | `ClipboardTextIcon` |
 | Comment count on a row | `ChatCircleIcon` (`size-3.5`) |

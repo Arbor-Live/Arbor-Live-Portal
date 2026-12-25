@@ -25,6 +25,7 @@ import {
   SheetFields,
   SheetSection,
 } from "@/components/list-page";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { ListRow } from "@/components/list-row";
 import { PageHeader, PageTabs, StatusPill, type Tone } from "@/components/page-header";
 import { BorrowCourtesyDialog } from "@/components/inventory/borrow-courtesy-dialog";
@@ -35,9 +36,8 @@ import { useSessionShell } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useSheetParam } from "@/hooks/use-sheet-param";
 import { BORROW_STATUS_LABELS, BORROW_STATUS_TONES, type BorrowStatus } from "@/lib/borrow-request-status";
 import {
@@ -726,6 +726,8 @@ function RequestSheetBody({
   onDone: () => void;
 }) {
   const [note, setNote] = useState("");
+  // Approving and rejecting send different emails; this only picks which one the note is shown in.
+  const [emailShown, setEmailShown] = useState<"approve" | "reject">("approve");
   const [nowMs] = useState(() => Date.now());
   const stage = borrowStage(request, nowMs);
   const [busy, setBusy] = useState<"approve" | "reject" | "cancel" | null>(null);
@@ -862,16 +864,30 @@ function RequestSheetBody({
 
       {reviewable ? (
         <SheetSection title="Decision">
-          <div className="space-y-1.5">
-            <Label htmlFor="borrow-review-note">Note for the requester (optional)</Label>
-            <Textarea
-              id="borrow-review-note"
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder="Pickup instructions, or why it can't go ahead"
-              rows={3}
-            />
-          </div>
+          <EmailMessageField
+            id="borrow-review-note"
+            label="Note for the requester (optional)"
+            value={note}
+            onChange={setNote}
+            placeholder="Pickup instructions, or why it can't go ahead"
+            rows={3}
+            source={{ kind: "borrow_decision", requestId: request._id, approved: emailShown === "approve" }}
+            sending={busy !== null}
+          >
+            <ToggleGroup
+              type="single"
+              size="sm"
+              variant="outline"
+              value={emailShown}
+              onValueChange={(next) => {
+                if (next) setEmailShown(next as typeof emailShown);
+              }}
+              aria-label="Email shown around the note"
+            >
+              <ToggleGroupItem value="approve">Email if approved</ToggleGroupItem>
+              <ToggleGroupItem value="reject">If rejected</ToggleGroupItem>
+            </ToggleGroup>
+          </EmailMessageField>
           <p className="text-xs text-muted-foreground">
             Approving books a will-call dry rental with this gear on its pull list. Either way the requester gets an
             email.

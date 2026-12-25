@@ -12,6 +12,7 @@ import { threadHeaders } from "../lib/bookingEmail";
 import { extractDisplayName, extractEmailAddress } from "../lib/emailAddresses";
 import { MAX_BODY_CHARS } from "../lib/inboundEmail";
 import { EMAIL_FROM, ORGANIZER_EMAIL, PAYMENTS_EMAIL_FROM } from "./constants";
+import { type QuoteAttachmentPayload, quoteAttachmentFilename } from "./quoteAttachment";
 import { isResendTestAddress, resendClient } from "./resendClient";
 import { renderEmailHtml, renderEmailText } from "./templates";
 
@@ -39,18 +40,6 @@ function getResendSdk() {
     throw new Error("RESEND_API_KEY is not configured.");
   }
   return new ResendSdk(apiKey);
-}
-
-type QuoteAttachmentPayload = {
-  invoiceId?: Id<"invoices">;
-  invoiceNumber?: string;
-  /** Opt-in for templates other than `booking_quote_ready`, which always carries the quote. */
-  attachQuote?: boolean;
-};
-
-function wantsQuoteAttachment(notification: { template: string; payload: unknown }) {
-  if (notification.template === "booking_quote_ready") return true;
-  return (notification.payload as QuoteAttachmentPayload | null)?.attachQuote === true;
 }
 
 const CALENDAR_INVITE_METHODS: Partial<Record<string, "REQUEST" | "CANCEL">> = {
@@ -215,6 +204,7 @@ async function sendWithResendSdk(
 async function quoteAttachment(
   ctx: ActionCtx,
   notification: { payload: unknown },
+  filename: string,
 ): Promise<EmailAttachment> {
   const payload = notification.payload as QuoteAttachmentPayload;
   if (!payload.invoiceId) {
@@ -230,7 +220,7 @@ async function quoteAttachment(
     throw new Error("Invoice not found for quote email attachment.");
   }
   const pdfBuffer = await renderInvoicePdfBuffer(document);
-  return { filename: `${payload.invoiceNumber ?? "quote"}.pdf`, content: pdfBuffer.toString("base64") };
+  return { filename, content: pdfBuffer.toString("base64") };
 }
 
 /** Quote PDF or calendar invite for the emails that carry one. */
@@ -238,8 +228,9 @@ async function buildAttachments(
   ctx: ActionCtx,
   notification: { template: string; to: string; payload: unknown },
 ): Promise<EmailAttachment[]> {
-  if (wantsQuoteAttachment(notification)) {
-    return [await quoteAttachment(ctx, notification)];
+  const quoteFilename = quoteAttachmentFilename(notification);
+  if (quoteFilename) {
+    return [await quoteAttachment(ctx, notification, quoteFilename)];
   }
   const calendarInvite = buildCalendarInvite(notification);
   return calendarInvite ? [calendarInvite] : [];
