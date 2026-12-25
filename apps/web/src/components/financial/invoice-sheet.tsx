@@ -22,6 +22,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
 import { invoiceLifecycle, lifecycleLabel, lifecycleTone, type InvoiceLifecycle } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
+import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
 
 const PAYMENT_STATUS: Record<string, { label: string; tone: Tone; lifecycle: InvoiceLifecycle | null }> = {
   not_applicable: { label: "Not approved yet", tone: "neutral", lifecycle: null },
@@ -37,16 +38,6 @@ const PAYMENT_STATUS: Record<string, { label: string; tone: Tone; lifecycle: Inv
  */
 export function invoiceIdParam(value: string | null): Id<"invoices"> | null {
   return value && /^[0-9a-z]{20,40}$/.test(value) ? (value as Id<"invoices">) : null;
-}
-
-export async function copyQuoteLink(token: string) {
-  const url = `${window.location.origin}/event/${token}`;
-  try {
-    await navigator.clipboard.writeText(url);
-    notify.success("Quote link copied.");
-  } catch {
-    notify.error("Could not copy the link.");
-  }
 }
 
 /**
@@ -83,6 +74,7 @@ function InvoiceSheetBody({
   onClose: () => void;
 }) {
   const { confirm } = useAppDialog();
+  const shareQuoteLink = useShareQuoteLink();
   const data = useQuery(api.invoices.get, { id: invoiceId });
   const payment = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
   const voidInvoice = useMutation(api.invoices.voidInvoice);
@@ -298,7 +290,18 @@ function InvoiceSheetBody({
       >
         <InvoicePdfDownloadButton invoiceId={invoiceId} invoiceNumber={invoice.invoiceNumber} size="sm" label="PDF" />
         {invoice.publicApprovalToken ? (
-          <Button type="button" size="sm" variant="outline" onClick={() => void copyQuoteLink(invoice.publicApprovalToken!)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void shareQuoteLink({
+                invoiceId,
+                token: invoice.publicApprovalToken!,
+                alreadySent: data.send.sentAt !== null || invoice.status === "void",
+              })
+            }
+          >
             <LinkSimpleIcon />
             Copy quote link
           </Button>

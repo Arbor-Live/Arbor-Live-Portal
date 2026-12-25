@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { createDraftInvoiceFromBookingRequest } from "./lib/bookingRequestQuote";
+import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { quoteSentAt } from "./lib/quoteSendState";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import {
@@ -117,6 +118,7 @@ async function saveRate(
   invoiceId: Id<"invoices">,
   rateUsd: number,
   termsIds?: Id<"invoiceTerms">[],
+  notes?: string,
 ) {
   await staff.mutation(api.invoices.updateDraft, {
     id: invoiceId,
@@ -130,6 +132,7 @@ async function saveRate(
     discountType: "amount",
     discountValue: 0,
     termsIds,
+    notes,
     lineItems: [{ section: "fee", order: 0, label: "Photographer", quantity: 1, rateUsd }],
   });
 }
@@ -320,6 +323,87 @@ test("the client keeps the version they were sent until staff send a revised quo
   expect((await invoiceOf(t, invoiceId)).approvedTotalUsd).toBe(800);
 });
 
+test("notes staff add after a send stay private too", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { notes: "Load in through the east door." });
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  await saveRate(staff, invoiceId, 500, undefined, "Internal: ask about the generator.");
+
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(view?.invoice.notes).toBe("Load in through the east door.");
+  expect(view?.updatePending).toBe(true);
+  const pdf = await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true });
+  expect(pdf?.invoice.notes).toBe("Load in through the east door.");
+});
+
+test("booking an act on a sent quote's artist line shows right away and doesn't block approval", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  const artistLineId = await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "artist",
+      order: 1,
+      label: "Headliner (TBD)",
+      quantity: 1,
+      rateUsd: 300,
+      amountUsd: 300,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  // The lineup renames the line when an act is booked; nobody touches the quote.
+  await t.run(async (ctx) => ctx.db.patch(artistLineId, { label: "The Night Owls" }));
+
+  const view = await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN });
+  expect(view?.updatePending).toBe(false);
+  expect(view?.lineItems.map((line) => line.label)).toContain("The Night Owls");
+  await t.mutation(api.invoices.approveByToken, {
+    token: TOKEN,
+    signedName: "Jordan Client",
+    clientIsPaymentSubmitter: true,
+  });
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("approved");
+});
+
+test("a package change that only alters its printed note still waits for a send", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  const packageLineId = await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "equipment_package",
+      order: 1,
+      label: "PA package",
+      quantity: 1,
+      rateUsd: 200,
+      amountUsd: 200,
+      packageOriginalRateUsd: 260,
+      packageExclusionDiscountUsd: 60,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  // Same price, different make-up: the PDF's "Package price" note changes.
+  await t.run(async (ctx) =>
+    ctx.db.patch(packageLineId, { packageOriginalRateUsd: 280, packageExclusionDiscountUsd: 80 }),
+  );
+
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.updatePending).toBe(true);
+  const pdf = await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true });
+  expect(pdf?.lineItems.find((line) => line.label === "PA package")?.detailNote).toContain("$260.00");
+});
+
 test("the client's quote page never carries a package line's internal pricing", async () => {
   const t = makeTest();
   const invoiceId = await seedUnsentQuote(t);
@@ -373,6 +457,55 @@ test("withdrawing a sent quote closes the client's link until the next send", as
     [1, "sent"],
     [2, "sent"],
   ]);
+});
+
+test("a withdrawn quote with an open change request can't be shared by a bare link", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  await t.mutation(api.invoices.requestChangesByToken, { token: TOKEN, note: "Drop the photographer" });
+  await staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId });
+
+  await expect(staff.mutation(api.invoices.markSharedByLink, { id: invoiceId })).rejects.toThrow(
+    /asked for changes/,
+  );
+  expect((await invoiceOf(t, invoiceId)).clientReviewReadyAt).toBeUndefined();
+
+  // Sending it with a message answers them: the request stays in the history and approval reopens.
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Removed it." });
+  expect((await invoiceOf(t, invoiceId)).clientApprovalStatus).toBe("pending");
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind])).toEqual([
+    [1, "sent"],
+    [2, "changes_requested"],
+    [3, "sent"],
+  ]);
+});
+
+test("voiding then restoring a quote shared before sends were recorded keeps the client's link", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, { status: "finalized" });
+  const staff = await arborStaff(t);
+
+  await staff.mutation(api.invoices.voidInvoice, { id: invoiceId });
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN })).toBeNull();
+  await staff.mutation(api.invoices.unvoidInvoice, { id: invoiceId });
+
+  expect((await invoiceOf(t, invoiceId)).status).toBe("finalized");
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(500);
+});
+
+test("emails only carry a quote link the client can open", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+
+  expect(await t.run(async (ctx) => resolvePortalTokenForInvoice(ctx, (await ctx.db.get(invoiceId))!))).toBeNull();
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  expect(await t.run(async (ctx) => resolvePortalTokenForInvoice(ctx, (await ctx.db.get(invoiceId))!))).toEqual({
+    token: TOKEN,
+    portal: "quote",
+  });
 });
 
 test("a void quote and an approved standalone quote can't be withdrawn", async () => {

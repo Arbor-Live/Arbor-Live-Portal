@@ -807,23 +807,28 @@ Update `YEARS` there when the Registrar publishes new dates.
     `finalized` with `clientReviewReadyAt` set and a `sent` version.
   - **Copy quote link** on a never-sent standalone quote is a send too
     (`markSharedByLink`): staff share links over text. It asks once, then marks
-    the quote sent with a `sent` version and no email.
+    the quote sent with a `sent` version and no email. The editor, the invoice
+    list and the side panel share one flow (`useShareQuoteLink`). It is refused
+    while a client change request is open, since a bare link can't answer it.
   - Read the state with `quoteSentAt` (`lib/quoteSendState.ts`), never the
     status field alone. Standalone quotes shared before sends were recorded
     have no `clientReviewReadyAt`; they count as sent when `finalized`,
     approved, or once their link was opened. The invoice list and the Ops
     Center panel use it for "Not sent", "Awaiting approval" and "Changes
     requested".
-  - **The client sees what was sent.** An unsent quote's link doesn't open.
-    Before approval, the client pages and their PDF show the newest version
-    the client was sent (`loadClientQuoteCopy`, `lib/quoteClientCopy.ts`):
-    lines, totals and terms. Edits staff save after that stay private until
-    **Send revised quote**. While such edits wait, the client sees "we're
-    updating this quote" and can't approve (`QUOTE_UPDATE_PENDING`); the editor
-    says which version they still see. Once approved the quote is served live,
-    since every change then needs an approval decision. Versions recorded
-    before this hold amounts only, so those quotes are served live until their
-    next send.
+  - **The client sees what was sent.** An unsent quote's link doesn't open,
+    and emails and the staff PDF don't carry it (`resolvePortalTokenForInvoice`).
+    Before approval, edits staff save to the lines, totals, terms or notes stay
+    private until **Send revised quote** (`loadClientQuoteCopy`,
+    `lib/quoteClientCopy.ts`). While such edits wait, the client pages and
+    their PDF show the newest version sent, the client sees "we're updating
+    this quote" and can't approve (`QUOTE_UPDATE_PENDING`), and the editor says
+    which version they still see. With nothing waiting, the saved quote is
+    served as it stands. An artist line's label and estimate note follow the
+    lineup, so booking an act shows right away and never blocks approval. Once
+    approved the quote is served live, since every change then needs an
+    approval decision. Versions recorded before this hold amounts only, so
+    those quotes are served live until their next send.
   - **Withdraw** (`withdrawFromClientReview`, either kind, or picking "Not
     sent" in the status pill) asks first: the client loses access until the
     next send. Editing and sending a revised quote is the normal way to change

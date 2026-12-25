@@ -910,6 +910,8 @@ export default defineSchema({
         additionalMarkdown: v.optional(v.string()),
       }),
     ),
+    /** The quote's own notes as this version went out (`invoices.notes`), part of the same copy. */
+    quoteNotes: v.optional(v.string()),
     /**
      * Why it changed (required when staff keep an approval), the client's
      * change request, or staff's message when sending it.

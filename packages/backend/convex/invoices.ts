@@ -1394,8 +1394,9 @@ export const getDocumentData = query({
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.id))
       .take(500);
+    // The PDF only links to the quote page once that page opens for the client.
     const digitalQuoteUrl =
-      invoice.publicApprovalToken && args.siteOrigin
+      invoice.publicApprovalToken && args.siteOrigin && isQuoteSent(invoice)
         ? `${args.siteOrigin}/event/${invoice.publicApprovalToken}`
         : undefined;
     return await buildInvoiceDocumentData(ctx, invoice, lineItems, digitalQuoteUrl);
@@ -2246,7 +2247,15 @@ export const voidInvoice = mutation({
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status === "void") appError("INVOICE_ALREADY_VOID", "Invoice is already void.");
     const now = Date.now();
-    await ctx.db.patch(args.id, { status: "void", updatedAt: now });
+    // A quote shared before sends were recorded may read as sent only through
+    // its status. Record that send now, so restoring the quote restores the client's link.
+    const sentAt = quoteSentAt(invoice);
+    const sentOnlyByStatus = sentAt !== null && quoteSentAt({ ...invoice, status: "draft" }) === null;
+    await ctx.db.patch(args.id, {
+      status: "void",
+      ...(sentOnlyByStatus ? { clientReviewReadyAt: sentAt } : {}),
+      updatedAt: now,
+    });
     const voided = await ctx.db.get(args.id);
     if (voided) {
       await syncBookingRequestStatusFromInvoice(ctx, voided, { at: now });
@@ -2794,6 +2803,13 @@ export const markSharedByLink = mutation({
       }
       if (invoice.status === "void") appError("INVOICE_VOID", "This quote is void.");
       if (isQuoteSent(invoice)) return null;
+      // A bare link can't answer them: their request is replied to with a message.
+      if (invoice.clientApprovalStatus === "changes_requested") {
+        appError(
+          "QUOTE_CHANGES_NEED_REPLY",
+          "The client asked for changes. Use Send quote to client, so your reply reaches them with the quote.",
+        );
+      }
       if (!hasLiveQuoteLink(invoice)) {
         appError("QUOTE_LINK_EXPIRED", "The quote link has expired. Regenerate it, then share it.");
       }
@@ -2878,7 +2894,9 @@ async function sendQuoteByEmail(
     clientReadyMessage: message,
     updatedAt: now,
   });
-  const snapshot = await snapshotInvoice(ctx, invoice);
+  const sent = await ctx.db.get(invoice._id);
+  if (!sent) appError("INVOICE_NOT_FOUND", "Invoice not found.");
+  const snapshot = await snapshotInvoice(ctx, sent);
   const { number } = await recordInvoiceRevision(ctx, invoice._id, snapshot, {
     kind: "sent",
     at: now,
@@ -2887,7 +2905,7 @@ async function sendQuoteByEmail(
     actorUserId: sender.userId,
   });
   await scheduleQuoteUpdatedEmail(ctx, {
-    invoice,
+    invoice: sent,
     reason: request ? "changes_requested" : "revised",
     previousTotalUsd: previous?.totalUsd,
     newTotalUsd: snapshot.totalUsd,

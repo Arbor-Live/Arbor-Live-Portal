@@ -136,10 +136,12 @@ function InvoiceEditorAlerts({ draft }: { draft: InvoiceDraft }) {
       </span>,
     );
   } else if (invoice && isDraftDirty && !draft.autosaveEnabled) {
+    // A quote sent before versions kept a full copy has none to show the client, so its saves go live.
     warnings.push(
       <span key="sent">
-        The client has this quote, so changes don&apos;t save until you click Save. They stay private until you send
-        a revised quote.
+        {draft.send?.sentNumber != null
+          ? "The client has this quote, so changes don't save until you click Save. They stay private until you send a revised quote."
+          : "The client can see this quote, so changes don't save until you click Save."}
       </span>,
     );
   }

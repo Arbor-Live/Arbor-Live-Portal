@@ -70,6 +70,7 @@ export const getInvoiceDocument = internalQuery({
         subtotalUsd: copy.subtotalUsd,
         discountAmountUsd: copy.discountAmountUsd,
         totalUsd: copy.totalUsd,
+        notes: copy.quoteNotes,
       },
       lineItems: copy.lines.map((line, index) => ({
         id: `line-${index}`,

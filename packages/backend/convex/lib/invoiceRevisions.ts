@@ -10,12 +10,12 @@ export type InvoiceRevisionKind = Doc<"invoiceRevisions">["kind"];
 
 /**
  * A quote as the client sees it: display quantities and amounts, and its
- * totals. With `terms`, it is a full copy (line notes, terms) that the client
- * pages can be served from.
+ * totals. With `terms`, it is a full copy (line notes, terms, the quote's
+ * notes) that the client pages can be served from.
  */
 export type InvoiceSnapshot = Pick<
   Doc<"invoiceRevisions">,
-  "totalUsd" | "subtotalUsd" | "discountAmountUsd" | "lines" | "terms"
+  "totalUsd" | "subtotalUsd" | "discountAmountUsd" | "lines" | "terms" | "quoteNotes"
 >;
 
 /** A snapshot that carries everything the client pages show. */
@@ -111,6 +111,7 @@ export async function snapshotInvoice(
       ids: resolveInvoiceTermsIds(invoice),
       additionalMarkdown: invoice.additionalTermsMarkdown,
     }),
+    ...(invoice.notes ? { quoteNotes: invoice.notes } : {}),
   };
 }
 
@@ -211,6 +212,7 @@ export async function latestClientFacingSnapshot(
     discountAmountUsd: revision.discountAmountUsd,
     lines: revision.lines,
     ...(revision.terms ? { terms: revision.terms } : {}),
+    ...(revision.quoteNotes ? { quoteNotes: revision.quoteNotes } : {}),
   };
 }
 

@@ -13,7 +13,8 @@ import {
   type FilterDefinition,
   type FilterState,
 } from "@/components/filter-bar";
-import { copyQuoteLink, InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
+import { InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
+import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
 import { usePaymentActions } from "@/components/financial/payment-actions";
 import { EmptyState, ListSummary, RowCell, RowGroup, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
@@ -97,6 +98,7 @@ export function InvoicesListClient() {
   const viewer = useSessionViewer();
   const isAdmin = viewer?.isAdmin ?? false;
   const payments = usePaymentActions();
+  const shareQuoteLink = useShareQuoteLink();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
 
   // Starts on the active view, shown as a chip so paid and void are one click away.
@@ -297,7 +299,15 @@ export function InvoicesListClient() {
                               <Link href={`/dashboard/ops-center/invoices/${invoice._id}`}>Open invoice</Link>
                             </DropdownMenuItem>
                             {invoice.publicApprovalToken ? (
-                              <DropdownMenuItem onSelect={() => void copyQuoteLink(invoice.publicApprovalToken!)}>
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  void shareQuoteLink({
+                                    invoiceId: invoice._id,
+                                    token: invoice.publicApprovalToken!,
+                                    alreadySent: invoice.sentAt !== null || invoice.status === "void",
+                                  })
+                                }
+                              >
                                 Copy quote link
                               </DropdownMenuItem>
                             ) : null}

@@ -1,0 +1,62 @@
+"use client";
+
+import { useMutation } from "convex/react";
+import { useAppDialog } from "@/components/ui/app-dialog";
+import { api, type Id } from "@/lib/convex-api";
+import { getConvexErrorMessage } from "@/lib/convex-error";
+import { notify } from "@/lib/notify";
+
+/**
+ * Copy a standalone quote's client link. Copying a never-sent quote's link is
+ * how staff share it over text, so it counts as sending it: it asks once,
+ * copies, then marks the quote sent. A quote the client already has is just
+ * copied.
+ */
+export function useShareQuoteLink() {
+  const { confirm } = useAppDialog();
+  const markSharedByLink = useMutation(api.invoices.markSharedByLink);
+
+  return async function shareQuoteLink(args: {
+    invoiceId: Id<"invoices">;
+    token: string;
+    /** The client has the quote already (or it's void), so there is nothing to mark. */
+    alreadySent: boolean;
+    /** Runs before the quote is marked sent, e.g. saving the editor. Return false to stop. */
+    beforeShare?: () => Promise<boolean>;
+  }) {
+    const url = `${window.location.origin}/event/${args.token}`;
+    if (args.alreadySent) {
+      try {
+        await navigator.clipboard.writeText(url);
+        notify.success("Quote link copied.");
+      } catch {
+        notify.error("Could not copy the link.");
+      }
+      return;
+    }
+    const confirmed = await confirm({
+      title: "Share this quote?",
+      description: "Copying the link marks the quote as sent. The client sees it as it is now.",
+      confirmLabel: "Copy link",
+    });
+    if (!confirmed) return;
+    // Copy first: browsers only allow it right after the click.
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      copied = false;
+    }
+    try {
+      if (args.beforeShare && !(await args.beforeShare())) throw new Error("Save the quote before sharing it.");
+      await markSharedByLink({ id: args.invoiceId });
+    } catch (error) {
+      notify.error(
+        getConvexErrorMessage(error, "Could not mark the quote as sent, so the link won't open for the client yet."),
+      );
+      return;
+    }
+    if (copied) notify.success("Link copied. The quote is marked as sent.");
+    else notify.warning("Marked as sent, but the link couldn't be copied. Open the quote to copy it.");
+  };
+}

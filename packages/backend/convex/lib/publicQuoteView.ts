@@ -244,7 +244,7 @@ export async function loadPublicQuoteView(ctx: QueryCtx, invoice: Doc<"invoices"
       clientCity: invoice.clientCity,
       clientState: invoice.clientState,
       clientPostalCode: invoice.clientPostalCode,
-      notes: invoice.notes,
+      notes: copy.quoteNotes,
       ...displayTotals,
       clientApprovalStatus: invoice.clientApprovalStatus ?? "pending",
       approvedAt: invoice.approvedAt,

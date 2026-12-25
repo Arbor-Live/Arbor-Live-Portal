@@ -26,6 +26,7 @@ import { AdminCascadeDeleteDialog } from "@/components/admin/admin-cascade-delet
 import { useInvoicePdfDownload } from "@/components/financial/invoice-pdf-download-button";
 import type { SendAsArgs } from "@/components/email-threads/send-as-select";
 import { SendQuoteToClientSheet } from "@/components/financial/send-quote-to-client-sheet";
+import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
 import { FollowButton } from "@/components/booking-follow-button";
 import { MetaItem, PageHeader, StatusPill, StatusPillSelect } from "@/components/page-header";
 import { useSessionViewer } from "@/components/session-shell-provider";
@@ -103,7 +104,7 @@ export function InvoiceEditorHeader({
   const withdrawFromClientReview = useMutation(api.invoices.withdrawFromClientReview);
   const recalculateSeriesEquipmentLines = useMutation(api.invoices.recalculateSeriesEquipmentLines);
   const markReadyForClientReview = useMutation(api.invoices.markReadyForClientReview);
-  const markSharedByLink = useMutation(api.invoices.markSharedByLink);
+  const shareQuoteLink = useShareQuoteLink();
   const deleteInvoiceAdmin = useMutation(api.adminDeletes.deleteInvoiceAdmin);
   const deletePreview = useQuery(
     api.adminDeletes.previewInvoiceDeletion,
@@ -242,43 +243,14 @@ export function InvoiceEditorHeader({
     setSendSheet((current) => ({ open: true, key: current.key + 1 }));
   }
 
-  /**
-   * Copying a never-sent quote's link is how staff share it over text, so it
-   * counts as sending it: confirm, copy, then mark it sent.
-   */
   async function copyQuoteLink() {
-    if (!activeInvoiceId || !quoteUrl) return;
-    if (stage !== "not_sent") {
-      await copyToClipboard(quoteUrl, "Quote link copied to clipboard.");
-      return;
-    }
-    const confirmed = await confirm({
-      title: "Share this quote?",
-      description: "Copying the link marks the quote as sent. The client sees it as it is now.",
-      confirmLabel: "Copy link",
+    if (!activeInvoiceId || !draft.approvalToken) return;
+    await shareQuoteLink({
+      invoiceId: activeInvoiceId,
+      token: draft.approvalToken,
+      alreadySent: stage !== "not_sent",
+      beforeShare: async () => !draft.isDraftDirty || (await draft.persistDraft()),
     });
-    if (!confirmed) return;
-    // Copy first: browsers only allow it right after the click.
-    let copied = true;
-    try {
-      await navigator.clipboard.writeText(quoteUrl);
-    } catch {
-      copied = false;
-    }
-    try {
-      if (draft.isDraftDirty) {
-        const saved = await draft.persistDraft();
-        if (!saved) throw new Error("Save the quote before sharing it.");
-      }
-      await markSharedByLink({ id: activeInvoiceId });
-    } catch (error) {
-      notify.error(
-        getConvexErrorMessage(error, "Could not mark the quote as sent, so the link won't open for the client yet."),
-      );
-      return;
-    }
-    if (copied) notify.success("Link copied. The quote is marked as sent.");
-    else notify.warning("Marked as sent, but the link couldn't be copied. Copy it from the Quote link field.");
   }
 
   const hostName =
