@@ -18,7 +18,7 @@ import { formatDateTime, formatDateTimeRange, formatTime } from "@/lib/format";
 export type MyShift = NonNullable<FunctionReturnType<typeof api.eventCrew.getMyShiftForEvent>>;
 
 function mapsHref({ googleMapsUrl, address }: NonNullable<MyShift["venue"]>) {
-  if (googleMapsUrl) return googleMapsUrl;
+  if (googleMapsUrl && /^https?:\/\//i.test(googleMapsUrl.trim())) return googleMapsUrl.trim();
   if (!address) return null;
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 }
@@ -128,8 +128,8 @@ function CrewBlock({ crew }: { crew: MyShift["crew"] }) {
     <section className="space-y-2" data-testid="your-shift-crew">
       <SectionHeading icon={UsersThreeIcon}>Crew</SectionHeading>
       <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-        {crew.map((group) => (
-          <div key={`${group.section}:${group.startsAt ?? "none"}`} className="min-w-0">
+        {crew.map((group, groupIndex) => (
+          <div key={`${groupIndex}:${group.section}`} className="min-w-0">
             <p className="font-medium">
               {group.section}
               {group.startsAt !== undefined && (sectionCounts.get(group.section) ?? 0) > 1 ? (
@@ -140,8 +140,8 @@ function CrewBlock({ crew }: { crew: MyShift["crew"] }) {
               ) : null}
             </p>
             <ul className="text-muted-foreground">
-              {group.people.map((person) => (
-                <li key={`${person.name}:${person.role}`} className="break-words">
+              {group.people.map((person, personIndex) => (
+                <li key={`${personIndex}:${person.name}`} className="break-words">
                   <span className={person.isYou ? "font-medium text-foreground" : undefined}>
                     {person.isYou ? "You" : person.name}
                   </span>

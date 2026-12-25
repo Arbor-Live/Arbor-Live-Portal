@@ -2,11 +2,11 @@ import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { findAuthUsersByIds } from "./auth";
-import { resolveVenueLocation } from "./crewTraineeIntro";
 import { isShiftFilled, isTraineeShift } from "./crewShiftKinds";
 import { normalizeEventStatus } from "./eventStatus";
 import { isSectionBlockType } from "./scheduleBlockTypes";
 import { resolveUserContact } from "./userContact";
+import { resolveInheritedVenueFields } from "./venues";
 
 const EVENT_ROW_CAP = 500;
 
@@ -48,6 +48,31 @@ export const myEventShiftValue = v.object({
 
 type SectionBlock = Pick<Doc<"eventScheduleBlocks">, "_id" | "label" | "startsAt">;
 
+/**
+ * Address and maps link from the nearest venue that has each. The link is kept
+ * only when it comes from the same venue as the address, or there is no address:
+ * a link from further up the tree would open a different place than the one shown.
+ */
+async function resolveShiftVenue(ctx: QueryCtx, event: Doc<"events">) {
+  const name = event.venueName?.trim() || undefined;
+  const venue = event.venueId ? await ctx.db.get(event.venueId) : null;
+  if (!venue) return name ? { name } : null;
+  const inherited = await resolveInheritedVenueFields(ctx, venue.parentId);
+  const pick = (own: string | undefined, found: { value: string; source: { path: string } } | undefined) =>
+    own?.trim()
+      ? { value: own.trim(), sourcePath: venue.path }
+      : found?.value.trim()
+        ? { value: found.value.trim(), sourcePath: found.source.path }
+        : undefined;
+  const address = pick(venue.address, inherited.address);
+  const maps = pick(venue.googleMapsUrl, inherited.googleMapsUrl);
+  return {
+    name: name || venue.path || venue.name,
+    address: address?.value,
+    googleMapsUrl: maps && (!address || address.sourcePath === maps.sourcePath) ? maps.value : undefined,
+  };
+}
+
 const sectionLabel = (block: SectionBlock | undefined) => block?.label.trim() || undefined;
 
 /**
@@ -87,10 +112,9 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
     (lead, index) => leadSlots.findIndex((other) => other.userId === lead.userId) === index,
   );
 
-  const [usersById, venue, venueDoc, leadContacts] = await Promise.all([
+  const [usersById, venue, leadContacts] = await Promise.all([
     findAuthUsersByIds(ctx, staffed.map((shift) => shift.userId!)),
-    resolveVenueLocation(ctx, event),
-    event.venueId ? ctx.db.get(event.venueId) : null,
+    resolveShiftVenue(ctx, event),
     Promise.all(leadSlotsDeduped.map((lead) => resolveUserContact(ctx, lead.userId))),
   ]);
 
@@ -129,10 +153,6 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
     groups.set(key, group);
   }
 
-  // A space with its own address but no maps link must not borrow a parent's link: it would open another place.
-  const googleMapsUrl =
-    venueDoc?.address?.trim() && !venueDoc.googleMapsUrl?.trim() ? undefined : venue.googleMapsUrl;
-
   return {
     shifts: [...mine]
       .sort((a, b) => a.startsAt - b.startsAt)
@@ -144,10 +164,7 @@ export async function loadMyEventShift(ctx: QueryCtx, event: Doc<"events">, user
         endsAt: shift.endsAt,
         callTime: shift.callTime !== undefined && shift.callTime < shift.startsAt ? shift.callTime : undefined,
       })),
-    venue:
-      venue.venueName || venue.address || googleMapsUrl
-        ? { name: venue.venueName, address: venue.address, googleMapsUrl }
-        : null,
+    venue: venue && (venue.name || venue.address || venue.googleMapsUrl) ? venue : null,
     leads,
     crew: [...groups.values()]
       .sort((a, b) => (a.startsAt ?? Infinity) - (b.startsAt ?? Infinity))

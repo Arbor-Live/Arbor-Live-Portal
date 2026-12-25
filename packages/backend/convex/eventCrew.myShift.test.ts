@@ -354,3 +354,45 @@ test("a section with a blank name falls back to the role and a plain Crew group"
   expect(result?.shifts[0]?.section).toBe("FOH");
   expect(result?.crew[0]?.section).toBe("Crew");
 });
+
+test("a link two levels up is not paired with an address from a nearer parent", async () => {
+  const t = makeTest();
+  const { user: me } = await arborMember(t);
+  const { eventId, show } = await seedEvent(t);
+  await t.run(async (ctx) => {
+    const grandparent = await ctx.db.insert("venues", {
+      name: "Campus",
+      path: "Campus",
+      kind: "building",
+      venueType: "campus",
+      googleMapsUrl: "https://maps.example/campus",
+      createdAt: START,
+      updatedAt: START,
+    });
+    const parent = await ctx.db.insert("venues", {
+      name: "Hall",
+      parentId: grandparent,
+      path: "Campus > Hall",
+      kind: "building",
+      venueType: "hall",
+      address: "9 Hall Rd, Stanford, CA",
+      createdAt: START,
+      updatedAt: START,
+    });
+    const child = await ctx.db.insert("venues", {
+      name: "Room",
+      parentId: parent,
+      path: "Campus > Hall > Room",
+      kind: "indoor",
+      venueType: "room",
+      createdAt: START,
+      updatedAt: START,
+    });
+    await ctx.db.patch(eventId, { venueId: child, venueName: "Campus > Hall > Room" });
+  });
+  await addShift(t, eventId, { userId: me._id, scheduleBlockId: show, role: "FOH", startsAt: START, endsAt: START + HOUR });
+
+  const result = await myShift(t, me, eventId);
+
+  expect(result?.venue).toEqual({ name: "Campus > Hall > Room", address: "9 Hall Rd, Stanford, CA" });
+});
