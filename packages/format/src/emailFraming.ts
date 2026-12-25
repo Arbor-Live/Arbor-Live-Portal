@@ -304,6 +304,8 @@ function greetingLength(message: string, recipientName: string | undefined) {
     const rest = text.slice(match.length);
     const isPartial =
       (new RegExp(`^${GREETING_WORD}(?: +\\p{Ll}+)?[^\\p{L}]*$`, "u").test(match) && STARTS_WITH_A_NAME.test(rest)) ||
+      // "Hi Alex, Setup and teardown: 2 hours." and "Hi Alex, Priya and Sam: …" look the same.
+      new RegExp(`^${GREETING_WORD} +\\p{L}[^,]*, *[^,]+ (?:and|&) [^,]*,?$`, "u").test(match) ||
       ENDS_MID_NAME.test(match);
     return isPartial ? 0 : match.length;
   }

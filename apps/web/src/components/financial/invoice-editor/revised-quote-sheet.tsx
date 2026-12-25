@@ -16,6 +16,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { useHeldQuery } from "@/hooks/use-held-query";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
@@ -64,7 +65,7 @@ export function RevisedQuoteSheet({
   // Sending changes what the preview compares against; keep showing what was sent while the sheet closes.
   const [sentPreview, setSentPreview] = useState<typeof livePreview>(undefined);
   const preview = sentPreview ?? livePreview;
-  const email = useQuery(
+  const email = useHeldQuery(
     api.emailThreads.bookingEmailPreview,
     open ? { invoiceId, to: toEmail, editor: editorQuote } : "skip",
   );

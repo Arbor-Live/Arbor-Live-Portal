@@ -195,11 +195,17 @@ const COMPOSERS: Record<string, Composer> = {
   },
   "first send of a request quote with unsaved edits": async (t, staff) => {
     const invoiceId = await seedRequestQuote(t);
+    const { termsIds } = (await t.run(async (ctx) => ctx.db.get(invoiceId)))!;
     return {
       source: { kind: "quote", invoiceId, editor: editorQuote(640) },
       send: async () => {
         await saveQuote(staff, invoiceId, 640);
-        await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: MESSAGE });
+        // The editor sends its ticked terms along.
+        await staff.mutation(api.invoices.markReadyForClientReview, {
+          id: invoiceId,
+          clientMessage: MESSAGE,
+          termsIds,
+        });
       },
     };
   },

@@ -2,7 +2,6 @@
 
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "convex/react";
 import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { SendAsSelect, type SendAsArgs, useSendAs } from "@/components/email-threads/send-as-select";
 import { Button } from "@/components/ui/button";
@@ -17,6 +16,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import type { EditorQuoteForEmail } from "@/components/financial/invoice-editor/invoice-draft-model";
+import { useHeldQuery } from "@/hooks/use-held-query";
 import { api, type Id } from "@/lib/convex-api";
 import { notify } from "@/lib/notify";
 
@@ -50,7 +50,7 @@ export function SendQuoteToClientSheet({
   onSend,
 }: SendQuoteToClientSheetProps) {
   const { choice, picked, setPicked, sendAs } = useSendAs(manager);
-  const preview = useQuery(
+  const preview = useHeldQuery(
     api.emailThreads.bookingEmailPreview,
     open && invoiceId ? { invoiceId, to: toEmail, editor: editorQuote } : "skip",
   );
