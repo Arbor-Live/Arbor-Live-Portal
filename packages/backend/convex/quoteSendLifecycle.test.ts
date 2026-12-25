@@ -806,6 +806,8 @@ test("a booking-request draft starts with the default terms, so its first send g
   // Label order, active defaults only.
   expect((await invoiceOf(t, invoiceId)).termsIds).toEqual([cancellation, standard]);
 
+  // It starts with no lines; staff add one in the editor.
+  await saveRate(staff, invoiceId, 500, [cancellation, standard]);
   await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
   expect((await invoiceOf(t, invoiceId)).status).toBe("finalized");
 });

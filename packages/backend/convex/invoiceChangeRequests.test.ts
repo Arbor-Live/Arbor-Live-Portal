@@ -97,17 +97,17 @@ test("a change request stays in the history after staff reply to it", async () =
     totalUsd: 500,
   });
 
-  // Staff drop the line, then reply.
+  // Staff swap the line for a cheaper one, then reply.
   await t.run(async (ctx) => {
     const line = await ctx.db
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
       .first();
-    await ctx.db.delete(line!._id);
+    await ctx.db.patch(line!._id, { label: "Photo booth", rateUsd: 200, amountUsd: 200 });
   });
   const { number } = await staff.mutation(api.invoices.sendRevisedQuote, {
     id: invoiceId,
-    message: "Removed it.",
+    message: "Swapped it.",
   });
   expect(number).toBe(2);
 
@@ -120,8 +120,8 @@ test("a change request stays in the history after staff reply to it", async () =
   const revisions = await revisionsOf(t, invoiceId);
   expect(revisions.map((r) => [r.number, r.kind, r.note, r.totalUsd])).toEqual([
     [1, "changes_requested", "Drop the photographer", 500],
-    [2, "sent", "Removed it.", 0],
-    [3, "changes_requested", "Actually, add it back", 0],
+    [2, "sent", "Swapped it.", 200],
+    [3, "changes_requested", "Actually, add it back", 200],
   ]);
   expect(revisions[0].actorName).toBe("Jordan Client");
 
@@ -493,6 +493,17 @@ async function seedRequestPortalQuote(t: Test, extra: { alreadySent?: boolean } 
     await ctx.db.patch(invoiceId, {
       termsIds: [termsId],
       ...(extra.alreadySent ? { status: "finalized" as const, clientReviewReadyAt: now - 1000 } : {}),
+    });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: now,
+      updatedAt: now,
     });
   });
   return invoiceId;
