@@ -688,7 +688,7 @@ function RequestList({
                   </RowCell>
                   <StatusPill
                     tone={STAGE_TONES[borrowStage(request, nowMs)]}
-                    className="hidden h-6 w-32 shrink-0 justify-center sm:inline-flex"
+                    className="h-6 shrink-0 justify-center sm:w-32"
                   >
                     {STAGE_LABELS[borrowStage(request, nowMs)]}
                   </StatusPill>

@@ -19,8 +19,8 @@ export function StaffEquipmentBar({ assetId }: { assetId: string }) {
   const retired = staff.lifecycle === "retired";
 
   return (
-    <div className="border-b bg-muted/40" data-testid="staff-equipment-bar">
-      <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-6xl px-4 pt-8 sm:px-6 lg:px-8" data-testid="staff-equipment-bar">
+      <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-0.5 text-sm">
           <p className="font-medium">
             {staff.typeName} · <span className="font-mono">{staff.assetId}</span>
