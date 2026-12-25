@@ -11,11 +11,13 @@ import {
   buildCrewRowsFromLinkedEvent,
   buildInvoiceCrewRowsFromShiftTemplateDrafts,
   applyCrewDayRates,
+  crewRowsOnLoad,
   mergeEventCrewWithManualRows,
   withoutScheduleCrewRows,
   type CrewAssigneeRate,
   type CrewOtherShift,
   type InvoiceCrewRow,
+  type SavedCrewSource,
 } from "@/lib/invoice-crew-from-event";
 import type { SeriesShiftTemplateDraft } from "@/lib/event-series-shifts";
 import { getConvexAppErrorData, getConvexErrorMessage } from "@/lib/convex-error";
@@ -112,7 +114,7 @@ export function useInvoiceDraft({
   const artistsHydratedFromInvoiceRef = useRef(false);
   const baselineSignaturePendingRef = useRef(false);
   const serverArtistLinesRef = useRef<ReturnType<typeof serverArtistLinesByNeed> | null>(null);
-  const savedCrewSnapshotRef = useRef<CrewRow[]>([]);
+  const savedCrewSnapshotRef = useRef<Array<{ row: CrewRow; source: SavedCrewSource }>>([]);
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
   const prefillSavedRef = useRef(false);
@@ -455,13 +457,15 @@ export function useInvoiceDraft({
     hasHydratedFromServerRef.current = true;
     const savedCrewRows = lineItems.filter((row) => row.section === "crew");
     savedCrewSnapshotRef.current = savedCrewRows.map((row) => ({
-      label: row.label,
-      quantity: row.quantity.toString(),
-      rateUsd: row.rateUsd.toString(),
-      ...(row.memberCount && row.performanceHours
-        ? { people: row.memberCount.toString(), hours: row.performanceHours.toString() }
-        : {}),
-      ...(row.crewSource ? { source: row.crewSource } : {}),
+      row: {
+        label: row.label,
+        quantity: row.quantity.toString(),
+        rateUsd: row.rateUsd.toString(),
+        ...(row.memberCount && row.performanceHours
+          ? { people: row.memberCount.toString(), hours: row.performanceHours.toString() }
+          : {}),
+      },
+      source: row.crewSource,
     }));
     const savedCustomRate =
       invoice.crewRateMode === "custom"
@@ -557,7 +561,7 @@ export function useInvoiceDraft({
     if (linkedEvent && !linkedSeries) {
       // Crew lines for a single linked event come from the event schedule editor.
       // Hand-added hours don't: restore those now so the schedule merge keeps them.
-      const manualRows = savedCrewSnapshotRef.current.filter((row) => row.source === "manual");
+      const manualRows = crewRowsOnLoad(savedCrewSnapshotRef.current, "event");
       if (manualRows.length) {
         setCrewRows((current) => [...current.filter((row) => row.source !== "manual"), ...manualRows]);
       }
@@ -565,15 +569,7 @@ export function useInvoiceDraft({
     }
 
     if (savedCrewSnapshotRef.current.length) {
-      // On a series quote, a saved line that isn't hand-added came from the
-      // template (older saves left it unmarked), so the template replaces it.
-      // On an unlinked quote, unmarked lines were typed in and stay as they are.
-      const fromTemplate = Boolean(linkedSeries);
-      setCrewRows(
-        savedCrewSnapshotRef.current.map((row) =>
-          fromTemplate && !row.source ? { ...row, source: "event" as const } : row,
-        ),
-      );
+      setCrewRows(crewRowsOnLoad(savedCrewSnapshotRef.current, linkedSeries ? "series" : "none"));
     }
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
 
@@ -612,28 +608,32 @@ export function useInvoiceDraft({
 
     const rateByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.performerHourlyRateUsd]));
     const membersByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.memberCount]));
+    const lineupRows = eventPerformers.map((performer) => {
+      const base = {
+        organizationId: performer.organizationId,
+        label: performer.bandName,
+        eventId: performer.eventId,
+        needId: performer.needId ?? undefined,
+      };
+      // The booking's price is the one the quote bills.
+      if (performer.price) return { ...base, ...artistRowPriceFields(performer.price) };
+      const profileRate = rateByOrg.get(performer.organizationId) ?? 0;
+      const profileMembers = membersByOrg.get(performer.organizationId) ?? 0;
+      return {
+        ...base,
+        hours: "1",
+        people: profileMembers > 0 ? profileMembers.toString() : "1",
+        rateUsd: profileRate > 0 ? profileRate.toString() : "0",
+      };
+    });
+    // Artist lines typed before the event was linked stay; the lineup adds the
+    // acts the quote doesn't bill yet.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
-    setSection(
-      "artists",
-      eventPerformers.map((performer) => {
-        const base = {
-          organizationId: performer.organizationId,
-          label: performer.bandName,
-          eventId: performer.eventId,
-          needId: performer.needId ?? undefined,
-        };
-        // The booking's price is the one the quote bills.
-        if (performer.price) return { ...base, ...artistRowPriceFields(performer.price) };
-        const profileRate = rateByOrg.get(performer.organizationId) ?? 0;
-        const profileMembers = membersByOrg.get(performer.organizationId) ?? 0;
-        return {
-          ...base,
-          hours: "1",
-          people: profileMembers > 0 ? profileMembers.toString() : "1",
-          rateUsd: profileRate > 0 ? profileRate.toString() : "0",
-        };
-      }),
-    );
+    setSection("artists", (current) => {
+      const billedActs = new Set(current.map((row) => row.organizationId));
+      const added = lineupRows.filter((row) => !billedActs.has(row.organizationId));
+      return added.length > 0 ? [...current, ...added] : current;
+    });
   }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, setSection]);
 
   // --- Host, contact, manager ---------------------------------------------

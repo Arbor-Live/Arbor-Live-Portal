@@ -24,8 +24,9 @@ import {
   attachPullListRowsToQuote,
   equipmentLinesFromPullListRows,
   invoiceHasPrimaryEvent,
-  keepTypedCrewLinesOnFirstLink,
+  markUnsourcedCrewLinesAsSchedule,
   pullListRowKind,
+  pullListsMatch,
   quoteClientFieldsFromEvent,
   type QuoteClientFields,
 } from "./lib/quoteFromEvent";
@@ -159,7 +160,7 @@ const lineItemInput = v.object({
   needId: v.optional(v.id("eventArtistNeeds")),
   memberCount: v.optional(v.number()),
   performanceHours: v.optional(v.number()),
-  crewSource: v.optional(v.union(v.literal("manual"), v.literal("event"))),
+  crewSource: v.optional(v.union(v.literal("manual"), v.literal("event"), v.literal("typed"))),
   /** Artist lines: a line added as a new act opens its own position (no adoption). */
   opensPosition: v.optional(v.boolean()),
 });
@@ -190,8 +191,8 @@ type LineInput = {
   memberCount?: number;
   /** Artist and crew lines: hours each person works or performs. */
   performanceHours?: number;
-  /** Crew lines: hand-added hours on a linked quote, or generated from the schedule. */
-  crewSource?: "manual" | "event";
+  /** Crew lines: where the line came from (see `invoiceLineItems.crewSource`). */
+  crewSource?: "manual" | "event" | "typed";
   /** Artist lines: added as a new act, so it opens its own position (not stored). */
   opensPosition?: boolean;
 };
@@ -2746,18 +2747,24 @@ export const createDraftForEvent = mutation({
 
       // Gear already on the pull list is what the quote bills. A cancelled day
       // isn't billed, and a row whose package or type is gone can't be priced.
-      const pullRows: Doc<"eventPullListItems">[] = [];
+      const rowsByDay: Doc<"eventPullListItems">[][] = [];
       for (const day of days) {
         if (day.status === "cancelled") continue;
         const rows = await ctx.db
           .query("eventPullListItems")
           .withIndex("by_eventId", (q) => q.eq("eventId", day._id))
           .take(500);
+        const priced: Doc<"eventPullListItems">[] = [];
         for (const row of rows) {
           const itemId = pullListRowKind(row) === "package" ? row.packageId : row.typeId;
-          if (itemId && (await ctx.db.get(itemId))) pullRows.push(row);
+          if (itemId && (await ctx.db.get(itemId))) priced.push(row);
         }
+        rowsByDay.push(priced);
       }
+      // A booking's equipment line is split evenly across its days, so it can
+      // only stand for pull lists that match. Days with different gear keep
+      // their lists as they are and the quote starts without equipment lines.
+      const pullRows = pullListsMatch(rowsByDay) ? rowsByDay.flat() : [];
       const equipmentLines = equipmentLinesFromPullListRows(pullRows);
       if (equipmentLines.length > 0) {
         const totals = await computeTotals(
@@ -2874,9 +2881,6 @@ export const linkEvent = mutation({
       }
 
       const now = Date.now();
-      if (!(await invoiceHasPrimaryEvent(ctx, args.id))) {
-        await keepTypedCrewLinesOnFirstLink(ctx, args.id, now);
-      }
       const eventHost = invoice.groupId ? null : await quoteClientFieldsFromEvent(ctx, event);
       if (eventHost?.groupId) {
         await ctx.db.patch(args.id, {
@@ -2923,6 +2927,30 @@ export const unlinkEvent = mutation({
       const now = Date.now();
       await ctx.db.patch(event._id, { invoiceId: undefined, updatedAt: now });
       await syncMultiDayGroupForInvoice(ctx, args.id, now);
+
+      // The last day took the schedule with it. An unsent draft drops its
+      // schedule crew lines here, since the editor may have no line left to
+      // save. A quote the client can see keeps them until staff save.
+      if (!(await invoiceHasPrimaryEvent(ctx, args.id))) {
+        await markUnsourcedCrewLinesAsSchedule(ctx, args.id, now);
+        const invoice = await ctx.db.get(args.id);
+        const unsent =
+          invoice &&
+          invoice.status === "draft" &&
+          (invoice.clientApprovalStatus ?? "pending") !== "approved" &&
+          !invoice.clientReviewReadyAt;
+        if (unsent) {
+          const lines = await ctx.db
+            .query("invoiceLineItems")
+            .withIndex("by_invoiceId", (q) => q.eq("invoiceId", args.id))
+            .take(500);
+          const scheduleLines = lines.filter(
+            (line) => line.section === "crew" && line.crewSource === "event",
+          );
+          for (const line of scheduleLines) await ctx.db.delete(line._id);
+          if (scheduleLines.length > 0) await patchTotalsFromStoredLines(ctx, invoice);
+        }
+      }
       return null;
     });
   },

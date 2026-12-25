@@ -422,7 +422,7 @@ export type InvoiceLineItemInput = {
   needId?: Id<"eventArtistNeeds">;
   memberCount?: number;
   performanceHours?: number;
-  crewSource?: "manual" | "event";
+  crewSource?: "manual" | "event" | "typed";
   opensPosition?: boolean;
 };
 
@@ -519,8 +519,9 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       quantity: Number(row.quantity),
       rateUsd: crewLineRateUsd(row, ctx.crewRateMode, ctx.customCrewRateUsd, ctx.settings),
       ...(split ? { memberCount: split.people, performanceHours: split.hours } : {}),
-      // Where the line came from, so a reload keeps hand-added hours and rebuilds schedule lines.
-      ...(row.source ? { crewSource: row.source } : {}),
+      // Where the line came from, so a reload (or a later link) keeps what was
+      // typed and rebuilds only what a schedule produced.
+      crewSource: row.source ?? ("typed" as const),
     });
   }
   for (const row of lines.fees) {

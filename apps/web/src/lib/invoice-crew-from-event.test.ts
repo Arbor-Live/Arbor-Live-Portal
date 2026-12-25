@@ -4,6 +4,7 @@ import {
   buildCrewRowsFromLinkedEvent,
   buildCrewRowsFromShifts,
   crewOtherShiftsFromConflicts,
+  crewRowsOnLoad,
   mergeEventCrewWithManualRows,
   withoutScheduleCrewRows,
   type InvoiceCrewRow,
@@ -177,5 +178,47 @@ describe("crew rows across linking and relinking an event", () => {
     expect(mergeEventCrewWithManualRows([schedule("Setup — Sound (Alex)")], [stale])).toEqual([
       schedule("Setup — Sound (Alex)"),
     ]);
+  });
+});
+
+describe("crew rows a quote loads with", () => {
+  const row = (label: string): InvoiceCrewRow => ({ label, quantity: "3" });
+  const saved = [
+    { row: row("Setup — Sound (Open slot)"), source: "event" as const },
+    { row: row("Older schedule line"), source: undefined },
+    { row: row("Late strike"), source: "manual" as const },
+    { row: row("Stage manager"), source: "typed" as const },
+  ];
+
+  it("keeps only hand-added lines on a linked quote, where the schedule supplies the rest", () => {
+    expect(crewRowsOnLoad(saved, "event")).toEqual([
+      { ...row("Late strike"), source: "manual" },
+      { ...row("Stage manager"), source: "manual" },
+    ]);
+  });
+
+  it("loads a series quote's other lines as template lines to replace", () => {
+    expect(crewRowsOnLoad(saved, "series").map((line) => line.source)).toEqual([
+      "event",
+      "event",
+      "manual",
+      "manual",
+    ]);
+  });
+
+  it("loads every line on an unlinked quote, with a left-over schedule line still marked", () => {
+    expect(crewRowsOnLoad(saved, "none").map((line) => [line.label, line.source])).toEqual([
+      ["Setup — Sound (Open slot)", "event"],
+      ["Older schedule line", undefined],
+      ["Late strike", "manual"],
+      ["Stage manager", undefined],
+    ]);
+  });
+
+  it("bills an older quote's schedule once after it is unlinked and linked again", () => {
+    // Its saved schedule line has no source. Linked, the editor rebuilds it.
+    const olderQuote = [{ row: row("Setup — Sound (Open slot)"), source: undefined }];
+    const rebuilt: InvoiceCrewRow = { ...row("Setup — Sound (Open slot)"), source: "event" };
+    expect(mergeEventCrewWithManualRows([rebuilt], crewRowsOnLoad(olderQuote, "event"))).toEqual([rebuilt]);
   });
 });

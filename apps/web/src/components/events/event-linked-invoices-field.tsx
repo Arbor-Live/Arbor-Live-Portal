@@ -12,7 +12,12 @@ import {
   type SearchableSelectOption,
 } from "@/components/inventory/searchable-select";
 import { getConvexErrorMessage } from "@/lib/convex-error";
-import { addLinkedInvoice, type LinkedInvoiceIds } from "@/lib/event-linked-invoices";
+import {
+  addLinkedInvoice,
+  makePrimaryInvoice,
+  removeLinkedInvoice,
+  type LinkedInvoiceIds,
+} from "@/lib/event-linked-invoices";
 import { notify } from "@/lib/notify";
 
 /** Matches `MAX_ADDITIONAL_INVOICES_PER_EVENT` in `eventInvoiceLinks.ts`. */
@@ -46,29 +51,29 @@ export function EventLinkedInvoicesField({
   const atAdditionalLimit = additionalInvoiceIds.length >= MAX_ADDITIONAL_INVOICES;
   const current = { primaryInvoiceId, additionalInvoiceIds };
 
-  async function addInvoice(invoiceId: string) {
-    if (!invoiceId || linkedIds.includes(invoiceId) || atAdditionalLimit || checking) return;
-    if (primaryInvoiceId) {
-      onChange(addLinkedInvoice(current, invoiceId));
-      return;
-    }
-    // Making it the primary groups this event with any event it already bills
-    // into one multi-day booking, so ask before doing that.
+  /**
+   * How an invoice joins as this event's primary. Leading the event groups it
+   * with any event the invoice already bills, so that is asked first. Null
+   * means the question was dismissed.
+   */
+  async function askHowToLead(invoiceId: string) {
+    const billed = (
+      await convex.query(api.invoices.listPrimaryEvents, { id: invoiceId as Id<"invoices"> })
+    ).filter((event) => event._id !== eventId);
+    if (billed.length === 0) return "day" as const;
+    return await bookingLinkPrompt.ask({
+      quoteLabel: optionById.get(invoiceId)?.label ?? "This invoice",
+      eventTitle: eventTitle.trim() || "this event",
+      billedEventTitles: billed.map((event) => event.title),
+    });
+  }
+
+  /** One check at a time, with a failed lookup reported instead of guessed around. */
+  async function withBookingCheck(run: () => Promise<void>) {
+    if (checking) return;
     setChecking(true);
     try {
-      const billed = (
-        await convex.query(api.invoices.listPrimaryEvents, { id: invoiceId as Id<"invoices"> })
-      ).filter((event) => event._id !== eventId);
-      if (billed.length === 0) {
-        onChange(addLinkedInvoice(current, invoiceId));
-        return;
-      }
-      const choice = await bookingLinkPrompt.ask({
-        quoteLabel: optionById.get(invoiceId)?.label ?? "This invoice",
-        eventTitle: eventTitle.trim() || "this event",
-        billedEventTitles: billed.map((event) => event.title),
-      });
-      if (choice) onChange(addLinkedInvoice(current, invoiceId, choice));
+      await run();
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Could not check what this invoice already bills."));
     } finally {
@@ -76,26 +81,36 @@ export function EventLinkedInvoicesField({
     }
   }
 
-  function removeInvoice(invoiceId: string) {
-    if (invoiceId === primaryInvoiceId) {
-      const [nextPrimary, ...rest] = additionalInvoiceIds;
-      onChange({ primaryInvoiceId: nextPrimary ?? "", additionalInvoiceIds: rest });
+  function addInvoice(invoiceId: string) {
+    if (!invoiceId || linkedIds.includes(invoiceId) || atAdditionalLimit) return;
+    if (primaryInvoiceId) {
+      onChange(addLinkedInvoice(current, invoiceId));
       return;
     }
-    onChange({
-      primaryInvoiceId,
-      additionalInvoiceIds: additionalInvoiceIds.filter((id) => id !== invoiceId),
+    void withBookingCheck(async () => {
+      const choice = await askHowToLead(invoiceId);
+      if (choice) onChange(addLinkedInvoice(current, invoiceId, choice));
+    });
+  }
+
+  function removeInvoice(invoiceId: string) {
+    const next = additionalInvoiceIds[0];
+    if (invoiceId !== primaryInvoiceId || !next) {
+      onChange(removeLinkedInvoice(current, invoiceId, false));
+      return;
+    }
+    // The next invoice takes over as primary unless that would form a booking.
+    void withBookingCheck(async () => {
+      const billed = (
+        await convex.query(api.invoices.listPrimaryEvents, { id: next as Id<"invoices"> })
+      ).filter((event) => event._id !== eventId);
+      onChange(removeLinkedInvoice(current, invoiceId, billed.length === 0));
     });
   }
 
   function makePrimary(invoiceId: string) {
-    if (invoiceId === primaryInvoiceId) return;
-    onChange({
-      primaryInvoiceId: invoiceId,
-      additionalInvoiceIds: [
-        ...(primaryInvoiceId ? [primaryInvoiceId] : []),
-        ...additionalInvoiceIds.filter((id) => id !== invoiceId),
-      ],
+    void withBookingCheck(async () => {
+      if ((await askHowToLead(invoiceId)) === "day") onChange(makePrimaryInvoice(current, invoiceId));
     });
   }
 
@@ -106,7 +121,7 @@ export function EventLinkedInvoicesField({
       ) : (
         <SearchableSelect
           value=""
-          onChange={(invoiceId) => void addInvoice(invoiceId)}
+          onChange={addInvoice}
           options={addOptions}
           placeholder="Search invoices…"
           emptyLabel="Add invoice"

@@ -42,7 +42,7 @@ export type InvoiceCrewRow = {
   /**
    * "event": built from a linked schedule, and rebuilt whenever it is read.
    * "manual": added by hand on a linked quote. Unset: typed into a quote that
-   * has no event yet.
+   * has no event (saved as "typed").
    */
   source?: "event" | "manual";
   userId?: string;
@@ -409,6 +409,34 @@ export function mergeEventCrewWithManualRows(
     .filter((row) => row.source !== "event")
     .map((row) => (row.source === "manual" ? row : { ...row, source: "manual" as const }));
   return [...eventRows, ...handRows];
+}
+
+/** A crew line's source as saved (`invoiceLineItems.crewSource`); unset on lines saved before sources were recorded. */
+export type SavedCrewSource = "event" | "manual" | "typed" | undefined;
+
+/**
+ * The crew rows a quote starts with when it loads, from its saved lines.
+ * - Linked to an event: only the hand-added lines ("manual", and "typed" from
+ *   before the quote had an event). The schedule supplies the rest.
+ * - Linked to a series: those hand-added lines, plus every other saved line
+ *   as a schedule line for the template to replace.
+ * - Not linked: every saved line. A schedule line left from an earlier link
+ *   keeps its mark, so linking again replaces it.
+ * A line with no saved source is a schedule line on a linked quote (as it
+ * always was) and a typed line on an unlinked one.
+ */
+export function crewRowsOnLoad(
+  saved: ReadonlyArray<{ row: InvoiceCrewRow; source: SavedCrewSource }>,
+  link: "event" | "series" | "none",
+): InvoiceCrewRow[] {
+  if (link === "none") {
+    return saved.map(({ row, source }) => ({ ...row, source: source === "typed" ? undefined : source }));
+  }
+  const rows = saved.map(({ row, source }) => ({
+    ...row,
+    source: source === "manual" || source === "typed" ? ("manual" as const) : ("event" as const),
+  }));
+  return link === "event" ? rows.filter((row) => row.source === "manual") : rows;
 }
 
 /** The rows left when a quote loses its schedule: the hand-added ones. */

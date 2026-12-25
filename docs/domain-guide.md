@@ -814,7 +814,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   event's host, the billing contact (the booking request's, else the host's
   only active contact), a due date of Day 1 + 30 days, and one equipment line
   per pull-list package or type. Those pull-list rows then follow the quote
-  like rows scaffolded from an invoice. Crew and lineup lines come from the
+  like rows scaffolded from an invoice. On a multi-day booking the gear is
+  billed only when every day's pull list matches (the line is split evenly
+  across days); otherwise the lists stay as they are and the quote starts
+  without equipment lines. Crew and lineup lines come from the
   link, as on any linked quote, and the editor saves them on first open. A
   recurring series still gets its quote from the series page.
 - **Linking events from the quote editor.** The editor's Events card links and
@@ -822,15 +825,20 @@ Update `YEARS` there when the Registrar publishes new dates.
   invoice joins as a day; the second day forms a multi-day booking
   (`syncMultiDayGroupForInvoice`), so both the editor and the event Billing
   tab ask first: bill the events as days of one booking, or keep the event
-  separate and add the quote as an extra invoice. An event that already has a
-  primary invoice only joins as an extra. Taking a day off removes its
-  schedule crew lines, and its artist lines while other days remain.
+  separate and add the quote as an extra invoice. "Make primary" asks too, and
+  removing a primary promotes the next invoice only when that forms no
+  booking. An event that already has a primary invoice only joins as an extra.
+  Taking a day off removes its schedule crew lines, and its artist lines while
+  other days remain; on an unsent draft the last day's schedule crew lines are
+  removed on the server as well.
 - **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
   lines are rebuilt from the Run of Show or series template each time the
-  editor loads; `manual` lines are hand-added hours and always kept. Lines
-  typed into a quote with no event have no source and become `manual` when the
-  quote gains its first event (`keepTypedCrewLinesOnFirstLink`), so linking
-  never drops them.
+  editor loads; `manual` lines are hand-added hours on a linked quote; `typed`
+  lines were typed into a quote with no event. Manual and typed lines are
+  kept when a quote is linked. A line with no source (saved before sources
+  were recorded) reads as a schedule line on a linked quote, and is marked
+  `event` when its quote loses its last event, so linking again bills the
+  schedule once.
 - Line items live in a child table, sectioned as equipment package/type,
   external rental, artist, crew, fee. Totals are recomputed server-side
   (`recalculateTotals`); equipment pricing is `subsidized`/`nonSubsidized`

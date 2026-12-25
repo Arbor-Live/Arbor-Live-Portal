@@ -109,7 +109,7 @@ async function seedCrewLine(
   t: Test,
   invoiceId: Id<"invoices">,
   label: string,
-  crewSource?: "manual" | "event",
+  crewSource?: "manual" | "event" | "typed",
 ) {
   const now = Date.now();
   return await t.run(async (ctx) =>
@@ -397,42 +397,169 @@ test("an event that already has an invoice, or belongs to a series, gets no seco
   ).rejects.toThrow(/series shares one invoice/);
 });
 
-test("crew lines typed into a quote survive linking and relinking an event", async () => {
+const crewSources = async (t: Test, invoiceId: Id<"invoices">) =>
+  Object.fromEntries((await linesOf(t, invoiceId)).map((line) => [line.label, line.crewSource]));
+
+test("unlinking and relinking on the Billing tab never turns schedule lines into hand-added ones", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
   const invoiceId = await seedInvoice(t);
-  const typed = await seedCrewLine(t, invoiceId, "Extra hands — load-out");
-  const fromSchedule = await seedCrewLine(t, invoiceId, "Load-in — Sound (Open slot)", "event");
-  const eventId = await seedEvent(t);
-  const sources = async () => {
-    const lines = await linesOf(t, invoiceId);
-    return Object.fromEntries(lines.map((line) => [line._id, line.crewSource]));
+  // A quote saved before sources were recorded: its schedule line has none.
+  await seedCrewLine(t, invoiceId, "Load-in — Sound (Open slot)");
+  await seedCrewLine(t, invoiceId, "Late strike", "manual");
+  await seedCrewLine(t, invoiceId, "Stage manager", "typed");
+  const eventId = await seedEvent(t, { invoiceId });
+
+  await staff.mutation(api.events.update, { id: eventId, invoiceId: null, additionalInvoiceIds: [] });
+  const afterUnlink = {
+    "Load-in — Sound (Open slot)": "event",
+    "Late strike": "manual",
+    "Stage manager": "typed",
   };
+  expect(await crewSources(t, invoiceId)).toEqual(afterUnlink);
 
-  await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId, as: "day" });
-  // Typed lines become hand-added hours the editor keeps; schedule lines stay
-  // marked for rebuilding.
-  expect(await sources()).toEqual({ [typed]: "manual", [fromSchedule]: "event" });
-
+  // Linked again, the schedule line is still one the editor rebuilds, so the
+  // schedule is billed once. Typed and hand-added lines are untouched.
+  await staff.mutation(api.events.update, { id: eventId, invoiceId, additionalInvoiceIds: [] });
+  expect(await crewSources(t, invoiceId)).toEqual(afterUnlink);
   await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId });
-  expect((await eventOf(t, eventId)).invoiceId).toBeUndefined();
   await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId, as: "day" });
-  expect(await sources()).toEqual({ [typed]: "manual", [fromSchedule]: "event" });
-  expect((await invoiceOf(t, invoiceId)).totalUsd).toBe(0);
+  expect(Object.values(await crewSources(t, invoiceId))).not.toContain(undefined);
+  expect((await linesOf(t, invoiceId)).filter((line) => line.crewSource === "manual")).toHaveLength(1);
 });
 
-test("linking from the event's Billing tab keeps typed crew lines too", async () => {
+test("taking the last event off an unsent draft removes its schedule crew lines and keeps typed ones", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
-  const invoiceId = await seedInvoice(t);
-  const typed = await seedCrewLine(t, invoiceId, "Stage manager");
-  const eventId = await seedEvent(t);
+  const invoiceId = await seedInvoice(t, { crewSubtotalUsd: 150, subtotalUsd: 150, totalUsd: 150 });
+  await seedCrewLine(t, invoiceId, "Load-in — Sound (Open slot)", "event");
+  await seedCrewLine(t, invoiceId, "Stage manager", "typed");
+  const eventId = await seedEvent(t, { invoiceId });
 
-  await staff.mutation(api.events.update, { id: eventId, invoiceId, additionalInvoiceIds: [] });
+  await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId });
 
-  expect((await linesOf(t, invoiceId)).map((line) => [line._id, line.crewSource])).toEqual([
-    [typed, "manual"],
+  expect((await eventOf(t, eventId)).invoiceId).toBeUndefined();
+  expect(await crewSources(t, invoiceId)).toEqual({ "Stage manager": "typed" });
+  expect(await invoiceOf(t, invoiceId)).toMatchObject({ crewSubtotalUsd: 75, totalUsd: 75 });
+});
+
+test("a quote the client can see keeps its lines when its event is taken off", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const invoiceId = await seedInvoice(t, {
+    clientReviewReadyAt: Date.now(),
+    crewSubtotalUsd: 75,
+    subtotalUsd: 75,
+    totalUsd: 75,
+  });
+  await seedCrewLine(t, invoiceId, "Load-in — Sound (Open slot)");
+  const eventId = await seedEvent(t, { invoiceId });
+
+  await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId });
+
+  // Marked for rebuilding, not removed: the client's quote changes only on Save.
+  expect(await crewSources(t, invoiceId)).toEqual({ "Load-in — Sound (Open slot)": "event" });
+  expect((await invoiceOf(t, invoiceId)).totalUsd).toBe(75);
+});
+
+test("a booking's gear is billed only when every day's pull list matches", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const typeId = await t.run(async (ctx) =>
+    ctx.db.insert("inventoryTypes", {
+      name: "Mixer",
+      category: "mixers",
+      model: "X32",
+      nonSubsidizedRentalPriceUsd: 50,
+      manualUrls: [],
+      capabilities: [],
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  async function seedBooking(quantities: number[]) {
+    return await t.run(async (ctx) => {
+      const groupId = await ctx.db.insert("eventSeries", {
+        kind: "multi_day",
+        title: "Frost Fest",
+        status: "active",
+        anchorStartAt: now + 10 * DAY,
+        anchorEndAt: now + 10 * DAY + 4 * HOUR,
+        timezone: "America/Los_Angeles",
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const eventIds: Id<"events">[] = [];
+      for (const [index, quantityRequired] of quantities.entries()) {
+        const eventId = await ctx.db.insert("events", {
+          title: `Frost Fest — Day ${index + 1}`,
+          status: "tentative",
+          visibility: "internal",
+          startAt: now + (10 + index) * DAY,
+          endAt: now + (10 + index) * DAY + 4 * HOUR,
+          timezone: "America/Los_Angeles",
+          spansMultipleDays: false,
+          setupOnly: false,
+          strikeOnly: false,
+          requiresShowWindow: false,
+          seriesId: groupId,
+          occurrenceIndex: index,
+          createdAt: now,
+          updatedAt: now,
+        });
+        eventIds.push(eventId);
+        if (quantityRequired > 0) {
+          await ctx.db.insert("eventPullListItems", {
+            eventId,
+            lineKind: "type",
+            typeId,
+            label: "Mixer",
+            quantityRequired,
+            quantityPulled: 0,
+            quantityCheckedOut: 0,
+            source: "manual",
+            sortOrder: 0,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+      return eventIds;
+    });
+  }
+  const pullSources = (eventIds: Id<"events">[]) =>
+    t.run(async (ctx) => {
+      const sources: string[] = [];
+      for (const eventId of eventIds) {
+        const rows = await ctx.db
+          .query("eventPullListItems")
+          .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+          .take(10);
+        sources.push(...rows.map((row) => row.source));
+      }
+      return sources;
+    });
+
+  // One mixer on Day 1 only: an even split would ask each day for none, so
+  // the lists stay hand-entered and the quote starts without equipment.
+  const uneven = await seedBooking([1, 0]);
+  const unevenQuote = await staff.mutation(api.invoices.createDraftForEvent, { eventId: uneven[0]!, ...MANAGER });
+  expect(await linesOf(t, unevenQuote.id)).toEqual([]);
+  expect(await pullSources(uneven)).toEqual(["manual"]);
+
+  const even = await seedBooking([1, 1]);
+  const evenQuote = await staff.mutation(api.invoices.createDraftForEvent, { eventId: even[0]!, ...MANAGER });
+  expect(await linesOf(t, evenQuote.id)).toMatchObject([
+    { section: "equipment_type", typeId, quantity: 2, amountUsd: 100 },
   ]);
+  expect(await pullSources(even)).toEqual(["invoice_type", "invoice_type"]);
+  for (const eventId of even) {
+    expect(await staff.query(api.eventPullLists.getInvoiceSyncStatus, { eventId })).toMatchObject({
+      inSync: true,
+    });
+  }
 });
 
 test("billing a second event as a day of the booking groups the two days", async () => {

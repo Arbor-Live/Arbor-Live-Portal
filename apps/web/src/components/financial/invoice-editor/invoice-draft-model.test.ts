@@ -143,7 +143,7 @@ describe("buildInvoiceLineItems", () => {
     expect(buildInvoiceLineItems(lines, context).map((line) => line.crewSource)).toEqual([
       "event",
       "manual",
-      undefined,
+      "typed",
     ]);
   });
 

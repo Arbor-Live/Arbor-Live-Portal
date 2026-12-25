@@ -167,13 +167,30 @@ export async function invoiceHasPrimaryEvent(ctx: QueryCtx | MutationCtx, invoic
 }
 
 /**
- * Call when a quote gains its first event or series. Crew lines typed into it
- * before that have no source; once linked, the editor rebuilds unmarked crew
- * lines from the schedule, which would drop them. Marking them "manual" keeps
- * them as extra hours on top of the schedule. Lines a schedule produced
- * ("event") are left to be rebuilt. Amounts and the approval are untouched.
+ * Whether every day's pull list asks for the same gear in the same amounts,
+ * so one equipment line split evenly across the days stands for all of them.
  */
-export async function keepTypedCrewLinesOnFirstLink(
+export function pullListsMatch(rowsByDay: ReadonlyArray<readonly PullListRow[]>): boolean {
+  const signature = (rows: readonly PullListRow[]) =>
+    equipmentLinesFromPullListRows(rows)
+      .map((line) =>
+        [line.packageId ?? line.typeId, line.quantity, [...(line.excludedTypeIds ?? [])].sort().join("+")].join(":"),
+      )
+      .sort()
+      .join("|");
+  const first = rowsByDay[0];
+  if (!first) return true;
+  const expected = signature(first);
+  return rowsByDay.every((rows) => signature(rows) === expected);
+}
+
+/**
+ * Call when a quote has just lost its last event. While it was linked, a crew
+ * line with no recorded source came from the schedule (hand-added lines are
+ * "manual" or "typed"). Recording that now keeps the next link from reading
+ * those lines as typed and billing the schedule twice.
+ */
+export async function markUnsourcedCrewLinesAsSchedule(
   ctx: MutationCtx,
   invoiceId: Id<"invoices">,
   now: number,
@@ -184,6 +201,6 @@ export async function keepTypedCrewLinesOnFirstLink(
     .take(500);
   for (const line of lines) {
     if (line.section !== "crew" || line.crewSource !== undefined) continue;
-    await ctx.db.patch(line._id, { crewSource: "manual", updatedAt: now });
+    await ctx.db.patch(line._id, { crewSource: "event", updatedAt: now });
   }
 }

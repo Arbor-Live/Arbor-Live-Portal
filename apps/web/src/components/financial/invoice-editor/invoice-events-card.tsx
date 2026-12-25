@@ -85,7 +85,7 @@ export function InvoiceEventsCard({ draft }: { draft: InvoiceDraft }) {
         as === "day"
           ? linkedDayEvents.length > 0
             ? `${picked.title} is now a day of this booking.`
-            : `${picked.title} linked. Its crew and lineup fill in below.`
+            : `${picked.title} linked. Its crew lines fill in below.`
           : billedElsewhere
             ? `${picked.title} has its own invoice, so this quote was added as an extra invoice.`
             : `${picked.title} linked as a separate event.`,
