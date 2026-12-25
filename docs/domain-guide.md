@@ -37,6 +37,13 @@ canonical description of the domain itself.
   `requireOperationsAccess` / `requireAdminOrOperations` (`lib/auth.ts`),
   `canEditEventForUser` (`lib/eventAccess.ts`); the sidebar marks items
   `opsOnly` or `adminOnly`.
+- Crew who can't edit an event land on its Overview with a **Your shift** card
+  first (`eventCrew.getMyShiftForEvent`, `lib/myEventShift.ts`): their
+  sections and times (call time when earlier), the venue with a maps link, the
+  day-of lead and event manager with the contact `eventContacts.getBoard`
+  already shows every Arbor user, and the crew by section (names and roles
+  only). The staff form moves under a collapsed "Event details". Editors, hash
+  events and cancelled events are unchanged; trainees are never listed.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.

@@ -3016,6 +3016,153 @@ export const seedOnShiftEvent = internalMutation({
   },
 });
 
+/**
+ * Test-only: a crewed event in a nested venue (address and maps link inherited
+ * from the parent). Setup 5 to 7 PM, Show 7 to 11 PM, Strike 12:15 AM the next
+ * day. The viewer works Setup and Strike (Strike's call time is 11:45 PM the
+ * night before), a teammate works the Show, and a day-of lead has a phone.
+ * `crowded` adds a second "Setup" the next morning and a long Show crew.
+ * Removed by `clearOnShiftEvent` (its venues stay).
+ */
+export const seedCrewShiftCardEvent = internalMutation({
+  args: {
+    userId: v.string(),
+    teammateUserId: v.string(),
+    leadUserId: v.string(),
+    title: v.string(),
+    /** Leaves the viewer off the crew, to prove they get no card. */
+    viewerOffCrew: v.optional(v.boolean()),
+    crowded: v.optional(v.boolean()),
+  },
+  returns: v.object({ eventId: v.id("events") }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const minute = 60 * 1000;
+    const dayKey = pacificDateKey(now + 3 * 24 * 60 * minute);
+    const at = (offsetDays: number, time: string) =>
+      pacificDateAndTimeToMs(addDaysToDateKey(dayKey, offsetDays), time)!;
+    const setupStart = at(0, "17:00");
+    const showStart = at(0, "19:00");
+    const showEnd = at(0, "23:00");
+    const strikeStart = at(1, "00:15");
+    const strikeEnd = at(1, "01:15");
+    const building = await ctx.db.insert("venues", {
+      name: "E2E Hall",
+      path: `E2E Hall ${now}`,
+      kind: "building",
+      venueType: "concert hall",
+      address: "327 Lasuen St, Stanford, CA",
+      googleMapsUrl: "https://maps.example/e2e-hall",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const venueId = await ctx.db.insert("venues", {
+      name: "Studio",
+      parentId: building,
+      path: `E2E Hall ${now} > Studio`,
+      kind: "indoor",
+      venueType: "studio",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const profile = await ctx.db
+      .query("userAdminProfiles")
+      .withIndex("by_userId", (q) => q.eq("userId", args.leadUserId))
+      .unique();
+    if (profile) await ctx.db.patch(profile._id, { phone: "650-555-0142" });
+    else {
+      await ctx.db.insert("userAdminProfiles", {
+        userId: args.leadUserId,
+        phone: "650-555-0142",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const eventId = await ctx.db.insert("events", {
+      title: args.title,
+      venueId,
+      venueName: `E2E Hall ${now} > Studio`,
+      status: "ready",
+      visibility: "internal",
+      startAt: setupStart,
+      endAt: strikeEnd,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: true,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: false,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      dayOfLeadUserId: args.leadUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const addBlock = (blockType: "setup" | "show" | "strike", label: string, startsAt: number, endsAt: number, dayIndex: number) =>
+      ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType,
+        label,
+        dayIndex,
+        startsAt,
+        endsAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+    const setup = await addBlock("setup", "Setup", setupStart, showStart, 0);
+    const show = await addBlock("show", "Show", showStart, showEnd, 0);
+    const strike = await addBlock("strike", "Strike", strikeStart, strikeEnd, 1);
+    const shifts: Array<{
+      userId: string;
+      personName?: string;
+      scheduleBlockId: Id<"eventScheduleBlocks">;
+      role: string;
+      startsAt: number;
+      endsAt: number;
+      callTime?: number;
+    }> = [
+      { userId: args.userId, scheduleBlockId: setup, role: "Stagehand", startsAt: setupStart, endsAt: showStart, callTime: setupStart - 30 * minute },
+      { userId: args.userId, scheduleBlockId: strike, role: "Load-out", startsAt: strikeStart, endsAt: strikeEnd, callTime: strikeStart - 30 * minute },
+      { userId: args.teammateUserId, scheduleBlockId: show, role: "Monitors", startsAt: showStart, endsAt: showEnd },
+    ];
+    if (args.crowded) {
+      const setupTwo = await addBlock("setup", "Setup", at(1, "10:00"), at(1, "12:00"), 1);
+      const names = ["Avery Chen", "Bo Alvarez", "Casey Morgan", "Dev Patel", "Eli Brooks", "Fern Okafor", "Gus Lindqvist", "Hana Kim", "Ines Duarte", "Jules Park"];
+      names.forEach((personName, index) => {
+        shifts.push({
+          userId: `e2e-crowd-${index}`,
+          personName,
+          scheduleBlockId: show,
+          role: ["FOH", "A2", "Lights", "Camera", "Stage"][index % 5]!,
+          startsAt: showStart,
+          endsAt: showEnd,
+        });
+      });
+      names.slice(0, 4).forEach((personName, index) => {
+        shifts.push({
+          userId: `e2e-crowd-${index}`,
+          personName,
+          scheduleBlockId: setupTwo,
+          role: "Stagehand",
+          startsAt: at(1, "10:00"),
+          endsAt: at(1, "12:00"),
+        });
+      });
+    }
+    for (const shift of shifts.filter((row) => !(args.viewerOffCrew && row.userId === args.userId))) {
+      await ctx.db.insert("eventCrewShifts", {
+        eventId,
+        hours: (shift.endsAt - shift.startsAt) / (60 * minute),
+        postedToExpense: false,
+        createdAt: now,
+        updatedAt: now,
+        ...shift,
+      });
+    }
+    return { eventId };
+  },
+});
+
 /** Test-only: removes a `seedOnShiftEvent` fixture so it stops showing on crew home. */
 export const clearOnShiftEvent = internalMutation({
   args: { eventId: v.id("events") },
@@ -3027,6 +3174,11 @@ export const clearOnShiftEvent = internalMutation({
       .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
       .take(50);
     for (const shift of shifts) await ctx.db.delete(shift._id);
+    const blocks = await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(50);
+    for (const block of blocks) await ctx.db.delete(block._id);
     await ctx.db.delete(args.eventId);
     return null;
   },
