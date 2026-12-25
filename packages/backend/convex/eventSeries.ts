@@ -192,6 +192,8 @@ export const get = query({
       totalOccurrences,
       costSummary,
       invoiceNumber: invoice?.invoiceNumber,
+      /** A void invoice bills nothing: the booking can get a new quote. */
+      invoiceIsVoid: invoice?.status === "void",
     };
   },
 });

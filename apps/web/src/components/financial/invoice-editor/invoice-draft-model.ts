@@ -193,6 +193,80 @@ export function emptyArtistRow(eventId?: string): ArtistRow {
   };
 }
 
+/**
+ * Whether to say that a billed day's pull list isn't on the quote. A quote
+ * never reads pull lists, so gear planned on the event is only billed once
+ * staff add equipment lines. The note shows until they have added one, even
+ * when only one day of a booking has gear.
+ */
+export function pullListNotOnQuote(args: { daysWithPullListGear: number; equipmentLineCount: number }) {
+  return args.daysWithPullListGear > 0 && args.equipmentLineCount === 0;
+}
+
+/**
+ * The signature the editor treats as saved once its inputs have loaded, or
+ * null while that can't be known. A quote stored with no line items has
+ * nothing saved: whatever its link fills in, or staff type, is unsaved. A
+ * quote with stored lines, or a void one, opens clean on what the editor
+ * rebuilt.
+ */
+export function savedBaselineSignature(args: {
+  storedLineCount: number;
+  isVoid: boolean;
+  payloadSignature: string | null;
+}) {
+  return args.storedLineCount === 0 && !args.isVoid ? "" : args.payloadSignature;
+}
+
+/** An act on a linked event's lineup, as the quote editor reads it. */
+export type LineupAct = {
+  organizationId: string;
+  bandName: string;
+  eventId: string;
+  needId: string | null;
+  price: Parameters<typeof artistRowPriceFields>[0] | null;
+  /** The act's payout on this event, if it has one. */
+  payment: { totalUsd: number; status: string } | null;
+};
+
+/**
+ * The artist lines the editor fills in by itself from a linked event's
+ * lineup, for a quote that has none yet. Nobody chose these lines, so an act
+ * only gets one when saving it changes nothing that was agreed:
+ * - it holds a position, and the position has a price (the line bills it);
+ * - no other invoice has a line for that position (it would be billed twice);
+ * - its payout, unless already paid, is at that price (saving would change
+ *   the payout and clear its signature).
+ * Every other act stays an open position on the bill, which staff price with
+ * a click.
+ */
+export function artistRowsFromLineup(
+  lineup: readonly LineupAct[],
+  positions: ReadonlyArray<{ needId: string; invoiceIds: readonly string[] }>,
+  invoiceId: string | undefined,
+): ArtistRow[] {
+  const positionById = new Map(positions.map((position) => [position.needId, position]));
+  return lineup.flatMap((act) => {
+    const position = act.needId ? positionById.get(act.needId) : undefined;
+    if (!act.needId || !act.price || !position) return [];
+    if (!position.invoiceIds.every((id) => id === invoiceId)) return [];
+    const payoutDiffers =
+      act.payment !== null &&
+      act.payment.status !== "paid" &&
+      Math.abs(act.payment.totalUsd - act.price.totalUsd) > 0.005;
+    if (payoutDiffers) return [];
+    return [
+      {
+        organizationId: act.organizationId,
+        label: act.bandName,
+        eventId: act.eventId,
+        needId: act.needId,
+        ...artistRowPriceFields(act.price),
+      },
+    ];
+  });
+}
+
 export function isTbdArtist(row: Pick<ArtistRow, "organizationId">) {
   return !row.organizationId || row.organizationId === ARTIST_TBD_VALUE;
 }
@@ -422,7 +496,7 @@ export type InvoiceLineItemInput = {
   needId?: Id<"eventArtistNeeds">;
   memberCount?: number;
   performanceHours?: number;
-  crewSource?: "manual";
+  crewSource?: "manual" | "event" | "typed";
   opensPosition?: boolean;
 };
 
@@ -512,8 +586,10 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       quantity: Number(row.quantity),
       rateUsd: crewLineRateUsd(row, ctx.crewRateMode, ctx.customCrewRateUsd, ctx.settings),
       ...(split ? { memberCount: split.people, performanceHours: split.hours } : {}),
-      // Hand-added hours on a linked quote, so they come back on load (schedule lines are rebuilt).
-      ...(row.source === "manual" ? { crewSource: "manual" as const } : {}),
+      // Where the line came from, so a reload (or a later link) keeps what was
+      // typed and rebuilds what a schedule produced. A line saved before
+      // sources were recorded has none, and keeps none.
+      ...(row.source ? { crewSource: row.source } : {}),
     });
   }
   for (const row of lines.fees) {
@@ -532,6 +608,8 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
 
 type HostGroup = { _id: string; name: string; type: "vso" | "house" | "department" | "individual" };
 type HostContact = { _id: string; firstName: string; lastName: string };
+/** The client the stored quote names. A booking request's quote can name one with no host group. */
+type StoredClient = { groupId?: string; clientGroupName?: string; clientGroupType?: HostGroup["type"] };
 
 /**
  * The full `createDraft` / `updateDraft` payload, or null when the quote can't
@@ -543,10 +621,13 @@ export function buildInvoicePayload(
   lineItems: InvoiceLineItemInput[],
   groups: HostGroup[] | undefined,
   contacts: HostContact[] | undefined,
+  stored?: StoredClient,
 ) {
   if (!fields.managerUserId || !fields.managerName.trim()) return null;
   if (!lineItems.length) return null;
   const hostGroup = (groups ?? []).find((group) => group._id === fields.groupId);
+  // A client named without a host group keeps its name until staff pick a host.
+  const namedClient = !fields.groupId && !stored?.groupId ? stored : undefined;
   const hostContact = (contacts ?? []).find((contact) => contact._id === fields.contactId);
   return {
     issueDate: fields.issueDate,
@@ -556,8 +637,8 @@ export function buildInvoicePayload(
     managerEmail: fields.managerEmail || undefined,
     groupId: fields.groupId ? (fields.groupId as Id<"invoiceGroups">) : undefined,
     contactId: fields.contactId ? (fields.contactId as Id<"invoiceContacts">) : undefined,
-    clientGroupName: hostGroup?.name,
-    clientGroupType: hostGroup?.type,
+    clientGroupName: hostGroup?.name ?? namedClient?.clientGroupName,
+    clientGroupType: hostGroup?.type ?? namedClient?.clientGroupType,
     clientContactName: hostContact
       ? formatContactFullName(hostContact.firstName, hostContact.lastName)
       : undefined,

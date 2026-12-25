@@ -48,7 +48,7 @@ export function hasLinkedCrewSchedule(draft: InvoiceDraft) {
 }
 
 /** New hand-entered crew row: custom-rate quotes start at the custom rate. */
-export function emptyCrewRow(draft: InvoiceDraft, source?: "manual"): CrewRow {
+export function emptyCrewRow(draft: InvoiceDraft, source: "manual" | "typed"): CrewRow {
   const { crewRateMode, customCrewRateUsd } = draft.fields;
   return {
     label: "",
@@ -56,7 +56,7 @@ export function emptyCrewRow(draft: InvoiceDraft, source?: "manual"): CrewRow {
     hours: "1",
     people: "1",
     rateUsd: crewRateMode === "custom" ? customCrewRateUsd || "0" : undefined,
-    ...(source ? { source } : {}),
+    source,
   };
 }
 
@@ -170,6 +170,18 @@ export function CrewLines({ draft }: { draft: InvoiceDraft }) {
   const linked = hasLinkedCrewSchedule(draft);
   const rows = draft.lines.crewRows;
 
+  // On a quote with no event, a row staff edit is theirs: it is typed, and
+  // stays when an event is linked. Rows they leave alone keep their source.
+  const setTypedRows = (updater: (rows: CrewRow[]) => CrewRow[]) =>
+    draft.setCrewRows((prev) => {
+      const untouched = new Set(prev);
+      return updater(prev).map((row) =>
+        untouched.has(row) || row.source === "manual" || row.source === "typed"
+          ? row
+          : { ...row, source: "typed" as const },
+      );
+    });
+
   if (!linked) {
     if (rows.length === 0) return null;
     return (
@@ -181,7 +193,7 @@ export function CrewLines({ draft }: { draft: InvoiceDraft }) {
         subtotalTestId="invoice-total-crew"
         testId="invoice-group-crew"
       >
-        <ManualCrewRows draft={draft} rows={rows} setRows={draft.setCrewRows} kind="crew" />
+        <ManualCrewRows draft={draft} rows={rows} setRows={setTypedRows} kind="crew" />
       </LineGroup>
     );
   }

@@ -118,6 +118,10 @@ Human-readable docs live in `docs/` (`getting-started.md`, `architecture.md`, `d
   (status, pull list, host, payment reminders). Further links are
   `eventInvoiceLinks` (max 12). Event margin and pipeline booked revenue sum
   them. Extra invoices are per occurrence; a series still shares one primary.
+  An event may carry extras with no primary (a separate event on someone
+  else's quote). Quotes are created and linked from the event's Billing tab
+  ("Create quote", `invoices.createDraftForEvent`), which asks before two
+  events become one booking; see `docs/domain-guide.md`.
 - Quote back-and-forth lives in `invoiceRevisions` (`sent`, `changes_requested`,
   `approved`, …). Never clear a client change request without recording it:
   answer it via `sendRevisedQuote`, which also sends a staff-initiated
