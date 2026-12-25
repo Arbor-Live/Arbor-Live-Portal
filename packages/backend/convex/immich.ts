@@ -4,10 +4,10 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, mutation, query } from "./_generated/server";
 import {
+  albumsShowingAsset,
   canUploadToAlbum,
   getAlbumLinkForBand,
   getAlbumLinkForEvent,
-  requireAssetAccess,
   requireBandAlbumAccess,
   requireEventMediaAccess,
 } from "./lib/immichAccess";
@@ -141,6 +141,11 @@ export const getUploadConfig = query({
   },
 });
 
+/**
+ * Register a photo or video in an album. The id comes from the browser, so
+ * someone who can't already see that photo only gets it recorded once Immich
+ * confirms it reached the album through the album's own upload link.
+ */
 export const recordUploadedAsset = mutation({
   args: {
     albumLinkId: v.id("immichAlbumLinks"),
@@ -160,22 +165,17 @@ export const recordUploadedAsset = mutation({
       )
       .first();
     if (existing) return null;
-    await ctx.db.insert("immichAssetRecords", {
-      albumLinkId: args.albumLinkId,
-      immichAssetId: args.immichAssetId,
-      originalFileName: args.originalFileName,
-      type: args.type,
-      createdAt: Date.now(),
-    });
     await ctx.scheduler.runAfter(0, internal.immichActions.addUploadedAssetToAlbum, {
       albumLinkId: args.albumLinkId,
       immichAssetId: args.immichAssetId,
       originalFileName: args.originalFileName,
       type: args.type,
+      callerSeesItIn: await albumsShowingAsset(ctx, args.immichAssetId),
     });
     return null;
   },
 });
+
 export const runBackfillAlbums = mutation({
   args: {},
   returns: v.null(),
@@ -248,6 +248,11 @@ export const startBackfillArtistAlbumMirror = internalAction({
         assetCursorEventId: args.assetCursorEventId ?? null,
       },
     );
+    if (result.failedArtistMirrors > 0) {
+      console.error(
+        `Artist album backfill: ${result.failedArtistMirrors} failed mirror(s) on the page starting at ${JSON.stringify(args)}; run it again to catch up.`,
+      );
+    }
     if (!result.isDone) {
       // Chain the next page. Scheduled actions are not auto-retried, but each
       // page is idempotent, so re-invoking the kickoff resumes safely.

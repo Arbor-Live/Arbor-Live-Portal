@@ -68,12 +68,17 @@ export async function createImmichAlbum(args: { albumName: string; description?:
   return { ...created, id: normalizeImmichAlbumId(created) };
 }
 
+/** Throws when Immich can't say, so a passing outage never reads as a deleted album. */
 export async function immichAlbumExists(albumId: string) {
   const { baseUrl, apiKey } = getImmichConfig();
   const response = await fetch(`${baseUrl}/albums/${albumId}`, {
     headers: immichHeaders(apiKey),
   });
-  return response.ok;
+  if (response.ok) return true;
+  // Immich answers 400 for an album that is gone. In maintenance mode, or behind
+  // a proxy while it is down, every path is a 404.
+  if (response.status === 400) return false;
+  throw new Error(`Immich album check failed (${response.status}).`);
 }
 
 export function buildImmichAlbumUrl(immichAlbumId: string) {
@@ -149,6 +154,18 @@ export async function addAssetsToImmichAlbum(albumId: string, assetIds: string[]
     const body = await response.text().catch(() => "");
     throw new Error(`Immich add-to-album failed (${response.status}): ${body || response.statusText}`);
   }
+}
+
+/** The Immich albums that hold this asset right now. */
+export async function listImmichAlbumIdsWithAsset(assetId: string) {
+  const { baseUrl, apiKey } = getImmichConfig();
+  const response = await fetch(`${baseUrl}/albums?assetId=${encodeURIComponent(assetId)}`, {
+    headers: immichHeaders(apiKey),
+  });
+  // Immich answers 400 to an id that isn't a UUID, which no upload returns.
+  if (response.status === 400) return [];
+  const albums = await parseImmichJson<ImmichAlbum[]>(response);
+  return albums.map(normalizeImmichAlbumId);
 }
 
 export async function uploadImmichAsset(file: Blob, fileName: string) {
