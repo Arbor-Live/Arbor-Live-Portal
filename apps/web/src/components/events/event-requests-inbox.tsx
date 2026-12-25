@@ -13,7 +13,11 @@ import {
   type FilterState,
 } from "@/components/filter-bar";
 import { formatDateTime, pacificDateKey } from "@/lib/format";
-import { eventRequestStatusLabel, eventRequestStatusTone } from "@/lib/event-request-status";
+import {
+  eventRequestStatusLabel,
+  eventRequestStatusTone,
+  type ClientChangeRequest,
+} from "@/lib/event-request-status";
 import { EmptyState, ListSummary, RowCell, RowGroup, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
 import { StatusPill } from "@/components/page-header";
@@ -68,6 +72,7 @@ type RequestRow = {
   assigneeName: string | null;
   convertedEventId?: string;
   convertedEventIds?: string[];
+  changeRequest?: ClientChangeRequest;
 };
 
 function daysAgoLabel(submittedAt: number) {
@@ -89,7 +94,7 @@ const GROUPS: { id: string; label: string; description: string; statuses: string
   {
     id: "needs_you",
     label: "Needs you",
-    description: "New requests and ones waiting on an answer from Arbor.",
+    description: "New requests, and clients who asked for changes to their quote.",
     statuses: ["submitted", "action_required", "in_review"],
   },
   {
@@ -101,6 +106,14 @@ const GROUPS: { id: string; label: string; description: string; statuses: string
   { id: "converted", label: "Converted", description: "Became events.", statuses: ["converted"] },
   { id: "declined", label: "Declined", description: "Arbor said no.", statuses: ["declined"] },
 ];
+
+/** Clients who asked for changes lead: they already waited through a round. Then oldest first. */
+function compareWaiting(a: RequestRow, b: RequestRow) {
+  if (a.changeRequest && !b.changeRequest) return -1;
+  if (!a.changeRequest && b.changeRequest) return 1;
+  if (a.changeRequest && b.changeRequest) return a.changeRequest.requestedAt - b.changeRequest.requestedAt;
+  return a.submittedAt - b.submittedAt;
+}
 
 function RequestRowItem({ row }: { row: RequestRow }) {
   const ago = daysAgoLabel(row.submittedAt);
@@ -129,14 +142,28 @@ function RequestRowItem({ row }: { row: RequestRow }) {
       <RowText
         eyebrow={`${row.requestNumber ? `${row.requestNumber} · ` : ""}${row.eventDateText}`}
         title={`${title} · ${row.firstName} ${row.lastName}`}
-        detail={[
-          row.eventName ? row.eventCategory : null,
-          row.venueName,
-          row.organization ?? row.sponsorType,
-          `${row.expectedTurnout} expected`,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
+        detail={
+          row.changeRequest ? (
+            <>
+              <span
+                className="font-medium text-status-amber-800 dark:text-status-amber-200"
+                data-testid="request-row-changes"
+              >
+                Changes requested
+              </span>
+              {row.changeRequest.note ? ` · “${row.changeRequest.note}”` : ""}
+            </>
+          ) : (
+            [
+              row.eventName ? row.eventCategory : null,
+              row.venueName,
+              row.organization ?? row.sponsorType,
+              `${row.expectedTurnout} expected`,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          )
+        }
       />
       <RowCell className="w-32" align="left" hideBelow="lg" muted>
         {row.assigneeName ?? "Unassigned"}
@@ -222,7 +249,7 @@ export function EventRequestsInbox() {
   // Oldest first within a group: the longest-waiting request is the one to answer.
   const groupRows = (id: string) => {
     const statuses = GROUPS.find((group) => group.id === id)?.statuses ?? [];
-    return shownRows.filter((row) => statuses.includes(row.status)).sort((a, b) => a.submittedAt - b.submittedAt);
+    return shownRows.filter((row) => statuses.includes(row.status)).sort(compareWaiting);
   };
   const unassigned = shownRows.filter(
     (row) => !row.assigneeUserId && !["converted", "declined"].includes(row.status),

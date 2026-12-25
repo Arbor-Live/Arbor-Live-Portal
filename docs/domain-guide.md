@@ -788,6 +788,19 @@ Update `YEARS` there when the Registrar publishes new dates.
    `converted` (event going ahead). Change requests or withdrawing the quote
    return it to `action_required`. Voiding the linked quote (or a normal staff
    decline) sets `declined`.
+5. When the client asked for changes, `eventRequests.get` and `list` return
+   `clientApprovalStatus` and `changeRequest` (their note, when and who, read
+   from the `changes_requested` revision). The request page shows a "Client
+   asked: …" banner whose button opens the quote editor at
+   `?reply=1` (the **Reply with revised quote** sheet), and the inbox marks the
+   row "Changes requested" and sorts those rows first under "Needs you".
+   Replying (`sendRevisedQuote`) clears it.
+6. The client's request portal derives its lifecycle card and its "What's next"
+   notifications from one phase (`apps/web/src/lib/portal-progress.ts`):
+   request received, quote, "Changes requested, we're revising" (only while a
+   change request is open), approval, event, payment. A voided standalone quote
+   link says the quote was cancelled and names the manager
+   (`getVoidedQuoteNoticeByToken`).
 
 ## Invoices and quotes
 
