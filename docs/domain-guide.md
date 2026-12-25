@@ -805,7 +805,32 @@ Update `YEARS` there when the Registrar publishes new dates.
   and pipeline booked revenue add those invoices in. An invoice with no primary
   events still links back to events that list it as additional, and does not
   own their pull list. Extra invoices stay on the occurrence you edit; a series
-  still shares one primary invoice.
+  still shares one primary invoice. An event can carry extra invoices with no
+  primary: it bills on them without being a day of their booking.
+- **Create quote from an event.** The event Billing tab (no primary invoice
+  yet) and a multi-day booking's Budget tab create the quote in one click
+  (`invoices.createDraftForEvent`): a draft that is already the primary invoice
+  of the event, or of every day of the booking that has none. It takes the
+  event's host, the billing contact (the booking request's, else the host's
+  only active contact), a due date of Day 1 + 30 days, and one equipment line
+  per pull-list package or type. Those pull-list rows then follow the quote
+  like rows scaffolded from an invoice. Crew and lineup lines come from the
+  link, as on any linked quote, and the editor saves them on first open. A
+  recurring series still gets its quote from the series page.
+- **Linking events from the quote editor.** The editor's Events card links and
+  unlinks events (`invoices.linkEvent` / `unlinkEvent`). An event with no
+  invoice joins as a day; the second day forms a multi-day booking
+  (`syncMultiDayGroupForInvoice`), so both the editor and the event Billing
+  tab ask first: bill the events as days of one booking, or keep the event
+  separate and add the quote as an extra invoice. An event that already has a
+  primary invoice only joins as an extra. Taking a day off removes its
+  schedule crew lines, and its artist lines while other days remain.
+- **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
+  lines are rebuilt from the Run of Show or series template each time the
+  editor loads; `manual` lines are hand-added hours and always kept. Lines
+  typed into a quote with no event have no source and become `manual` when the
+  quote gains its first event (`keepTypedCrewLinesOnFirstLink`), so linking
+  never drops them.
 - Line items live in a child table, sectioned as equipment package/type,
   external rental, artist, crew, fee. Totals are recomputed server-side
   (`recalculateTotals`); equipment pricing is `subsidized`/`nonSubsidized`
