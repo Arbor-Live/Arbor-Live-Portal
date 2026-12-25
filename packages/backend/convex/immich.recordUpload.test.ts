@@ -21,15 +21,19 @@ const LIBRARY_PHOTO = "photo-nobody-shared";
 
 /** Stands in for the photo library: which assets each Immich album really holds. */
 let immichAlbums: Map<string, Set<string>>;
-/** Answer every call, or only calls for one album, with this status. */
-let immichFailure: { status: number; albumId?: string } | null;
+/** Answer every call, or only some calls for one album, with this status. */
+let immichFailure: { status: number; albumId?: string; method?: string } | null;
 
 async function immichFetch(input: string, init?: RequestInit): Promise<Response> {
-  if (immichFailure && input.includes(immichFailure.albumId ?? "")) {
-    return new Response("down", { status: immichFailure.status });
-  }
   const url = new URL(input);
   const method = init?.method ?? "GET";
+  if (
+    immichFailure &&
+    input.includes(immichFailure.albumId ?? "") &&
+    method === (immichFailure.method ?? method)
+  ) {
+    return new Response("down", { status: immichFailure.status });
+  }
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 
   if (method === "GET" && url.pathname === "/api/albums") {
@@ -349,11 +353,24 @@ describe("adding a photo the caller uploaded or can already see", () => {
   });
 });
 
-it("mirrors an event upload to the lineup once a failing artist album answers again", async () => {
-  const { t, arbor, eventAlbum, otherArtistAlbum } = await world();
+it.each([
+  ["can't be opened", "GET"],
+  ["refuses the photo", "PUT"],
+])("an artist album that %s gets it on a retry, and doesn't hold up the others", async (_, method) => {
+  const { t, arbor, eventId, eventAlbum, artistAlbum, otherArtistAlbum } = await world();
+  await t.run(async (ctx) => {
+    const artist = (await ctx.db.get(artistAlbum.albumLinkId))!;
+    await ctx.db.insert("eventBandParticipations", {
+      eventId,
+      organizationId: artist.entityId,
+      role: "headliner",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
   const crew = await member(t, arbor);
   uploadThroughShareLink(eventAlbum, "crew-photo");
-  immichFailure = { status: 502, albumId: otherArtistAlbum.immichAlbumId };
+  immichFailure = { status: 502, albumId: otherArtistAlbum.immichAlbumId, method };
   await asUser(t, crew).mutation(api.immich.recordUploadedAsset, {
     albumLinkId: eventAlbum.albumLinkId,
     immichAssetId: "crew-photo",
@@ -363,11 +380,14 @@ it("mirrors an event upload to the lineup once a failing artist album answers ag
   vi.advanceTimersByTime(1);
   await t.finishInProgressScheduledFunctions();
   expect(await recordedIn(t, eventAlbum.albumLinkId)).toEqual(["crew-photo"]);
+  expect(await recordedIn(t, artistAlbum.albumLinkId)).toEqual(["crew-photo"]);
   expect(await recordedIn(t, otherArtistAlbum.albumLinkId)).toEqual([]);
+
   immichFailure = null;
   await t.finishAllScheduledFunctions(vi.runAllTimers);
-  expect(await recordedIn(t, eventAlbum.albumLinkId)).toEqual(["crew-photo"]);
-  expect(await recordedIn(t, otherArtistAlbum.albumLinkId)).toEqual(["crew-photo"]);
+  for (const album of [eventAlbum, artistAlbum, otherArtistAlbum]) {
+    expect(await recordedIn(t, album.albumLinkId)).toEqual(["crew-photo"]);
+  }
 });
 
 it("keeps the album when Immich fails to answer, and replaces one that is gone", async () => {

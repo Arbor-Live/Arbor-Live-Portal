@@ -335,7 +335,7 @@ export const backfillArtistAlbumMirror = internalAction({
       // Resolve the event's artist albums once per event, not per asset: each
       // ensure is an Immich GET/POST, so doing it inside the asset loop turned
       // one event into (assets × artists) Immich calls.
-      const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
+      const artists = await resolveEventArtistAlbums(ctx, eventId);
 
       let isDone = false;
       while (!isDone) {
@@ -353,9 +353,9 @@ export const backfillArtistAlbumMirror = internalAction({
         });
 
         for (const asset of assetsPage.assets) {
-          const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, asset);
+          const failed = await mirrorAssetIntoAlbums(ctx, artists.albums, asset);
           assetsMirrored += 1;
-          failedArtistMirrors += failed;
+          failedArtistMirrors += artists.failed + failed;
         }
 
         // Check the cap at page boundaries, never mid-page: the resume cursor
@@ -398,27 +398,37 @@ export const backfillArtistAlbumMirror = internalAction({
 /**
  * Each linked artist album for an event, with the album created/verified once.
  * Shared by the backfill and the per-upload mirror so an event's assets reuse
- * one round of album resolution.
+ * one round of album resolution. An artist whose album can't be resolved is
+ * counted in `failed`, so they don't hold up the rest of the lineup.
  */
 async function resolveEventArtistAlbums(
   ctx: ActionCtx,
   eventId: Id<"events">,
-): Promise<Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }>> {
+): Promise<{
+  albums: Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }>;
+  failed: number;
+}> {
   const artists: Array<{ organizationId: string; displayName: string }> = await ctx.runQuery(
     internal.immichDb.listEventArtistOrgsInternal,
     { eventId },
   );
   const albums: Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }> = [];
+  let failed = 0;
   for (const artist of artists) {
-    const album = await ensureAlbumCore(ctx, {
-      entityType: "band",
-      entityId: artist.organizationId,
-      albumName: `Band: ${artist.displayName}`,
-      description: `Arbor Live Portal band album for ${artist.displayName}`,
-    });
-    albums.push({ albumLinkId: album.albumLinkId, immichAlbumId: album.immichAlbumId });
+    try {
+      const album = await ensureAlbumCore(ctx, {
+        entityType: "band",
+        entityId: artist.organizationId,
+        albumName: `Band: ${artist.displayName}`,
+        description: `Arbor Live Portal band album for ${artist.displayName}`,
+      });
+      albums.push({ albumLinkId: album.albumLinkId, immichAlbumId: album.immichAlbumId });
+    } catch (error) {
+      failed += 1;
+      console.error(`Failed to open the album of artist ${artist.organizationId}`, error);
+    }
   }
-  return albums;
+  return { albums, failed };
 }
 
 /**
@@ -506,12 +516,13 @@ export const addUploadedAssetToAlbum = internalAction({
       // albums in step with the asset we just recorded.
       if (link.entityType === "event") {
         const eventId = link.entityId as Id<"events">;
-        const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
-        const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, {
+        const artists = await resolveEventArtistAlbums(ctx, eventId);
+        const failedMirrors = await mirrorAssetIntoAlbums(ctx, artists.albums, {
           immichAssetId: args.immichAssetId,
           originalFileName: args.originalFileName,
           type: args.type,
         });
+        const failed = artists.failed + failedMirrors;
         if (failed > 0) {
           throw new Error(
             `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`,
