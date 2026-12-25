@@ -11,6 +11,8 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { hasVerticalOrAdmin, requireArborInternalContext, requireAuth } from "./lib/auth";
+import { requireEventEditAccess } from "./lib/eventAccess";
+import { deleteShowTemplateFile } from "./lib/showTemplateFile";
 import { showTemplateValue } from "./schema";
 
 /**
@@ -119,7 +121,7 @@ export const effectiveStorageId = internalQuery({
 async function assertCanSet(ctx: QueryCtx, target: Target): Promise<void> {
   await requireArborInternalContext(ctx);
   if (target.kind === "event") {
-    if (!(await ctx.db.get(target.eventId))) throw new Error("Event not found.");
+    await requireEventEditAccess(ctx, target.eventId);
     return;
   }
   if (!(await ctx.db.get(target.venueId))) throw new Error("Venue not found.");
@@ -140,10 +142,24 @@ export const generateUploadUrl = mutation({
 /** An upload is attached right after it lands; anything older is not this upload. */
 const UPLOAD_WINDOW_MS = 60 * 60 * 1000;
 
+/** Whether an event or venue already starts from this stored file. */
+async function isAttached(ctx: QueryCtx, storageId: Id<"_storage">): Promise<boolean> {
+  const event = await ctx.db
+    .query("events")
+    .withIndex("by_showTemplateStorageId", (q) => q.eq("showTemplate.storageId", storageId))
+    .first();
+  if (event) return true;
+  const venue = await ctx.db
+    .query("venues")
+    .withIndex("by_showTemplateStorageId", (q) => q.eq("showTemplate.storageId", storageId))
+    .first();
+  return venue !== null;
+}
+
 /**
  * Whether the caller may set the target, and whether the stored file is a fresh
- * upload. `attach` deletes files that fail its check, so it must never be
- * pointed at an older file that belongs to something else.
+ * upload nothing uses yet. `attach` deletes files that fail its check, and a
+ * replaced file is deleted too, so one file must never serve two places.
  */
 export const checkUpload = internalQuery({
   args: { target: targetValue, storageId: v.id("_storage") },
@@ -155,7 +171,10 @@ export const checkUpload = internalQuery({
     await assertCanSet(ctx, args.target);
     const user = await requireAuth(ctx);
     const file = await ctx.db.system.get(args.storageId);
-    const fresh = file !== null && Date.now() - file._creationTime < UPLOAD_WINDOW_MS;
+    const fresh =
+      file !== null &&
+      Date.now() - file._creationTime < UPLOAD_WINDOW_MS &&
+      !(await isAttached(ctx, args.storageId));
     return {
       uploadedByName: user.name?.trim() || null,
       upload: !fresh ? "missing" : file.size > MAX_STARTING_FILE_BYTES ? "too_big" : "ok",
@@ -172,7 +191,7 @@ export const save = internalMutation({
     if (!doc) throw new Error("Not found.");
     const previous = doc.showTemplate?.storageId;
     await ctx.db.patch(id, { showTemplate: args.template, updatedAt: Date.now() });
-    if (previous && previous !== args.template.storageId) await ctx.storage.delete(previous);
+    if (previous && previous !== args.template.storageId) await deleteShowTemplateFile(ctx, previous);
     return null;
   },
 });
@@ -233,7 +252,7 @@ export const clear = mutation({
     const storageId = doc?.showTemplate?.storageId;
     if (!doc || !storageId) return null;
     await ctx.db.patch(id, { showTemplate: undefined, updatedAt: Date.now() });
-    await ctx.storage.delete(storageId);
+    await deleteShowTemplateFile(ctx, storageId);
     return null;
   },
 });

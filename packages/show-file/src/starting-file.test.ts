@@ -101,6 +101,76 @@ describe("starting file", () => {
     expect(loadStartingBlueprint(savedAfterAShow()).scopes).toBeUndefined();
   });
 
+  it("starts the file's own spare channels, AUX inputs, buses and local preamps silent too", () => {
+    const house = loadDefaultTemplate();
+    const open = { on: true, lvl: 0, mode: "PRE" };
+    const lcl = { grp: "LCL", in: 1, altgrp: "OFF", altin: 1 };
+    const host = house.ae_data.ch["33"] as Record<string, unknown>;
+    Object.assign(host, { name: "House mic", fdr: 0, mute: false, tags: "#D1", in: { conn: lcl } });
+    host.send = { ...(host.send as object), "3": open };
+    const laptop = house.ae_data.aux!["2"] as Record<string, unknown>;
+    Object.assign(laptop, { name: "Laptop", fdr: 0, mute: false, in: { conn: { ...lcl, grp: "AUX" } } });
+    laptop.send = { ...(laptop.send as object), "3": open };
+    Object.assign(house.ae_data.aux!["1"]!, { fdr: 3, mute: false });
+    const inputs = house.ae_data.io.in as unknown as Record<string, Record<string, Record<string, unknown>>>;
+    Object.assign(inputs.LCL!["1"]!, { g: 40, vph: true });
+    Object.assign(inputs.LCL!["24"]!, { g: 30 });
+    const bus = house.ae_data.bus!["3"] as Record<string, unknown>;
+    bus.send = { ...(bus.send as object), MX1: open };
+
+    const night = nightSnap(loadStartingBlueprint(house));
+    const quiet = (strip: unknown) => {
+      const { fdr, mute, tags, send } = strip as Record<string, unknown>;
+      return { fdr, mute, tags, bus3: (send as Record<string, { on: boolean }>)["3"]!.on };
+    };
+    expect(night.ae_data.ch["33"]!.name).toBe("House mic");
+    expect(quiet(night.ae_data.ch["33"])).toEqual({ fdr: -144, mute: true, tags: "", bus3: false });
+    expect(night.ae_data.aux!["2"]!.name).toBe("Laptop");
+    expect(quiet(night.ae_data.aux!["2"])).toEqual({ fdr: -144, mute: true, tags: "", bus3: false });
+    expect(night.ae_data.aux!["1"]).toMatchObject({ fdr: -144, mute: true });
+    const after = night.ae_data.io.in as unknown as typeof inputs;
+    expect(after.LCL!["1"]).toMatchObject({ g: 0, vph: false });
+    // The talkback mic is rig setup, not last night's show.
+    expect(after.LCL!["24"]!.g).toBe(30);
+    expect((night.ae_data.bus!["3"] as { send: Record<string, { on: boolean }> }).send.MX1!.on).toBe(false);
+  });
+
+  it("keeps the house's main and matrix levels, which are the PA's setup", () => {
+    const house = loadDefaultTemplate();
+    (house.ae_data.main as Record<string, { fdr: number }>)["1"]!.fdr = -6;
+    (house.ae_data.mtx as Record<string, { fdr: number }>)["1"]!.fdr = -3;
+    const night = nightSnap(loadStartingBlueprint(house));
+    expect((night.ae_data.main as Record<string, { fdr: number }>)["1"]!.fdr).toBe(-6);
+    expect((night.ae_data.mtx as Record<string, { fdr: number }>)["1"]!.fdr).toBe(-3);
+  });
+
+  it("never leaves the talk key on a channel a band uses", () => {
+    const house = loadDefaultTemplate();
+    const talk = (house.ae_data.cfg as { talk: { assign: string } }).talk;
+    talk.assign = "CH3";
+    const check = checkStartingFile(JSON.stringify(house));
+    expect(check.ok && check.notes.join(" ")).toMatch(/Talkback was on CH3.*moves to channel 40/);
+    const night = nightSnap(loadStartingBlueprint(house));
+    expect((night.ae_data.cfg as { talk: { assign: string } }).talk.assign).toBe("CH40");
+    expect(night.ae_data.ch["40"]).toMatchObject({ name: "TALKBACK", in: { conn: { grp: "LCL", in: 24 } } });
+  });
+
+  it("frees an effect the house had on a wedge nobody uses tonight", () => {
+    const house = loadDefaultTemplate();
+    house.ae_data.fx!["5"] = { mdl: "GEQ" };
+    Object.assign(house.ae_data.bus!["4"] as object, { name: "Drum Mon", preins: { on: true, ins: "FX5" } });
+    const night = nightSnap(loadStartingBlueprint(house));
+    expect((night.ae_data.bus!["4"] as { preins: { ins: string } }).preins.ins).toBe("NONE");
+    expect(night.ae_data.fx!["5"]!.mdl).toBe("NONE");
+  });
+
+  it("refuses a snapshot in another format rather than mixing two", () => {
+    const old = { ...loadDefaultTemplate(), type: "snapshot.9" };
+    expect(checkStartingFile(JSON.stringify(old))).toMatchObject({ ok: false, error: expect.stringMatching(/saved as snapshot\.9/) });
+    const { type: _type, ...untyped } = loadDefaultTemplate();
+    expect(checkStartingFile(JSON.stringify(untyped))).toMatchObject({ ok: false });
+  });
+
   it("keeps a spare channel on a local input, but not one fed from a stage-box socket", () => {
     const house = loadDefaultTemplate();
     house.ae_data.ch["33"] = {

@@ -145,11 +145,11 @@ export function StartingFileCard({ eventId, canEdit }: { eventId: Id<"events">; 
       <div className="space-y-2 px-4 py-3 text-xs text-muted-foreground">
         <p>
           <span className="font-medium text-foreground">From the file:</span> effects and their settings, desk
-          setup (solo, talkback, meters), and the EQ on the mains and wedges.
+          setup (solo, talkback, meters), the EQ on the wedges, and the mains and matrices with their levels.
         </p>
         <p>
-          <span className="font-medium text-foreground">Starts clean every time:</span> gains, faders, sends and
-          mutes. Nothing from the show it was saved on carries over; the riders fill in the patch.
+          <span className="font-medium text-foreground">Starts clean every time:</span> every channel’s gain,
+          fader, sends and mute. The house’s own spare channels stay patched but start muted.
         </p>
         {active && active.summary.fxEngines.length > 0 ? (
           <div className="flex flex-wrap gap-1 pt-1" aria-label="FX engines in the starting file">

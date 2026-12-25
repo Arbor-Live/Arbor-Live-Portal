@@ -561,6 +561,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_parentId", ["parentId"])
+    .index("by_showTemplateStorageId", ["showTemplate.storageId"])
     .index("by_path", ["path"]),
 
   /** Singleton row: global copy for public /e/[assetId] Lost & Found (staff-edited). */
@@ -1263,6 +1264,7 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_invoiceId", ["invoiceId"])
     .index("by_invoiceId_and_startAt", ["invoiceId", "startAt"])
+    .index("by_showTemplateStorageId", ["showTemplate.storageId"])
     .index("by_publicToken", ["publicToken"])
     .index("by_startAt", ["startAt"])
     .index("by_createdAt", ["createdAt"])

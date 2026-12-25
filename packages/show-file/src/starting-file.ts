@@ -1,5 +1,5 @@
 import { VOCAL_FX_BUSES } from "./groups";
-import { AES50_GROUP, BOX_CAPACITY, TALKBACK_STRIP } from "./slots";
+import { AES50_GROUP, BOX_CAPACITY, TALKBACK_LOCAL_INPUT, TALKBACK_STRIP, USB_MUSIC_AUX } from "./slots";
 import type { WingSnap } from "./types";
 
 /**
@@ -73,16 +73,55 @@ export function reservedFxSlots(ae: WingSnap["ae_data"]): Set<number> {
   return slots;
 }
 
+/** What decides whether something is heard, and where. Processing is not here. */
+const LEVEL_FIELDS = ["fdr", "mute", "send", "main", "tags"] as const;
+
+type Strip = WingSnap["ae_data"]["ch"][string];
+
+/** Give a kept strip or bus the clean blueprint's levels and routing, in place. */
+function resetLevels(kept: Record<string, unknown>, clean: Record<string, unknown> | undefined): void {
+  if (!clean) return;
+  for (const field of LEVEL_FIELDS) {
+    if (field in clean) kept[field] = structuredClone(clean[field]);
+  }
+}
+
+const isPatched = ({ in: input }: Pick<Strip, "in">) => (input?.conn?.grp ?? "OFF") !== "OFF";
+
+const isOnStageBox = (strip: Strip | undefined) => {
+  const conn = strip?.in?.conn;
+  return conn?.grp === AES50_GROUP && (conn.in ?? 0) <= PATCHED;
+};
+
 /**
- * The blueprint a house file becomes: the file, with everything last night's
- * show left on the channels swapped for Arbor's clean defaults.
+ * The channel a house file's talk key points at, when tonight leaves it alone;
+ * null when it points at a channel the riders patch over (pressing Talk would
+ * put a band mic in the wedges) or at something other than a channel.
+ */
+function houseTalkStrip(ae: WingSnap["ae_data"]): string | null {
+  const assign = (ae.cfg as { talk?: { assign?: unknown } } | undefined)?.talk?.assign;
+  const strip = typeof assign === "string" ? /^CH(\d+)$/.exec(assign)?.[1] : undefined;
+  if (!strip || Number(strip) <= PATCHED || isOnStageBox(ae.ch[strip])) return null;
+  return strip;
+}
+
+/**
+ * The blueprint a house file becomes: its rig, with everything that could make
+ * a sound swapped for Arbor's clean defaults. Nothing from last night's show
+ * may be live tonight, on a band's channel or anywhere else.
  *
- * - Channels 1–32 and preamps A.1–32: faders at −∞, gain at 0, no sends,
- *   delays or polarity flips. The riders patch onto these.
- * - Channels 33–40 stay the file's (a host mic on a local input, talkback),
- *   unless one is fed from a stage-box socket the riders will use.
- * - DCAs start where Arbor leaves them (0 dB), mute groups open, no channel safes — a safe would make
- *   the desk skip that channel on recall.
+ * - Channels 1–32 and preamps A.1–32 are Arbor's: the riders patch onto these.
+ * - Channels 33–40 and AUX 2–8 keep their name, input and processing (a host
+ *   mic on a desk input), but start muted with the fader down, no sends and no
+ *   groups. One fed from a stage-box socket is cleared like channels 1–32.
+ * - AUX 1 is the walk-in music channel, always Arbor's.
+ * - Gain and 48V start clean on every input but the talkback mic's.
+ * - Buses keep their EQ, dynamics and effects; faders, sends and routing are
+ *   Arbor's. Mains and matrices stay the file's, levels included: they are the
+ *   PA's setup, and nothing reaches them until a channel comes up.
+ * - Talkback stays on the file's channel unless the riders patch over it.
+ * - DCAs start where Arbor leaves them (0 dB), mute groups open, no channel
+ *   safes — a safe would make the desk skip that channel on recall.
  * - Recall scopes are dropped: the generator writes its own.
  */
 export function blueprintFromStartingFile(house: WingSnap, clean: WingSnap): WingSnap {
@@ -90,20 +129,59 @@ export function blueprintFromStartingFile(house: WingSnap, clean: WingSnap): Win
   const base = structuredClone(clean);
   delete snap.scopes;
 
+  const talk = houseTalkStrip(house.ae_data);
   const channels = snap.ae_data.ch;
-  for (let strip = 1; strip <= STRIPS; strip++) {
-    const key = String(strip);
-    const conn = channels[key]?.in?.conn;
-    const onStageBox = conn?.grp === AES50_GROUP && (conn.in ?? 0) <= PATCHED;
-    if ((strip <= PATCHED || onStageBox) && base.ae_data.ch[key]) {
-      channels[key] = base.ae_data.ch[key]!;
+  if (talk === null) {
+    channels[TALKBACK_STRIP] = base.ae_data.ch[TALKBACK_STRIP]!;
+    const cfg = snap.ae_data.cfg as { talk?: Record<string, unknown> } | undefined;
+    if (cfg?.talk) cfg.talk.assign = `CH${TALKBACK_STRIP}`;
+  }
+  for (let number = 1; number <= STRIPS; number++) {
+    const key = String(number);
+    const fresh = base.ae_data.ch[key];
+    if (!fresh || (talk === null && key === TALKBACK_STRIP)) continue;
+    const kept = channels[key];
+    if (!kept || number <= PATCHED || isOnStageBox(kept)) {
+      channels[key] = fresh;
+      continue;
+    }
+    // Strip 40's clean levels are the talkback mic's; any other use of it is a spare channel.
+    const spare = key === TALKBACK_STRIP && talk !== TALKBACK_STRIP;
+    resetLevels(kept, spare ? base.ae_data.ch[String(PATCHED + 1)] : fresh);
+    if (isPatched(kept) && key !== talk) kept.mute = true;
+  }
+
+  for (const [key, fresh] of Object.entries(base.ae_data.aux ?? {})) {
+    const kept = snap.ae_data.aux?.[key];
+    if (!snap.ae_data.aux || !kept) continue;
+    if (key === USB_MUSIC_AUX) {
+      snap.ae_data.aux[key] = fresh;
+      continue;
+    }
+    resetLevels(kept, fresh);
+    if (isPatched(kept)) kept.mute = true;
+  }
+
+  for (const [key, kept] of Object.entries(snap.ae_data.bus ?? {})) {
+    resetLevels(kept, base.ae_data.bus?.[key]);
+  }
+
+  const talkInput = channels[talk ?? TALKBACK_STRIP]?.in?.conn;
+  const inputs = snap.ae_data.io.in as unknown as Record<string, Record<string, Record<string, unknown>>>;
+  const freshInputs = base.ae_data.io.in as unknown as Record<string, Record<string, Record<string, unknown>>>;
+  for (const [group, sockets] of Object.entries(inputs)) {
+    for (const [number, socket] of Object.entries(sockets ?? {})) {
+      const fresh = freshInputs[group]?.[number];
+      if (!fresh || typeof socket !== "object" || socket === null) continue;
+      if (group === AES50_GROUP && Number(number) <= PATCHED) {
+        sockets[number] = fresh;
+      } else if (!(talkInput?.grp === group && String(talkInput.in) === number)) {
+        if ("g" in fresh) socket.g = fresh.g;
+        if ("vph" in fresh) socket.vph = fresh.vph;
+      }
     }
   }
-  const sockets = snap.ae_data.io.in.A;
-  for (let socket = 1; socket <= PATCHED; socket++) {
-    const fresh = base.ae_data.io.in.A[String(socket)];
-    if (fresh) sockets[String(socket)] = fresh;
-  }
+
   snap.ae_data.dca = base.ae_data.dca;
   for (const group of Object.values((snap.ae_data.mgrp ?? {}) as Record<string, { mute?: boolean }>)) {
     group.mute = false;
@@ -138,6 +216,14 @@ export function checkStartingFile(text: string): StartingFileCheck {
     return {
       ok: false,
       error: "That's a .show index — it only lists scenes. Upload one of its .snap files instead.",
+    };
+  }
+  const { type } = snap as { type?: unknown };
+  if (snap.ae_data && type !== SNAP_FORMAT) {
+    // The scenes are written in one format; mixing it into another is unproven on a desk.
+    return {
+      ok: false,
+      error: `That file was saved as ${typeof type === "string" ? type : "an unknown format"}. Arbor writes ${SNAP_FORMAT}, so update the desk or Wing-Edit and save it again.`,
     };
   }
   const ae = snap.ae_data as WingSnap["ae_data"] | undefined;
@@ -180,9 +266,6 @@ export function checkStartingFile(text: string): StartingFileCheck {
     notes.push("It has no WING Compact surface, so the fader pages won't be written — the desk keeps its own layers.");
   }
   const models = new Set(fxEngines.filter((engine) => !engine.reserved).map((engine) => engine.model));
-  if (snap.type && snap.type !== SNAP_FORMAT) {
-    notes.push(`It was saved as ${snap.type}, not ${SNAP_FORMAT}. Load the show on the desk before the day to check it.`);
-  }
   const reverbs = VOCAL_FX_BUSES.filter((bus) => {
     const holder = ae.bus?.[String(bus)] as InsertHolder | undefined;
     const inserts = [holder?.preins, holder?.postins] as Array<{ ins?: unknown } | undefined>;
@@ -194,7 +277,11 @@ export function checkStartingFile(text: string): StartingFileCheck {
   }
   const talk = (ae.cfg as { talk?: { assign?: unknown } } | undefined)?.talk?.assign;
   if (typeof talk === "string" && talk !== `CH${TALKBACK_STRIP}`) {
-    notes.push(`Talkback stays on ${talk}, as this file has it, instead of channel ${TALKBACK_STRIP}.`);
+    notes.push(
+      houseTalkStrip(ae)
+        ? `Talkback stays on ${talk}, as this file has it, instead of channel ${TALKBACK_STRIP}.`
+        : `Talkback was on ${talk}, which tonight's bands may use. It moves to channel ${TALKBACK_STRIP}, desk input ${TALKBACK_LOCAL_INPUT}.`,
+    );
   }
   if (!models.has("PCORR")) notes.push("No pitch-correction (PCORR) engine, so vocals get no pitch correction.");
   if (!models.has("DE-S2")) notes.push("No de-esser (DE-S2) engine, so vocals get no de-essing.");

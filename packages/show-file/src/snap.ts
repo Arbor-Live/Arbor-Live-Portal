@@ -366,7 +366,17 @@ function rebuildMonitorBuses(
       if (!bus) continue;
       const monitor = byBus.get(key);
       if (!monitor) {
-        buses[key] = { ...bus, name: "", col: 1, icon: 0, tags: "" };
+        // A bus nobody uses tonight holds nothing: an effect left on it would
+        // keep its engine loaded for a mix that isn't there.
+        buses[key] = {
+          ...bus,
+          name: "",
+          col: 1,
+          icon: 0,
+          tags: "",
+          preins: { on: false, ins: "NONE" },
+          postins: { on: false, ins: "NONE" },
+        };
         continue;
       }
       buses[key] = {

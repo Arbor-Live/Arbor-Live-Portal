@@ -23,7 +23,7 @@ async function staff(t: Test, role: "admin" | "member"): Promise<TestUser> {
 }
 
 /** A building with a room in it, and a show in the room. */
-async function seedShow(t: Test) {
+async function seedShow(t: Test, lead?: TestUser) {
   const now = Date.now();
   return await t.run(async (ctx) => {
     const building = await ctx.db.insert("venues", {
@@ -56,6 +56,7 @@ async function seedShow(t: Test) {
       requiresShowWindow: true,
       eventType: "Crewed Event",
       teamsInterested: [],
+      ...(lead ? { eventManagerUserId: lead._id } : {}),
       venueId: room,
       venueName: "Cellar > Main room",
       createdAt: now,
@@ -114,10 +115,11 @@ test("a building's file reaches its rooms, and an event's own file wins", async 
   expect(await t.query(internal.showTemplates.effectiveStorageId, { eventId })).toBe(own);
 });
 
-test("a member without Operations can set an event's file but not a venue's", async () => {
+test("an event's lead without Operations can set its file but not a venue's", async () => {
   const t = makeTest();
-  const member = asUser(t, await staff(t, "member"));
-  const { room, eventId } = await seedShow(t);
+  const lead = await staff(t, "member");
+  const member = asUser(t, lead);
+  const { room, eventId } = await seedShow(t, lead);
   expect((await member.query(api.showTemplates.forEvent, { eventId })).canSetVenue).toBe(false);
   await expect(
     member.mutation(api.showTemplates.generateUploadUrl, { target: { kind: "venue", venueId: room } }),
@@ -140,8 +142,9 @@ test("a member without Operations can set an event's file but not a venue's", as
 
 test("a file that isn't a snapshot is refused, deleted, and changes nothing", async () => {
   const t = makeTest();
-  const member = asUser(t, await staff(t, "member"));
-  const { eventId } = await seedShow(t);
+  const lead = await staff(t, "member");
+  const member = asUser(t, lead);
+  const { eventId } = await seedShow(t, lead);
   const storageId = await store(t, "not json");
   expect(
     await member.action(api.showTemplates.attach, {
@@ -156,8 +159,9 @@ test("a file that isn't a snapshot is refused, deleted, and changes nothing", as
 
 test("replacing, clearing and deleting the event each delete the stored file", async () => {
   const t = makeTest();
-  const member = asUser(t, await staff(t, "member"));
-  const { eventId } = await seedShow(t);
+  const lead = await staff(t, "member");
+  const member = asUser(t, lead);
+  const { eventId } = await seedShow(t, lead);
   const target = { kind: "event" as const, eventId };
   const attach = async () => {
     const storageId = await store(t, SNAP);
@@ -172,4 +176,47 @@ test("replacing, clearing and deleting the event each delete the stored file", a
   const third = await attach();
   await t.run(async (ctx) => deleteEventRecord(ctx, eventId));
   expect(await exists(t, third)).toBe(false);
+});
+
+test("a member who can't edit the event can't change its file", async () => {
+  const t = makeTest();
+  const member = asUser(t, await staff(t, "member"));
+  const { eventId } = await seedShow(t);
+  const target = { kind: "event" as const, eventId };
+  expect((await member.query(api.showTemplates.forEvent, { eventId })).source).toBe("builtin");
+  await expect(member.mutation(api.showTemplates.generateUploadUrl, { target })).rejects.toThrow(/permission to edit/);
+  await expect(member.mutation(api.showTemplates.clear, { target })).rejects.toThrow(/permission to edit/);
+});
+
+test("one upload can't serve two places, so replacing it in one never breaks the other", async () => {
+  const t = makeTest();
+  const admin = asUser(t, await staff(t, "admin"));
+  const { room, eventId } = await seedShow(t);
+  const storageId = await store(t, SNAP);
+  await admin.action(api.showTemplates.attach, { target: { kind: "event", eventId }, storageId, fileName: "x.snap" });
+  expect(
+    await admin.action(api.showTemplates.attach, {
+      target: { kind: "venue", venueId: room },
+      storageId,
+      fileName: "x.snap",
+    }),
+  ).toMatchObject({ ok: false });
+  expect(await exists(t, storageId)).toBe(true);
+});
+
+test("deleting an event works even when its stored file is already gone", async () => {
+  const t = makeTest();
+  const lead = await staff(t, "member");
+  const { eventId } = await seedShow(t, lead);
+  const storageId = await store(t, SNAP);
+  await asUser(t, lead).action(api.showTemplates.attach, {
+    target: { kind: "event", eventId },
+    storageId,
+    fileName: "x.snap",
+  });
+  await t.run(async (ctx) => {
+    await ctx.storage.delete(storageId);
+    await deleteEventRecord(ctx, eventId);
+  });
+  expect(await t.run(async (ctx) => ctx.db.get(eventId))).toBeNull();
 });
