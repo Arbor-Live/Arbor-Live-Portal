@@ -49,6 +49,24 @@ export async function canEditEventGroupForUser(
   return await hasOperationsAccess(ctx, user);
 }
 
+/**
+ * For writes to a series or multi-day booking: whoever may edit it or any of its days.
+ * Linking its quote also merges its email conversations, which can't be undone.
+ */
+export async function requireEventGroupEditAccess(
+  ctx: QueryCtx | MutationCtx,
+  group: Doc<"eventSeries">,
+) {
+  const user = await requireAuth(ctx);
+  const days = await ctx.db
+    .query("events")
+    .withIndex("by_seriesId_and_occurrenceIndex", (q) => q.eq("seriesId", group._id))
+    .take(200);
+  if (!(await canEditEventGroupForUser(ctx, user, group, days))) {
+    appError("EVENT_EDIT_FORBIDDEN", "You do not have permission to edit this event.");
+  }
+}
+
 /** An invoice's figures are open to whoever may edit an event it bills. */
 export async function canSeeInvoiceForUser(
   ctx: QueryCtx | MutationCtx,

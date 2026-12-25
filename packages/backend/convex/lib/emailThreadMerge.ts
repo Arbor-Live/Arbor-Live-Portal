@@ -393,10 +393,12 @@ export async function moveThread(
     budget.bytes -= docBytes(message);
   }
 
-  // Booking emails the same way, against what is left of the same budget.
+  // Booking emails the same way, against what is left of the same budget, and only once
+  // the messages are all across: a reply that moves first would take its headers from the
+  // destination and miss the newest emails still on `from`.
   let notificationsMoved = 0;
   let notificationsLeft = false;
-  while (budget.bytes > 0) {
+  while (!spent()) {
     if (notificationsMoved >= MOVE_BATCH) {
       notificationsLeft = true;
       break;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { scheduleBookingRequestReceivedEmail } from "./email/bookingRequestEmails";
+import { moveThread } from "./lib/emailThreadMerge";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import { createUser, makeTest, type Test } from "./test/setup.helpers";
 
@@ -221,6 +222,38 @@ describe("getThreadHeaders", () => {
     expect(
       await t.query(internal.emailOutbound.getThreadHeaders, { threadId: emptying, notificationId }),
     ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
+  });
+
+  it("keeps a reply on its thread until the merge has moved every email ahead of it", async () => {
+    const t = makeTest();
+    const { threadId: intoId } = await seedThread(t);
+    const fromId = await t.run(async (ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 101, createdAt: 0 }),
+    );
+    // More emails than one batch moves: the newest is still on the source after it.
+    for (let n = 1; n <= 101; n += 1) await insertMessage(t, fromId, n, `m${n}@x.test`);
+    const notificationId = await t.run(async (ctx) =>
+      ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId: fromId, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:batched",
+        payload: {},
+        createdAt: SENT_AT,
+      }),
+    );
+
+    await t.run(async (ctx) => {
+      const [from, into] = await Promise.all([ctx.db.get(fromId), ctx.db.get(intoId)]);
+      expect(await moveThread(ctx, from!, into!)).toBe("continuing");
+    });
+
+    const notification = await t.run((ctx) => ctx.db.get(notificationId));
+    expect(notification?.booking?.threadId).toBe(fromId);
+    const headers = await t.query(internal.emailOutbound.getThreadHeaders, { threadId: fromId, notificationId });
+    expect(headers.inReplyTo).toBe("m101@x.test");
   });
 
   it("is empty for a thread with no messages", async () => {

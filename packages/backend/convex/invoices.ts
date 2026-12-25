@@ -22,7 +22,11 @@ import {
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
-import { canSeeInvoiceForUser, requireEventEditAccess } from "./lib/eventAccess";
+import {
+  canSeeInvoiceForUser,
+  requireEventEditAccess,
+  requireEventGroupEditAccess,
+} from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
@@ -2749,6 +2753,7 @@ export const createDraftForSeries = mutation({
     return await withReportableErrors("invoices.createDraftForSeries", async () => {
       const series = await ctx.db.get(args.seriesId);
       if (!series) appError("EVENT_SERIES_NOT_FOUND", "Event series not found.");
+      await requireEventGroupEditAccess(ctx, series);
       if (isMultiDayGroup(series)) {
         appError(
           "SERIES_MULTI_DAY_USE_DAY_INVOICE",

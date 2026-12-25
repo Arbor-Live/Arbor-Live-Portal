@@ -161,7 +161,9 @@ from there (see [Staff replies](#staff-replies)).
   already had
   ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
   messages and booking emails (sent, queued and failed) move, and the emptied
-  thread is deleted. Threads of different requests, or of
+  thread is deleted. Booking emails move only once every message has, so a
+  queued reply's headers (read from its thread and the one it merges into)
+  always include the newest email. Threads of different requests, or of
   quotes with no request in common, never merge, even when an event links them,
   and neither does a thread whose request or quote the booking doesn't have.
   An event moved onto another booking's quote stops tying that quote to its
@@ -192,7 +194,8 @@ from there (see [Staff replies](#staff-replies)).
   `events.update` (a new primary quote), `eventSeries.linkInvoice`,
   `eventSeries.reattachOccurrence` or a new quote from a series or event
   (`invoices.createDraftForSeries`, `invoices.createDraftForEvent`) links
-  records, on any email that goes through `getOrCreateThreadForBooking` or
+  records (each needs edit access to the event or series, as the pages that
+  offer them do: Operations, or a lead of the event or one of its days), on any email that goes through `getOrCreateThreadForBooking` or
   replies to a thread by header, and once
   over existing data (`migrations:mergeSplitBookingThreads`, one thread per
   transaction, since each merge may read its whole budget). Opening a thread

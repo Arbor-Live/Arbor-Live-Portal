@@ -189,14 +189,17 @@ export function Inbox() {
   const paneOpen = view === "unmatched" ? openEmail !== null : openThread !== null || threadLoading;
 
   // A link to a conversation that merged away or never existed: drop it from the URL.
+  // Both redirects go through `ifStillOpen`, so a row picked meanwhile isn't replaced.
   useEffect(() => {
-    if (threadParam && list && !listed && fetched === null) setParams({ thread: null });
-  }, [threadParam, list, listed, fetched, setParams]);
+    if (threadParam && list && !listed && fetched === null) ifStillOpen("thread", threadParam, { thread: null });
+  }, [threadParam, list, listed, fetched, ifStillOpen]);
   // A link to a thread still emptying into another opens that one: follow it in the URL too,
   // so the pane stays open once the emptied thread is deleted.
   useEffect(() => {
-    if (threadParam && fetched && fetched.threadId !== threadParam) setParams({ thread: fetched.threadId });
-  }, [threadParam, fetched, setParams]);
+    if (threadParam && fetched && fetched.threadId !== threadParam) {
+      ifStillOpen("thread", threadParam, { thread: fetched.threadId });
+    }
+  }, [threadParam, fetched, ifStillOpen]);
 
   const counts: Record<InboxView, number | undefined> = {
     needs_reply: threads.filter((thread) => thread.needsReply).length,

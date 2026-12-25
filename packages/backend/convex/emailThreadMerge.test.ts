@@ -1113,6 +1113,108 @@ describe("merging a booking's email threads", () => {
   });
 });
 
+describe("who can merge a booking's mail by linking it", () => {
+  /** An Arbor member who neither works in Operations nor leads any of these events. */
+  async function crewViewer(t: Test) {
+    const user = await createUser(t, { email: "crew@arbor.st" });
+    const arbor = await createOrg(t, { type: "arbor_internal" });
+    await addMembership(t, user._id, arbor.organizationId, "member", true);
+    await setActiveOrg(t, user._id, arbor.organizationId);
+    return { user, as: asUser(t, user) };
+  }
+
+  /** A series with one occurrence that has its own email thread, and another client's quote thread. */
+  async function seedSeriesAndQuote(t: Test) {
+    const ids = await seedSplitBooking(t);
+    const now = Date.now();
+    const seriesId = await t.run(async (ctx) => {
+      const seriesId = await ctx.db.insert("eventSeries", {
+        kind: "recurring",
+        title: "Friday Jams",
+        status: "active",
+        anchorStartAt: now + 20 * DAY,
+        anchorEndAt: now + 20 * DAY + 3_600_000,
+        timezone: "America/Los_Angeles",
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.patch(ids.eventId, { seriesId, occurrenceIndex: 0 });
+      return seriesId;
+    });
+    return { ...ids, seriesId };
+  }
+
+  async function threadCounts(t: Test) {
+    const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+    return threads.map((thread) => [thread._id, thread.messageCount, thread.mergingIntoId ?? null]);
+  }
+
+  it("refuses to link a series to a quote for someone who can't edit it, and moves nothing", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const ids = await seedSeriesAndQuote(t);
+      const before = await threadCounts(t);
+      const crew = await crewViewer(t);
+
+      await expect(
+        crew.as.mutation(api.eventSeries.linkInvoice, { id: ids.seriesId, invoiceId: ids.invoiceId }),
+      ).rejects.toThrow(/permission to edit/);
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await threadCounts(t)).toEqual(before);
+      expect(await t.run((ctx) => ctx.db.get(ids.seriesId))).not.toHaveProperty("invoiceId");
+      expect((await t.run((ctx) => ctx.db.get(ids.eventId)))?.invoiceId).toBeUndefined();
+
+      // A day's lead still links it, as before: the conversations then merge.
+      await t.run((ctx) => ctx.db.patch(ids.eventId, { eventManagerUserId: crew.user._id }));
+      await crew.as.mutation(api.eventSeries.linkInvoice, { id: ids.seriesId, invoiceId: ids.invoiceId });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toEqual([
+        expect.objectContaining({ _id: ids.quoteThreadId, messageCount: 2 }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to start a series' quote for someone who can't edit it", async () => {
+    const t = makeTest();
+    const ids = await seedSeriesAndQuote(t);
+    const before = await threadCounts(t);
+    const crew = await crewViewer(t);
+
+    await expect(
+      crew.as.mutation(api.invoices.createDraftForSeries, {
+        seriesId: ids.seriesId,
+        managerUserId: crew.user._id,
+        managerName: "Crew",
+      }),
+    ).rejects.toThrow(/permission to edit/);
+    expect(await threadCounts(t)).toEqual(before);
+    expect(await t.run((ctx) => ctx.db.query("invoices").collect())).toHaveLength(1);
+  });
+
+  it("refuses to reattach an occurrence for someone who can't edit it, and moves nothing", async () => {
+    const t = makeTest();
+    const ids = await seedSeriesAndQuote(t);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.seriesId, { invoiceId: ids.invoiceId });
+      await ctx.db.patch(ids.eventId, { seriesDetached: true });
+    });
+    const before = await threadCounts(t);
+    const crew = await crewViewer(t);
+
+    await expect(
+      crew.as.mutation(api.eventSeries.reattachOccurrence, { eventId: ids.eventId }),
+    ).rejects.toThrow(/permission to edit/);
+    expect(await threadCounts(t)).toEqual(before);
+    const event = await t.run((ctx) => ctx.db.get(ids.eventId));
+    expect(event).toMatchObject({ seriesDetached: true });
+    expect(event?.invoiceId).toBeUndefined();
+  });
+});
+
 describe("matching mail by its sender", () => {
   async function liveRequest(t: Test, requestNumber: string, eventName: string) {
     const requestId = await seedRequest(t, { requestNumber });
