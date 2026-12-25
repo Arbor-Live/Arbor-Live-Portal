@@ -1,9 +1,15 @@
 import {
+  editedGroupFields,
   occurrenceEndAtFromAnchor,
   occurrenceStartAt,
   addPacificWeeks,
   pacificDateKey,
   PORTAL_TIMEZONE,
+  SERIES_TEMPLATE_FIELDS,
+  SHARED_DAY_FIELDS,
+  type GroupField,
+  type SeriesTemplateField,
+  type SharedDayField,
 } from "@arbor/format";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -575,37 +581,13 @@ export async function materializeOccurrence(
   return eventId;
 }
 
-/**
- * Fields every day of a group shares. A multi-day booking's days keep their
- * own title (dated), times and per-day costs, so only these propagate there.
- */
-const SHARED_DAY_FIELDS = [
-  "venueId",
-  "venueName",
-  "eventType",
-  "teamsInterested",
-  "category",
-  "hostGroupId",
-  "host",
-  "additionalHostGroupIds",
-  "expectedTurnout",
-  "dayOfLeadUserId",
-  "eventManagerUserId",
-  "operationsLeadUserId",
-  "rentalFulfillmentMode",
-  "requiresShowWindow",
-] as const satisfies ReadonlyArray<keyof Doc<"events"> & keyof Doc<"eventSeries">>;
-
-export type SharedDayField = (typeof SHARED_DAY_FIELDS)[number];
 type SharedDayFields = Pick<Doc<"events">, SharedDayField>;
+type TemplateDayFields = Pick<Doc<"events">, SeriesTemplateField>;
 
 /** The shared fields an event edit touched (args carry only what changed). */
-export function editedSharedDayFields(args: Partial<Record<string, unknown>>): SharedDayField[] {
-  const edited = new Set(SHARED_DAY_FIELDS.filter((field) => args[field] !== undefined));
-  // The venue and host names follow their links.
-  if (edited.has("venueId")) edited.add("venueName");
-  if (edited.has("hostGroupId")) edited.add("host");
-  return SHARED_DAY_FIELDS.filter((field) => edited.has(field));
+export function editedSharedDayFields(args: Readonly<Record<string, unknown>>): SharedDayField[] {
+  const edited: readonly string[] = editedGroupFields("multi_day", args);
+  return SHARED_DAY_FIELDS.filter((field) => edited.includes(field));
 }
 
 function pickSharedDayFields(source: Partial<SharedDayFields>): Partial<SharedDayFields> {
@@ -621,13 +603,14 @@ export function buildSharedDayPatchFromGroup(group: Doc<"eventSeries">): Partial
 }
 
 /**
- * Copy the shared fields from `source` onto `target`, dropping any the source
- * doesn't have (for `replace`, so a cleared venue or lead clears everywhere).
+ * Copy `fields` (the shared ones by default) from `source` onto `target`,
+ * dropping any the source doesn't have (for `replace`, so a cleared venue or
+ * lead clears everywhere).
  */
-export function withSharedDayFields<T extends Partial<SharedDayFields>>(
+export function withSharedDayFields<T extends Partial<TemplateDayFields>>(
   target: T,
-  source: Partial<SharedDayFields>,
-  fields: readonly SharedDayField[] = SHARED_DAY_FIELDS,
+  source: Partial<TemplateDayFields>,
+  fields: readonly SeriesTemplateField[] = SHARED_DAY_FIELDS,
 ): T {
   const next = { ...target };
   for (const field of fields) {
@@ -782,33 +765,70 @@ export type SeriesOverviewAffectedOccurrence = {
   invoiceId: Id<"invoices"> | undefined;
 };
 
-export async function propagateOverviewToSeriesOccurrences(
+const SERIES_TEMPLATE_FIELD_SET: ReadonlySet<string> = new Set([
+  ...SERIES_TEMPLATE_FIELDS,
+  ...SHARED_DAY_FIELDS,
+]);
+
+function isSeriesTemplateField(field: GroupField): field is SeriesTemplateField {
+  return SERIES_TEMPLATE_FIELD_SET.has(field);
+}
+
+/**
+ * Recurring "this and later / entire series" edit: the template fields this
+ * edit touched (`edited`) become the series' and reach the other occurrences in
+ * scope, as the edited occurrence now has them (so a clear clears). Everything
+ * else on those occurrences stays, their notes and status included. Edited
+ * times move the weekly rule so it gives the edited occurrence its new window,
+ * and the occurrences in scope follow the rule.
+ */
+export async function propagateSeriesTemplateFields(
   ctx: MutationCtx,
-  series: Doc<"eventSeries">,
-  referenceOccurrenceIndex: number,
+  seriesId: Id<"eventSeries">,
+  sourceDay: Doc<"events">,
   scope: SeriesEditScope,
   now: number,
-  overrides?: SeriesOverviewOverride,
-): Promise<SeriesOverviewAffectedOccurrence[]> {
-  const occurrences = selectDaysInScope(
-    await listGroupDays(ctx, series._id),
-    scope,
-    referenceOccurrenceIndex,
-    now,
+  edited: readonly GroupField[],
+) {
+  const series = await ctx.db.get(seriesId);
+  if (!series) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
+  const fields = edited.filter(isSeriesTemplateField);
+  const movesTimes = edited.includes("startAt") || edited.includes("endAt");
+  if (fields.length === 0 && !movesTimes) return;
+
+  const referenceIndex = sourceDay.occurrenceIndex ?? 0;
+  // The template keeps the two per-occurrence costs under its own names.
+  const template = withSharedDayFields(
+    series,
+    sourceDay,
+    fields.filter((field) => field !== "externalRentalsCostUsd" && field !== "otherCostUsd"),
   );
-
-  const affected: SeriesOverviewAffectedOccurrence[] = [];
-
-  for (const occurrence of occurrences) {
-
-    const patch = buildEventPatchFromSeriesTemplate(series, groupDayStartAt(series, occurrence));
-    await ctx.db.patch(occurrence._id, { ...patch, ...overrides, updatedAt: now });
-    affected.push({
-      id: occurrence._id,
-      prevStatus: occurrence.status,
-      invoiceId: occurrence.invoiceId,
-    });
+  if (fields.includes("externalRentalsCostUsd")) {
+    template.occurrenceExternalRentalsCostUsd = sourceDay.externalRentalsCostUsd;
   }
+  if (fields.includes("otherCostUsd")) {
+    template.occurrenceOtherCostUsd = sourceDay.otherCostUsd;
+  }
+  if (movesTimes) {
+    const weeksToAnchor = -referenceIndex * (series.intervalWeeks ?? 1);
+    template.anchorStartAt = addPacificWeeks(sourceDay.startAt, weeksToAnchor);
+    template.anchorEndAt = addPacificWeeks(sourceDay.endAt, weeksToAnchor);
+  }
+  await ctx.db.replace(seriesId, { ...template, updatedAt: now });
 
-  return affected;
+  const days = selectDaysInScope(
+    await listGroupDays(ctx, seriesId),
+    scope,
+    referenceIndex,
+    now,
+  ).filter((day) => day._id !== sourceDay._id);
+  for (const day of days) {
+    const next = withSharedDayFields(day, sourceDay, fields);
+    if (movesTimes) {
+      next.startAt = groupDayStartAt(template, day);
+      next.endAt = occurrenceEndAt(next.startAt, template.anchorStartAt, template.anchorEndAt);
+      next.spansMultipleDays = spansMultipleDays(next.startAt, next.endAt);
+    }
+    await ctx.db.replace(day._id, { ...next, updatedAt: now });
+  }
 }
