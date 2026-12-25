@@ -318,6 +318,7 @@ labels (`TAB_ICONS` in `event-workspace-nav.tsx`, `MOMENT_ICONS` in
 | Opens elsewhere / new tab | `ArrowSquareOutIcon` (`size-3`, after the label) |
 | Copy | `CopyIcon` |
 | Email / invite | `EnvelopeSimpleIcon` |
+| Inbox (nav, unmatched mail, "Open in inbox") · send an email · someone added to a thread | `TrayIcon` · `PaperPlaneTiltIcon` · `UserPlusIcon` |
 | Phone number | `PhoneIcon` (`size-3.5`, before a `tel:` link) |
 | Artist outreach (acts we asked to play) | `PhoneOutgoingIcon` |
 | Filter (the FilterBar button) | `FunnelSimpleIcon` |

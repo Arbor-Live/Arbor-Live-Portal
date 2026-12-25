@@ -1,5 +1,6 @@
 import { editedGroupFields, overridesSeriesTemplate, pacificDateKey } from "@arbor/format";
 import { v } from "convex/values";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -1045,6 +1046,11 @@ export const update = mutation({
       prevStatus !== nextStatus
     ) {
       await syncMultiDayGroupsForInvoices(ctx, [existing.invoiceId, nextInvoiceId], now);
+    }
+
+    // On its quote, the event's email thread and the quote's are one conversation.
+    if (nextInvoiceId && nextInvoiceId !== existing.invoiceId) {
+      await mergeBookingThreads(ctx, { eventId: args.id });
     }
 
     if (prevStatus !== nextStatus) {

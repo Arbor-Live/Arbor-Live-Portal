@@ -238,6 +238,39 @@ describe("markBookingEmailSent", () => {
     expect(await t.run(async (ctx) => ctx.db.query("emailMessages").collect())).toHaveLength(0);
   });
 
+  it("records the email on the thread its booking merged into while it was sending", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    const merged = await t.run(async (ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 }),
+    );
+    // The send captured `threadId`; the merge then moved the notification and deleted the thread.
+    const notificationId = await t.run(async (ctx) =>
+      ctx.db.insert("emailNotifications", {
+        template: "quote_updated",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Your quote",
+        booking: { threadId: merged, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "quote_updated:merged",
+        payload: {},
+        createdAt: SENT_AT,
+      }),
+    );
+    await t.run(async (ctx) => ctx.db.delete(threadId));
+
+    const outcome = await t.mutation(internal.emailOutbound.markBookingEmailSent, {
+      notificationId,
+      resendId: "component-email-merged",
+      message: outbound(threadId, { messageId: "merged@b.test" }),
+    });
+
+    expect(outcome).toBe("recorded");
+    const [message] = await t.run(async (ctx) => ctx.db.query("emailMessages").collect());
+    expect(message!.threadId).toBe(merged);
+    expect((await t.run(async (ctx) => ctx.db.get(merged)))!.messageCount).toBe(1);
+  });
+
   it("caps the stored body at 20,000 characters", async () => {
     const t = makeTest();
     const { threadId } = await seedThread(t);

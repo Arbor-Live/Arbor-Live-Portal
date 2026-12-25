@@ -21,6 +21,7 @@ import { resolveProfileMembership, userVerticalValue } from "./lib/userVerticals
 import { resolveUserStatus } from "./lib/userStatus";
 import { assertE2eHelpersEnabled } from "./lib/e2eGuard";
 import { artistOrganizationTypeValue } from "./lib/organizationType";
+import { getOrCreateThreadForBooking } from "./lib/emailThreads";
 import { buildItemSearchText, inventoryLifecycleValue, lifecycleOf } from "./lib/inventoryLifecycle";
 import { emailTemplateValue } from "./lib/emailTemplateValue";
 import { recordInAppNotification } from "./lib/inAppNotifications";
@@ -9090,6 +9091,315 @@ export const seedShowFileNight = mutation({
       venueId,
       roomId,
       venueName: buildingName,
+    };
+  },
+});
+
+type SeedEmail = {
+  direction: "inbound" | "outbound";
+  fromEmail: string;
+  fromName?: string;
+  to: string[];
+  cc?: string[];
+  body: string;
+  minutesAgo: number;
+  attachments?: string[];
+  /** Inbound mail defaults to having named the booking's address. */
+  matchedBy?: "address" | "sender";
+};
+
+/** Test-only: put `emails` on the booking's thread as if they had been received or sent. */
+async function seedThreadEmails(
+  ctx: MutationCtx,
+  ref: { requestId: Id<"eventRequests"> },
+  subject: string,
+  emails: SeedEmail[],
+) {
+  const thread = await getOrCreateThreadForBooking(ctx, ref);
+  const now = Date.now();
+  // A thread created just now carries "now"; only real messages count.
+  let last = thread.messageCount > 0 ? thread.lastMessageAt : 0;
+  for (const [index, email] of emails.entries()) {
+    const receivedAt = now - email.minutesAgo * 60_000;
+    last = Math.max(last, receivedAt);
+    await ctx.db.insert("emailMessages", {
+      threadId: thread._id,
+      direction: email.direction,
+      resendEmailId: `seed_${thread._id}_${index}_${now}`,
+      messageId: `seed-${thread._id}-${index}-${now}@arbor.test`,
+      references: [],
+      fromEmail: email.fromEmail,
+      fromName: email.fromName,
+      to: email.to,
+      cc: email.cc ?? [],
+      subject: index === 0 ? subject : `Re: ${subject}`,
+      bodyText: email.body,
+      attachments: (email.attachments ?? []).map((filename) => ({ filename })),
+      matchedBy: email.direction === "inbound" ? (email.matchedBy ?? "address") : undefined,
+      receivedAt,
+    });
+  }
+  await ctx.db.patch(thread._id, {
+    subject,
+    lastMessageAt: last,
+    messageCount: thread.messageCount + emails.length,
+  });
+  return thread._id;
+}
+
+/**
+ * Test-only: a lived-in inbox for screenshots and e2e. Three bookings with
+ * real back-and-forth (CCs added mid-thread, attachments), a reply on its way
+ * out, a failed reply, and two emails that matched no booking. `assigneeEmail`
+ * makes one booking the viewer's ("Mine").
+ */
+export const seedEmailInbox = mutation({
+  args: {
+    assigneeEmail: v.optional(v.string()),
+    /** Appended to every booking name and unmatched subject, so a spec finds its own rows. */
+    label: v.optional(v.string()),
+    /** Remove what an earlier run seeded first (test deployments only; scans a few hundred rows). */
+    reset: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    requestIds: v.array(v.id("eventRequests")),
+    requestNumbers: v.array(v.string()),
+    threadIds: v.array(v.id("emailThreads")),
+    unmatchedIds: v.array(v.id("emailMessages")),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const label = args.label?.trim() ? ` ${args.label.trim()}` : "";
+    if (args.reset) {
+      const rows = await ctx.db.query("emailMessages").take(500);
+      const threads = new Set<Id<"emailThreads">>();
+      for (const row of rows) {
+        if (!row.resendEmailId.startsWith("seed_")) continue;
+        if (row.threadId) threads.add(row.threadId);
+        await ctx.db.delete(row._id);
+      }
+      for (const threadId of threads) {
+        const thread = await ctx.db.get(threadId);
+        for (const status of ["queued", "failed"] as const) {
+          const notifications = await ctx.db
+            .query("emailNotifications")
+            .withIndex("by_booking_threadId_and_status", (q) =>
+              q.eq("booking.threadId", threadId).eq("status", status),
+            )
+            .take(50);
+          for (const notification of notifications) await ctx.db.delete(notification._id);
+        }
+        if (thread?.requestId) await ctx.db.delete(thread.requestId);
+        if (thread) await ctx.db.delete(thread._id);
+      }
+      const lenas = await ctx.db
+        .query("eventRequests")
+        .withIndex("by_email", (q) => q.eq("email", "lena.park@stanford.edu"))
+        .take(20);
+      for (const request of lenas) await ctx.db.delete(request._id);
+    }
+    const assignee = args.assigneeEmail
+      ? await ctx.runQuery(components.betterAuth.adapter.findOne, {
+          model: "user",
+          where: [{ field: "email", value: args.assigneeEmail.trim().toLowerCase() }],
+        })
+      : null;
+    const assigneeUserId = (assignee as { _id?: string } | null)?._id;
+
+    const gala = await insertSubmittedBookingRequest(ctx, `Spring Gala at Bing Concert Hall${label}`);
+    await ctx.db.patch(gala.requestId, {
+      firstName: "Maya",
+      lastName: "Rivera",
+      email: "maya.rivera@stanford.edu",
+      organization: "Stanford Dance Marathon",
+      ...(assigneeUserId ? { assigneeUserId } : {}),
+    });
+    const galaAddress = `${gala.requestNumber.toLowerCase()}@arbor.st`;
+    const galaThread = await seedThreadEmails(ctx, gala, `Arbor Live booking: Spring Gala (${gala.requestNumber})`, [
+      {
+        direction: "outbound",
+        fromEmail: "bookings@arbor.st",
+        fromName: "Eduardo at Arbor Live",
+        to: ["maya.rivera@stanford.edu"],
+        cc: ["arborlive@stanford.edu"],
+        body: "Hi Maya,\n\nThanks for reaching out about the Spring Gala! We'd love to help. Could you share the run of show and how many performers need mics?\n\nBest,\nEduardo",
+        minutesAgo: 60 * 50,
+      },
+      {
+        direction: "inbound",
+        fromEmail: "maya.rivera@stanford.edu",
+        fromName: "Maya Rivera",
+        to: [galaAddress],
+        cc: ["jordan.lee@stanford.edu"],
+        body: "Hi Eduardo!\n\nLooping in Jordan, our production lead, who has the run of show. We have 6 performers, 4 need wireless mics.\n\nMaya",
+        minutesAgo: 60 * 30,
+        attachments: ["Spring Gala run of show.pdf"],
+      },
+      {
+        direction: "outbound",
+        fromEmail: "bookings@arbor.st",
+        fromName: "Eduardo at Arbor Live",
+        to: ["maya.rivera@stanford.edu"],
+        cc: ["jordan.lee@stanford.edu", "arborlive@stanford.edu"],
+        body: "Perfect, thanks both. 4 wireless is no problem. We'll put the quote together today.",
+        minutesAgo: 60 * 26,
+      },
+      {
+        direction: "inbound",
+        fromEmail: "jordan.lee@stanford.edu",
+        fromName: "Jordan Lee",
+        to: ["bookings@arbor.st", "maya.rivera@stanford.edu"],
+        cc: [galaAddress, "sam.okafor@stanford.edu", "venue-ops@bing.stanford.edu"],
+        body: "Hey team, adding Sam (our treasurer, for the invoice) and Bing's venue ops so load-in timing lines up.\n\nCan you confirm load-in at 2pm? Bing needs the dock schedule by Friday.\n\nThanks!\nJordan",
+        minutesAgo: 42,
+        attachments: ["bing-dock-schedule.xlsx", "stage-plot.png"],
+      },
+    ]);
+
+    const openMic = await insertSubmittedBookingRequest(ctx, `Coffee House Open Mic${label}`);
+    await ctx.db.patch(openMic.requestId, {
+      firstName: "Priya",
+      lastName: "Natarajan",
+      email: "priya.n@stanford.edu",
+      organization: "The Coffee House",
+    });
+    const openMicAddress = `${openMic.requestNumber.toLowerCase()}@arbor.st`;
+    const openMicThread = await seedThreadEmails(
+      ctx,
+      openMic,
+      `Arbor Live booking: Coffee House Open Mic (${openMic.requestNumber})`,
+      [
+        {
+          direction: "inbound",
+          fromEmail: "priya.n@stanford.edu",
+          fromName: "Priya Natarajan",
+          to: [openMicAddress],
+          body: "Hello! Is a small PA with two vocal mics and a DI for keys available on the 14th? It's a cozy room, maybe 40 people.",
+          minutesAgo: 60 * 5,
+        },
+        {
+          // A fresh email to the general address, filed by who sent it.
+          direction: "inbound",
+          fromEmail: "priya.n@stanford.edu",
+          fromName: "Priya Natarajan",
+          to: ["hello@arbor.st"],
+          body: "Oh, and one more thing: could we borrow a music stand or two?",
+          minutesAgo: 60 * 4,
+          matchedBy: "sender",
+        },
+      ],
+    );
+    const now = Date.now();
+    await ctx.db.insert("emailNotifications", {
+      template: "booking_reply",
+      status: "queued",
+      to: "priya.n@stanford.edu",
+      cc: ["arborlive@stanford.edu"],
+      subject: "Re: Arbor Live booking: Coffee House Open Mic",
+      booking: { threadId: openMicThread, from: '"Eduardo at Arbor Live" <bookings@arbor.st>' },
+      idempotencyKey: `seed_pending_${openMicThread}_${now}`,
+      payload: {
+        body: "Hi Priya, yes! The 14th works. A small PA with two vocal mics and a DI is our open-mic kit. I'll send a quote shortly.",
+        senderName: "Eduardo",
+      },
+      createdAt: now - 20_000,
+    });
+
+    const formal = await insertSubmittedBookingRequest(ctx, `Winter Formal${label}`);
+    await ctx.db.patch(formal.requestId, {
+      firstName: "Alex",
+      lastName: "Chen",
+      email: "alex.chen@stanford.edu",
+      organization: "Class of 2027",
+    });
+    const formalThread = await seedThreadEmails(
+      ctx,
+      formal,
+      `Arbor Live booking: Winter Formal (${formal.requestNumber})`,
+      [
+        {
+          direction: "inbound",
+          fromEmail: "alex.chen@stanford.edu",
+          fromName: "Alex Chen",
+          to: [`${formal.requestNumber.toLowerCase()}@arbor.st`],
+          body: "Hi, we're finalizing the budget. Is the DJ package still $850?",
+          minutesAgo: 60 * 72,
+        },
+        {
+          direction: "outbound",
+          fromEmail: "bookings@arbor.st",
+          fromName: "Eduardo at Arbor Live",
+          to: ["alex.chen@stanford.edu"],
+          cc: ["arborlive@stanford.edu"],
+          body: "Hi Alex, yes, $850 including lighting. The quote is attached.",
+          minutesAgo: 60 * 70,
+          attachments: ["Arbor Live quote ALINV-WINTER1.pdf"],
+        },
+      ],
+    );
+    await ctx.db.insert("emailNotifications", {
+      template: "booking_reply",
+      status: "failed",
+      to: "alex.chen@stanford.edu",
+      cc: ["arborlive@stanford.edu", "dean-office@stanford"],
+      subject: "Re: Arbor Live booking: Winter Formal",
+      booking: { threadId: formalThread, from: '"Eduardo at Arbor Live" <bookings@arbor.st>' },
+      idempotencyKey: `seed_failed_${formalThread}_${now}`,
+      payload: { body: "Following up on the quote. Does the Dean's office need a copy too?" },
+      error: "[Resend] invalid_cc_address: dean-office@stanford",
+      createdAt: now - 60 * 60_000,
+    });
+
+    // Lena has two bookings coming up, so her email is offered for both, not filed.
+    for (const [name, date] of [
+      [`A Cappella Showcase${label}`, "March 3"],
+      [`Spring Choir Concert${label}`, "April 12"],
+    ] as const) {
+      const request = await insertSubmittedBookingRequest(ctx, name);
+      await ctx.db.patch(request.requestId, {
+        firstName: "Lena",
+        lastName: "Park",
+        email: "lena.park@stanford.edu",
+        eventDateText: date,
+      });
+    }
+
+    const unmatchedIds: Id<"emailMessages">[] = [];
+    for (const [index, unmatched] of [
+      {
+        fromEmail: "lena.park@stanford.edu",
+        fromName: "Lena Park",
+        subject: `Sound for our a cappella showcase?${label}`,
+        body: "Hi! Found this address on an old flyer. We have a showcase on March 3 in Dinkelspiel. Can Arbor Live do sound? Our request number is ALREQ-",
+      },
+      {
+        fromEmail: "newsletter@audio-gear-weekly.com",
+        fromName: "Audio Gear Weekly",
+        subject: `This week: 10 wireless systems under $500${label}`,
+        body: "Our editors tested the newest wireless mic systems so you don't have to.",
+      },
+    ].entries()) {
+      const unmatchedId = await ctx.db.insert("emailMessages", {
+        direction: "inbound",
+        resendEmailId: `seed_unmatched_${index}_${now}`,
+        references: [],
+        fromEmail: unmatched.fromEmail,
+        fromName: unmatched.fromName,
+        to: ["hello@arbor.st"],
+        cc: [],
+        subject: unmatched.subject,
+        bodyText: unmatched.body,
+        attachments: [],
+        receivedAt: now - (index + 1) * 3 * 60 * 60_000,
+      });
+      unmatchedIds.push(unmatchedId);
+    }
+
+    return {
+      requestIds: [gala.requestId, openMic.requestId, formal.requestId],
+      requestNumbers: [gala.requestNumber, openMic.requestNumber, formal.requestNumber],
+      threadIds: [galaThread, openMicThread, formalThread],
+      unmatchedIds,
     };
   },
 });

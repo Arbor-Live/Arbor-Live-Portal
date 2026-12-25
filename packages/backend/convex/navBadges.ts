@@ -21,6 +21,7 @@ import { profileHasCrewSpecialty } from "./lib/userVerticals";
 import { countPendingPostEventWork, listMyPostEventWork } from "./lib/myEventActions";
 import { isTraineeDecisionNeeded, loadTrainingEndsAt } from "./lib/crewTraineeTraining";
 import { resolveUserStatus } from "./lib/userStatus";
+import { countUnreadInboxThreads } from "./emailInbox";
 
 /** Cap events scanned for the unconfirmed-crew badge (full board uses its own query). */
 const UNCONFIRMED_CREW_EVENT_CAP = 40;
@@ -52,6 +53,7 @@ const EMPTY_NAV_BADGES = {
   pendingEquipmentBorrowRequests: 0,
   pendingPostEventWork: 0,
   artistPayoutActions: 0,
+  unreadInbox: 0,
 };
 
 export const getNavBadges = query({
@@ -80,6 +82,8 @@ export const getNavBadges = query({
     pendingPostEventWork: v.number(),
     /** Artist payouts waiting on Arbor: ready to send + ready to pay. */
     artistPayoutActions: v.number(),
+    /** Booking conversations with mail from outside Arbor Live the viewer hasn't opened. */
+    unreadInbox: v.number(),
   }),
   handler: async (ctx, args) => {
     // Badges are decoration on every page: never throw for auth. A missing
@@ -120,6 +124,7 @@ export const getNavBadges = query({
       pendingEquipmentBorrowRequests,
       pendingPostEventWork,
       artistPayoutActions,
+      unreadInbox,
     ] = await Promise.all([
       includeArborInternal
         ? countMyPendingAvailability(ctx, getUserId(user), args.now)
@@ -140,6 +145,9 @@ export const getNavBadges = query({
         ? countMyPendingPostEventWork(ctx, getUserId(user), args.now)
         : Promise.resolve(0),
       includeArborInternal ? countArtistPayoutActions(ctx) : Promise.resolve(0),
+      includeArborInternal && includeOperations
+        ? countUnreadInboxThreads(ctx, getUserId(user))
+        : Promise.resolve(0),
     ]);
 
     return {
@@ -154,6 +162,7 @@ export const getNavBadges = query({
       pendingEquipmentBorrowRequests,
       pendingPostEventWork,
       artistPayoutActions,
+      unreadInbox,
     };
   },
 });

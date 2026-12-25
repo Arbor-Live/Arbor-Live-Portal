@@ -12,6 +12,7 @@ import { findAuthUsersByIds, listAdminUsersForVertical } from "./lib/auth";
 import type { BookingTarget } from "./lib/bookingChain";
 import { listBookingFollowers } from "./lib/bookingFollowers";
 import { parseBookingAddress } from "./lib/emailAddresses";
+import { liveBookingForSender } from "./lib/emailSenderMatch";
 import {
   type BookingRef,
   getOrCreateThreadForBooking,
@@ -106,7 +107,7 @@ async function findInvoiceByNumberIgnoringCase(ctx: MutationCtx, number: string)
 }
 
 /** The first To/CC/envelope address naming a booking that exists. */
-async function matchByAddress(
+export async function matchByAddress(
   ctx: MutationCtx,
   addresses: string[],
 ): Promise<BookingRef | null> {
@@ -228,7 +229,7 @@ export const recordInboundEmail = internalMutation({
     if (duplicate) return "duplicate";
 
     let thread: Doc<"emailThreads"> | null = null;
-    let matchedBy: "address" | "header" | undefined;
+    let matchedBy: "address" | "header" | "sender" | undefined;
 
     const bookingRef = await matchByAddress(ctx, [...args.to, ...args.cc, ...args.receivedFor]);
     if (bookingRef) {
@@ -239,6 +240,14 @@ export const recordInboundEmail = internalMutation({
       if (threadId) {
         thread = await ctx.db.get(threadId);
         matchedBy = thread ? "header" : undefined;
+      }
+    }
+    if (!thread) {
+      // A fresh email from a client with one live booking is about that booking.
+      const senderBooking = await liveBookingForSender(ctx, args.fromEmail, Date.now());
+      if (senderBooking) {
+        thread = await getOrCreateThreadForBooking(ctx, senderBooking);
+        matchedBy = "sender";
       }
     }
 

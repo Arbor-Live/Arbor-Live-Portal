@@ -3,6 +3,12 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
+import {
+  findBookingThreads,
+  mergeThreadsInto,
+  primaryThread,
+  threadBelongsToBooking,
+} from "./emailThreadMerge";
 
 /**
  * A booking is the request, its invoice and its events, joined by
@@ -20,6 +26,9 @@ export type BookingRef =
   | { requestId: Id<"eventRequests"> }
   | { invoiceId: Id<"invoices"> }
   | { eventId: Id<"events"> };
+
+/** Threads read per record when looking one up; more than one means a merge is pending. */
+const LOOKUP_LIMIT = 5;
 
 /** Two passes reach event → invoice → request; more would only repeat reads. */
 const RESOLVE_PASSES = 2;
@@ -126,31 +135,44 @@ export async function resolveBookingRefs(
   return refs;
 }
 
-/** The first thread matching any known id: request, then invoice, then event. */
+/**
+ * The first thread matching any known id: request, then invoice, then event,
+ * skipping other bookings' threads (`threadBelongsToBooking`) and threads that
+ * are emptying into another one.
+ */
 export async function findThreadForBooking(
   ctx: QueryCtx | MutationCtx,
   refs: BookingRefs,
 ): Promise<Doc<"emailThreads"> | null> {
   const { requestId, invoiceId, eventId } = refs;
+  const pick = (threads: Doc<"emailThreads">[]) =>
+    threads.find((thread) => !thread.mergingIntoId && threadBelongsToBooking(thread, refs)) ?? null;
   if (requestId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
-      .first();
+    const thread = pick(
+      await ctx.db
+        .query("emailThreads")
+        .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
+        .take(LOOKUP_LIMIT),
+    );
     if (thread) return thread;
   }
   if (invoiceId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
-      .first();
+    const thread = pick(
+      await ctx.db
+        .query("emailThreads")
+        .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+        .take(LOOKUP_LIMIT),
+    );
     if (thread) return thread;
   }
   if (eventId) {
-    const thread = await ctx.db
-      .query("emailThreads")
-      .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-      .first();
+    // An event moved off another booking's quote still names that booking's thread.
+    const thread = pick(
+      await ctx.db
+        .query("emailThreads")
+        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+        .take(LOOKUP_LIMIT),
+    );
     if (thread) return thread;
   }
   return null;
@@ -197,7 +219,11 @@ export async function getOrCreateThreadForRefs(
   refs: BookingRefs,
   cache: BookingDocCache,
 ): Promise<Doc<"emailThreads">> {
-  const existing = await findThreadForBooking(ctx, refs);
+  // A split booking (threads picked up before its records were linked) merges here.
+  const threads = await findBookingThreads(ctx, refs, cache);
+  const primary = primaryThread(threads, refs);
+  const existing =
+    primary && threads.length > 1 ? await mergeThreadsInto(ctx, primary, threads) : primary;
   if (!existing) {
     const now = Date.now();
     const threadId = await ctx.db.insert("emailThreads", {

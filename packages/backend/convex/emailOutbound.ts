@@ -134,12 +134,16 @@ export const markBookingEmailSent = internalMutation({
   },
   returns: v.union(v.literal("recorded"), v.literal("duplicate"), v.literal("thread_missing")),
   handler: async (ctx, args) => {
+    const notification = await ctx.db.get(args.notificationId);
     await ctx.db.patch(args.notificationId, {
       status: "sent",
       resendId: args.resendId,
       sentAt: Date.now(),
     });
-    return await recordOutboundEmail(ctx, args.message);
+    // The thread may have merged into another while Resend was sending; the
+    // notification row always carries the thread it belongs to now.
+    const threadId = notification?.booking?.threadId ?? args.message.threadId;
+    return await recordOutboundEmail(ctx, { ...args.message, threadId });
   },
 });
 

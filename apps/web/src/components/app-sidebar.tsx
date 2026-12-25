@@ -121,6 +121,7 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   const pendingEquipmentBorrowRequestsCount = navBadges?.pendingEquipmentBorrowRequests
   const pendingPostEventWorkCount = navBadges?.pendingPostEventWork
   const artistPayoutActionsCount = navBadges?.artistPayoutActions
+  const unreadInboxCount = navBadges?.unreadInbox
 
   const userName = account?.name ?? "Unknown user"
   const userEmail = account?.email ?? "No email"
@@ -151,6 +152,8 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
         return quoteChangesRequestedCount ?? 0
       case "/dashboard/ops-center/artist-payouts":
         return artistPayoutActionsCount ?? 0
+      case "/dashboard/inbox":
+        return unreadInboxCount ?? 0
       default:
         return 0
     }
@@ -290,6 +293,7 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
                       <Link href={subItems.length === 1 ? subItems[0].url : item.url}>
                         <Icon />
                         <span>{item.title}</span>
+                        <PendingCountChip count={pendingChipCountForUrl(item.url)} />
                       </Link>
                     </SidebarMenuButton>
                   )}

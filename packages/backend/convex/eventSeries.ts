@@ -7,6 +7,7 @@ import {
   sameSectionTemplates,
 } from "@arbor/format";
 import { v } from "convex/values";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -350,6 +351,8 @@ export const linkInvoice = mutation({
       await syncEventStatusForLinkedInvoice(ctx, occurrence._id, args.invoiceId, occurrence.status);
     }
     await syncLinkedEventsPrimaryHostFromInvoice(ctx, args.invoiceId);
+    // The series' events and the quote are one booking, so one email conversation.
+    await mergeBookingThreads(ctx, { invoiceId: args.invoiceId });
     return args.id;
     });
   },

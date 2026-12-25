@@ -84,7 +84,7 @@ function cleanDisplayName(name: string) {
   return name.replace(/["<>\\\r\n]/g, "").replace(/\s+/g, " ").trim();
 }
 
-function bookingsAddress() {
+export function bookingsAddress() {
   return extractEmailAddress(BOOKINGS_EMAIL_FROM) ?? DEFAULT_BOOKINGS_ADDRESS;
 }
 

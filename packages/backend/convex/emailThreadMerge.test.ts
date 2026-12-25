@@ -1,0 +1,315 @@
+// @vitest-environment edge-runtime
+import { describe, expect, it } from "vitest";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { bookingAddressFor } from "./lib/emailAddresses";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
+import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import {
+  addMembership,
+  asUser,
+  createOrg,
+  createUser,
+  makeTest,
+  setActiveOrg,
+  setVerticals,
+  type Test,
+} from "./test/setup.helpers";
+
+const DAY = 86_400_000;
+
+async function opsViewer(t: Test) {
+  const user = await createUser(t, { email: "ops@arbor.st" });
+  const arbor = await createOrg(t, { type: "arbor_internal" });
+  await addMembership(t, user._id, arbor.organizationId, "member", true);
+  await setActiveOrg(t, user._id, arbor.organizationId);
+  await setVerticals(t, user._id, ["Operations"]);
+  return { user, as: asUser(t, user) };
+}
+
+let sequence = 0;
+function inbound(overrides: Record<string, unknown> = {}) {
+  sequence += 1;
+  return {
+    resendEmailId: `re_${sequence}`,
+    messageId: `m${sequence}@client.test`,
+    references: [],
+    fromEmail: "maya@client.test",
+    fromName: "Maya Rivera",
+    to: ["hello@arbor.st"],
+    cc: [],
+    receivedFor: [],
+    subject: "About our booking",
+    text: `Email ${sequence}`,
+    attachments: [],
+    receivedAt: Date.UTC(2026, 10, 3, 18) + sequence * 60_000,
+    ...overrides,
+  };
+}
+
+/** A quote and an event that each picked up a thread before they were linked. */
+async function seedSplitBooking(t: Test) {
+  const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+  const eventId = await seedEvent(t, {});
+  await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-bbbbbbb@arbor.st"] }));
+  await t.mutation(
+    internal.emailInbound.recordInboundEmail,
+    inbound({ to: [bookingAddressFor({ kind: "event", id: eventId })] }),
+  );
+  const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+  expect(threads).toHaveLength(2);
+  const quoteThread = threads.find((thread) => thread.invoiceId === invoiceId)!;
+  const eventThread = threads.find((thread) => thread.eventId === eventId)!;
+  return { invoiceId, eventId, quoteThreadId: quoteThread._id, eventThreadId: eventThread._id };
+}
+
+async function linkEventToQuote(t: Test, eventId: Id<"events">, invoiceId: Id<"invoices">) {
+  await t.run((ctx) => ctx.db.patch(eventId, { invoiceId }));
+}
+
+describe("merging a booking's email threads", () => {
+  it("folds the event's thread into the quote's once the event is on the quote", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    const { user, as } = await opsViewer(t);
+    await as.mutation(api.emailInbox.markRead, { threadId: ids.eventThreadId });
+    await t.run((ctx) =>
+      ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "failed",
+        to: "maya@client.test",
+        subject: "Re: About our booking",
+        booking: { threadId: ids.eventThreadId, from: "bookings@arbor.st" },
+        idempotencyKey: "reply-1",
+        payload: { body: "On it." },
+        error: "Bounced",
+        createdAt: Date.now(),
+      }),
+    );
+
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+
+    const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+    expect(threads).toEqual([
+      expect.objectContaining({
+        _id: ids.quoteThreadId,
+        invoiceId: ids.invoiceId,
+        eventId: ids.eventId,
+        messageCount: 2,
+      }),
+    ]);
+    const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+    expect(messages.map((message) => message.threadId)).toEqual([ids.quoteThreadId, ids.quoteThreadId]);
+    // They had read the event's thread but never the quote's: the merged thread has mail they haven't seen.
+    expect(user._id).toBeTruthy();
+    expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([]);
+
+    // Both pages show the whole conversation, failed reply included.
+    for (const args of [{ invoiceId: ids.invoiceId }, { eventId: ids.eventId }]) {
+      const view = await as.query(api.emailThreads.getForRecord, args);
+      expect(view.thread?.id).toBe(ids.quoteThreadId);
+      expect(view.messages.map((message) => message.bodyText)).toEqual(["Email 1", "Email 2"]);
+      expect(view.failedReplies).toHaveLength(1);
+    }
+  });
+
+  it("merges on the next email when nothing merged at link time", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ to: [bookingAddressFor({ kind: "event", id: ids.eventId })] }),
+    );
+
+    const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+    expect(threads).toEqual([expect.objectContaining({ _id: ids.quoteThreadId, messageCount: 3 })]);
+  });
+
+  it("keeps a reply to the old thread on the merged one", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    const eventMessage = await t.run(async (ctx) =>
+      (await ctx.db.query("emailMessages").collect()).find((row) => row.threadId === ids.eventThreadId),
+    );
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { invoiceId: ids.invoiceId }));
+
+    // No booking address, only the header of a message from the folded thread.
+    expect(
+      await t.mutation(
+        internal.emailInbound.recordInboundEmail,
+        inbound({ fromEmail: "venue@hall.test", inReplyTo: eventMessage!.messageId }),
+      ),
+    ).toBe("matched");
+    const thread = await t.run((ctx) => ctx.db.get(ids.quoteThreadId));
+    expect(thread?.messageCount).toBe(3);
+  });
+
+  it("keeps two quotes' conversations apart when an event moves between them", async () => {
+    const t = makeTest();
+    const quoteA = await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA" });
+    const quoteB = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB", clientEmail: "kim@other.test" });
+    const eventId = await seedEvent(t, { invoiceId: quoteA });
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-aaaaaaa@arbor.st"] }));
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ fromEmail: "kim@other.test", to: ["alinv-bbbbbbb@arbor.st"] }),
+    );
+    await linkEventToQuote(t, eventId, quoteB);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId }));
+    // The next email on B's quote doesn't pull A's conversation in either.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ fromEmail: "kim@other.test", to: ["alinv-bbbbbbb@arbor.st"] }),
+    );
+
+    expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toHaveLength(2);
+    const { as } = await opsViewer(t);
+    const viewA = await as.query(api.emailThreads.getForRecord, { invoiceId: quoteA });
+    const viewB = await as.query(api.emailThreads.getForRecord, { invoiceId: quoteB });
+    expect(viewA.messages.map((message) => message.fromEmail)).toEqual(["maya@client.test"]);
+    expect(viewB.messages.map((message) => message.fromEmail)).toEqual(["kim@other.test", "kim@other.test"]);
+  });
+
+  it("teaches an event's thread its quote when the event joins one", async () => {
+    const t = makeTest();
+    const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+    const eventId = await seedEvent(t, {});
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ to: [bookingAddressFor({ kind: "event", id: eventId })] }),
+    );
+    const [eventThread] = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+    await linkEventToQuote(t, eventId, invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { invoiceId }));
+
+    expect(await t.run((ctx) => ctx.db.get(eventThread!._id))).toMatchObject({ invoiceId, eventId });
+    const { as } = await opsViewer(t);
+    const view = await as.query(api.emailThreads.getForRecord, { invoiceId });
+    expect(view.thread?.id).toBe(eventThread!._id);
+  });
+
+  it("merges a stale thread when someone opens it, and points them at the merged one", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    const { as } = await opsViewer(t);
+
+    expect(await as.mutation(api.emailInbox.markRead, { threadId: ids.eventThreadId })).toEqual({
+      threadId: ids.quoteThreadId,
+    });
+    expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toBeNull();
+    expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([
+      expect.objectContaining({ threadId: ids.quoteThreadId }),
+    ]);
+  });
+
+  it("leaves two bookings' threads apart", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+    expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toHaveLength(2);
+  });
+});
+
+describe("matching mail by its sender", () => {
+  async function liveRequest(t: Test, requestNumber: string, eventName: string) {
+    const requestId = await seedRequest(t, { requestNumber });
+    const eventId = await seedEvent(t, { sourceEventRequestId: requestId });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(requestId, { eventName });
+      await ctx.db.patch(eventId, { startAt: Date.now() + 10 * DAY, endAt: Date.now() + 10 * DAY + 3_600_000 });
+    });
+    return requestId;
+  }
+
+  it("files a fresh email on the sender's one live booking", async () => {
+    const t = makeTest();
+    const requestId = await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    // A past, finished booking under the same address does not compete.
+    const pastId = await seedRequest(t, { requestNumber: "ALREQ-OLD0000" });
+    const pastEvent = await seedEvent(t, { sourceEventRequestId: pastId });
+    await t.run((ctx) => ctx.db.patch(pastEvent, { startAt: Date.now() - 90 * DAY, endAt: Date.now() - 90 * DAY }));
+
+    expect(await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ fromEmail: "Maya@Client.test" }))).toBe(
+      "matched",
+    );
+    const message = await t.run((ctx) => ctx.db.query("emailMessages").first());
+    const thread = await t.run((ctx) => ctx.db.get(message!.threadId!));
+    expect(message?.matchedBy).toBe("sender");
+    expect(thread?.requestId).toBe(requestId);
+  });
+
+  it("offers the bookings instead when the sender has several live ones", async () => {
+    const t = makeTest();
+    await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await liveRequest(t, "ALREQ-CCCCCCC", "Winter Formal");
+    expect(await t.mutation(internal.emailInbound.recordInboundEmail, inbound())).toBe("unmatched");
+
+    const { as } = await opsViewer(t);
+    const [row] = await as.query(api.emailInbox.listUnmatched, { now: Date.now() });
+    expect(row!.suggestions.map((suggestion) => suggestion.reference).sort()).toEqual([
+      "ALREQ-AAAAAAA",
+      "ALREQ-CCCCCCC",
+    ]);
+    expect(row!.suggestions[0]).toMatchObject({ label: expect.any(String), detail: "2026-12-01", live: true });
+  });
+
+  it("never files mail from our own addresses by sender", async () => {
+    const t = makeTest();
+    const requestId = await liveRequest(t, "ALREQ-AAAAAAA", "Staff Party");
+    await t.run((ctx) => ctx.db.patch(requestId, { email: "alex@arbor.st" }));
+    expect(
+      await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ fromEmail: "alex@arbor.st" })),
+    ).toBe("unmatched");
+  });
+
+  it("counts a quote made without a request as a booking, so two make it staff's call", async () => {
+    const t = makeTest();
+    await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await seedInvoice(t, { invoiceNumber: "ALINV-STANDAL" });
+    expect(await t.mutation(internal.emailInbound.recordInboundEmail, inbound())).toBe("unmatched");
+
+    const { as } = await opsViewer(t);
+    const [row] = await as.query(api.emailInbox.listUnmatched, { now: Date.now() });
+    expect(row!.suggestions.map((suggestion) => suggestion.reference).sort()).toEqual([
+      "ALINV-STANDAL",
+      "ALREQ-AAAAAAA",
+    ]);
+  });
+
+  it("moves an email that landed on the wrong booking, or back to Unmatched", async () => {
+    const t = makeTest();
+    const springId = await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    await seedRequest(t, { requestNumber: "ALREQ-CCCCCCC", email: "someone@else.test" });
+    const { as } = await opsViewer(t);
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    const springThread = message.threadId!;
+
+    const { threadId } = await as.mutation(api.emailInbox.fileEmail, {
+      messageId: message._id,
+      reference: "ALREQ-CCCCCCC",
+    });
+    expect(threadId).not.toBe(springThread);
+    expect(await t.run((ctx) => ctx.db.get(springThread))).toMatchObject({ requestId: springId, messageCount: 0 });
+    expect(await t.run((ctx) => ctx.db.get(threadId))).toMatchObject({ messageCount: 1 });
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-CCCCCCC" }),
+    ).rejects.toThrow(/already on that booking/);
+
+    // A change request stays where its quote is.
+    await t.run((ctx) => ctx.db.patch(message._id, { changeRequestedAt: Date.now() }));
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-AAAAAAA" }),
+    ).rejects.toThrow(/change request/);
+    await t.run((ctx) => ctx.db.patch(message._id, { changeRequestedAt: undefined }));
+
+    await as.mutation(api.emailInbox.unfileEmail, { messageId: message._id });
+    expect(await t.run((ctx) => ctx.db.get(threadId))).toMatchObject({ messageCount: 0 });
+    expect((await as.query(api.emailInbox.listUnmatched, { now: Date.now() })).map((row) => row._id)).toEqual([message._id]);
+  });
+});

@@ -7,6 +7,7 @@ import {
   MegaphoneIcon,
   MusicNotesIcon,
   PackageIcon,
+  TrayIcon,
   UsersIcon,
   VideoCameraIcon,
   type Icon,
@@ -41,6 +42,7 @@ export type NavItem = {
 
 export const navItems: NavItem[] = [
   { title: "Home", url: "/dashboard", icon: HouseIcon },
+  { title: "Inbox", url: "/dashboard/inbox", icon: TrayIcon, opsOnly: true },
   { title: "Events", url: "/dashboard/events", icon: CalendarDotsIcon },
   { title: "Ops Center", url: "/dashboard/ops-center", icon: CurrencyDollarIcon, opsOnly: true },
   { title: "Users", url: "/dashboard/users", icon: UsersIcon, adminOnly: true },

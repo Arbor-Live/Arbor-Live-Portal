@@ -35,6 +35,7 @@ import { uniqueBandMemberNames } from "./lib/bandMembers";
 import { decideBookingPriceBackfill } from "./lib/bookingPrice";
 import { payPayoutAtPrice, syncEventBandsCost } from "./lib/bookingPriceSync";
 import { listAdditionalInvoiceIds } from "./lib/eventInvoiceLinks";
+import { mergeThreadWithBooking } from "./lib/emailThreadMerge";
 import {
   stampBandMembersIfPresent,
   stampBandRatesPayeeIfComplete,
@@ -507,6 +508,18 @@ export const dedupeBandMembers = migrations.define({
     const unique = uniqueBandMemberNames(profile.bandMembers);
     if (unique.length === profile.bandMembers.length) return;
     return { bandMembers: unique, updatedAt: Date.now() };
+  },
+});
+
+/**
+ * Fold email threads a booking picked up before its request, quote and events
+ * were linked into one conversation (`lib/emailThreadMerge.ts`).
+ */
+export const mergeSplitBookingThreads = migrations.define({
+  table: "emailThreads",
+  batchSize: 10,
+  migrateOne: async (ctx, thread) => {
+    await mergeThreadWithBooking(ctx, thread._id);
   },
 });
 
@@ -1088,6 +1101,7 @@ const MIGRATION_SERIES = [
   internal.migrations.backfillBookingPrices,
   internal.migrations.backfillInviteNotionChecklists,
   internal.migrations.stampBandStepsFromSavedData,
+  internal.migrations.mergeSplitBookingThreads,
 ] as const;
 
 export const runAll = migrations.runner([...MIGRATION_SERIES]);

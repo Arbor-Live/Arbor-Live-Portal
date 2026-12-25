@@ -970,6 +970,7 @@ export default defineSchema({
     .index("by_clientApprovalStatus", ["clientApprovalStatus"])
     .index("by_publicApprovalToken", ["publicApprovalToken"])
     .index("by_sourceEventRequestId", ["sourceEventRequestId"])
+    .index("by_clientEmail", ["clientEmail"])
     .index("by_createdAt", ["createdAt"])
     .index("by_groupId", ["groupId"])
     .index("by_paymentReceivedAt", ["paymentReceivedAt"])
@@ -2113,10 +2114,25 @@ export default defineSchema({
     lastMessageAt: v.number(),
     messageCount: v.number(),
     createdAt: v.number(),
+    /**
+     * Set while this thread's rows move into another booking thread
+     * (`lib/emailThreadMerge.ts`); the thread is deleted once it is empty.
+     */
+    mergingIntoId: v.optional(v.id("emailThreads")),
   })
     .index("by_requestId", ["requestId"])
     .index("by_invoiceId", ["invoiceId"])
-    .index("by_eventId", ["eventId"]),
+    .index("by_eventId", ["eventId"])
+    .index("by_lastMessageAt", ["lastMessageAt"]),
+
+  /** When each staff member last opened a booking thread, for the inbox's unread dots. */
+  emailThreadReads: defineTable({
+    userId: v.string(),
+    threadId: v.id("emailThreads"),
+    readAt: v.number(),
+  })
+    .index("by_userId_and_threadId", ["userId", "threadId"])
+    .index("by_threadId", ["threadId"]),
 
   /** Mail received on the inbound domain (Resend Receiving), see docs/resend-email.md. */
   emailMessages: defineTable({
@@ -2146,13 +2162,23 @@ export default defineSchema({
         resendAttachmentId: v.optional(v.string()),
       }),
     ),
-    matchedBy: v.optional(v.union(v.literal("address"), v.literal("header"))),
+    /**
+     * `manual`: staff filed it on a booking from the inbox. `sender`: it named
+     * no booking, but its sender booked under that address and has exactly one
+     * live booking (`lib/emailSenderMatch.ts`).
+     */
+    matchedBy: v.optional(
+      v.union(v.literal("address"), v.literal("header"), v.literal("manual"), v.literal("sender")),
+    ),
     receivedAt: v.number(),
+    /** Unmatched mail staff set aside as not about any booking (spam, newsletters). */
+    dismissedAt: v.optional(v.number()),
     /** Set when staff turned this client message into the quote change request. */
     changeRequestedAt: v.optional(v.number()),
     changeRequestedByUserId: v.optional(v.string()),
   })
     .index("by_threadId_and_receivedAt", ["threadId", "receivedAt"])
+    .index("by_threadId_and_dismissedAt_and_receivedAt", ["threadId", "dismissedAt", "receivedAt"])
     .index("by_resendEmailId", ["resendEmailId"])
     .index("by_messageId", ["messageId"]),
 

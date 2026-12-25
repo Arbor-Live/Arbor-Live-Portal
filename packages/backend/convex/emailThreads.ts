@@ -32,6 +32,7 @@ import { publicQuoteUrl, requestTrackingUrl } from "./email/constants";
 import { enqueueEmail } from "./email/enqueue";
 import { attachmentSourceKey } from "./lib/emailAttachments";
 import { MAX_ATTACHMENTS } from "./lib/inboundEmail";
+import { bookingDirectory, recipientValue, threadPeople } from "./lib/emailParticipants";
 
 /** Newest messages shown on a booking. A thread past this is a long negotiation, not normal traffic. */
 const MESSAGE_LIMIT = 100;
@@ -46,6 +47,13 @@ const MAX_CLIENT_REQUEST_ID_CHARS = 100;
 const FAILED_REPLY_LIMIT = 20;
 /** Enough of a failed reply to recognise it; the full text is in the queued payload. */
 const FAILED_REPLY_PREVIEW_CHARS = 500;
+/** Replies on their way out; a send takes seconds, so more than a few means the queue is stuck. */
+const PENDING_REPLY_LIMIT = 10;
+
+function replySenderName(payload: unknown) {
+  const name = (payload as { senderName?: unknown } | null)?.senderName;
+  return typeof name === "string" && name.trim() ? name.trim() : undefined;
+}
 
 function replyBody(payload: unknown) {
   const body = (payload as { body?: unknown } | null)?.body;
@@ -57,12 +65,15 @@ const messageValue = v.object({
   direction: v.union(v.literal("inbound"), v.literal("outbound")),
   fromEmail: v.string(),
   fromName: v.optional(v.string()),
-  /** Recipients of an email we sent; inbound mail always went to the booking address. */
-  to: v.optional(v.array(v.string())),
+  /** Who the email was addressed to and copied, as its sender wrote it (inbound) or we sent it. */
+  to: v.array(recipientValue),
+  cc: v.array(recipientValue),
   subject: v.string(),
   bodyText: v.string(),
   attachments: v.array(v.object({ filename: v.string(), inEventFiles: v.boolean() })),
-  matchedBy: v.optional(v.union(v.literal("address"), v.literal("header"))),
+  matchedBy: v.optional(
+    v.union(v.literal("address"), v.literal("header"), v.literal("manual"), v.literal("sender")),
+  ),
   /** Sent by the booking's client (request or invoice contact) rather than by staff or a third party. */
   fromClient: v.boolean(),
   receivedAt: v.number(),
@@ -73,11 +84,20 @@ const messageValue = v.object({
 
 const failedReplyValue = v.object({
   _id: v.id("emailNotifications"),
-  to: v.string(),
-  cc: v.array(v.string()),
+  to: recipientValue,
+  cc: v.array(recipientValue),
   /** Start of what staff wrote. */
   bodyPreview: v.string(),
   error: v.string(),
+  createdAt: v.number(),
+});
+
+const pendingReplyValue = v.object({
+  _id: v.id("emailNotifications"),
+  to: recipientValue,
+  cc: v.array(recipientValue),
+  senderName: v.optional(v.string()),
+  body: v.string(),
   createdAt: v.number(),
 });
 
@@ -125,6 +145,12 @@ export const getForRecord = query({
     address: v.union(v.string(), v.null()),
     /** Where a reply goes: the request's contact, else the invoice's. */
     clientEmail: v.union(v.string(), v.null()),
+    /** `clientEmail` with its name and role, for the reply's To line. */
+    client: v.union(recipientValue, v.null()),
+    /** Copied on every reply whatever staff type (shared inbox, the quote's manager). */
+    standingCc: v.array(recipientValue),
+    /** Others who have been on the thread, newest first, offered as CCs for a reply. */
+    threadPeople: v.array(recipientValue),
     /** The booking has a quote (not void) that a reply can attach as a PDF. */
     canAttachQuote: v.boolean(),
     /** Who a reply can be sent as besides the sender; null until the booking has a quote. */
@@ -135,6 +161,8 @@ export const getForRecord = query({
     messages: v.array(messageValue),
     /** Replies that never went out, oldest first. */
     failedReplies: v.array(failedReplyValue),
+    /** Replies queued and not sent yet, oldest first; each becomes a message once it goes out. */
+    pendingReplies: v.array(pendingReplyValue),
   }),
   handler: async (ctx, args) => {
     const user = await requireAuth(ctx);
@@ -155,8 +183,43 @@ export const getForRecord = query({
     const managerName = invoice?.managerName.trim();
     const manager = invoice && managerName ? { userId: invoice.managerUserId, name: managerName } : null;
 
+    // Same computation as the send, so the reply shows exactly who it will copy.
+    const preview = await previewBookingEmail(ctx, bookingRefFromArgs(args), clientEmail ?? "");
+
+    const newest = thread
+      ? await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
+          .order("desc")
+          .take(MESSAGE_LIMIT)
+      : [];
+    const directory = bookingDirectory({
+      request,
+      invoice,
+      clientEmails,
+      standingCc: preview.cc,
+      messages: newest,
+    });
+    const people = {
+      client: clientEmail ? directory.describe(clientEmail) : null,
+      standingCc: preview.cc.map(directory.describe),
+      // Reply suggestions and queued drafts are for the people who can reply.
+      threadPeople: canReply ? threadPeople(newest, directory, clientEmail) : [],
+    };
+
     if (!thread) {
-      return { address, clientEmail, canAttachQuote, manager, canReply, thread: null, messages: [], failedReplies: [] };
+      return {
+        address,
+        clientEmail,
+        ...people,
+        canAttachQuote,
+        manager,
+        canReply,
+        thread: null,
+        messages: [],
+        failedReplies: [],
+        pendingReplies: [],
+      };
     }
 
     const failed = await ctx.db
@@ -166,12 +229,13 @@ export const getForRecord = query({
       )
       .order("desc")
       .take(FAILED_REPLY_LIMIT);
-
-    const newest = await ctx.db
-      .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
+    const queued = await ctx.db
+      .query("emailNotifications")
+      .withIndex("by_booking_threadId_and_status", (q) =>
+        q.eq("booking.threadId", thread._id).eq("status", "queued"),
+      )
       .order("desc")
-      .take(MESSAGE_LIMIT);
+      .take(PENDING_REPLY_LIMIT);
 
     // Only an event page can copy files to its event, so only it asks which already were.
     const copied = new Set<string>();
@@ -195,16 +259,18 @@ export const getForRecord = query({
     return {
       address,
       clientEmail,
+      ...people,
       canAttachQuote,
       manager,
       canReply,
       thread: { id: thread._id, messageCount: thread.messageCount },
-      messages: newest.reverse().map((message) => ({
+      messages: [...newest].reverse().map((message) => ({
         _id: message._id,
         direction: message.direction,
         fromEmail: message.fromEmail,
         fromName: message.fromName,
-        to: message.direction === "outbound" ? message.to : undefined,
+        to: message.to.map(directory.describe),
+        cc: message.cc.map(directory.describe),
         subject: message.subject,
         bodyText: message.bodyText,
         attachments: message.attachments.map((attachment, index) => ({
@@ -223,10 +289,21 @@ export const getForRecord = query({
         .reverse()
         .map((row) => ({
           _id: row._id,
-          to: row.to,
-          cc: row.cc ?? [],
+          to: directory.describe(row.to),
+          cc: (row.cc ?? []).map(directory.describe),
           bodyPreview: replyBody(row.payload).slice(0, FAILED_REPLY_PREVIEW_CHARS),
           error: row.error ?? "Unknown error.",
+          createdAt: row.createdAt,
+        })),
+      pendingReplies: queued
+        .filter((row) => canReply && row.template === "booking_reply")
+        .reverse()
+        .map((row) => ({
+          _id: row._id,
+          to: directory.describe(row.to),
+          cc: (row.cc ?? []).map(directory.describe),
+          senderName: replySenderName(row.payload),
+          body: replyBody(row.payload),
           createdAt: row.createdAt,
         })),
     };

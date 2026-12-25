@@ -138,12 +138,49 @@ from there (see [Staff replies](#staff-replies)).
   recipients (`received_for`) that names an existing record wins
   (`matchedBy: "address"`). Otherwise the `In-Reply-To` and `References` ids are
   looked up on stored messages and the first one with a thread wins
-  (`matchedBy: "header"`). The request, its invoice and its events share one
-  thread (`emailThreads`, resolved by
+  (`matchedBy: "header"`). Failing both, a sender who booked under that address
+  and has exactly one live booking gets it filed there. A booking is a request,
+  or a quote made without one. It is live when it has an event that is upcoming
+  or ended in the last 7 days, or, with no events yet, it is an unconverted
+  request or unpaid quote from the last 180 days. Our own addresses (the shared
+  inbox, the bookings sender, anything on the inbound domain) are never matched
+  this way (`matchedBy: "sender"`,
+  [`lib/emailSenderMatch.ts`](../packages/backend/convex/lib/emailSenderMatch.ts)).
+  The message shows **Matched by sender** and a **Wrong booking?** control that
+  moves it (`emailInbox.fileEmail`) or sends it back to Unmatched
+  (`unfileEmail`). The request, its invoice and its events share one thread
+  (`emailThreads`, resolved by
   [`lib/emailThreads.ts`](../packages/backend/convex/lib/emailThreads.ts)), so
   every address of a booking lands in the same conversation.
-- **Unmatched mail.** Anything else on the domain is stored with no thread and
-  shown nowhere yet. It stays in `emailMessages` for a later inbox view.
+- **Merging split threads.** A request, quote or event can pick up its own
+  thread before they are linked (a quote emailed before the request was
+  converted, an event emailed before it went on the quote). Once they are one
+  booking, the threads merge into the one the request (then quote, then event)
+  already had
+  ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
+  messages and booking emails (sent, queued and failed) move, and the emptied
+  thread is deleted. Threads that name different requests, or different quotes,
+  never merge, even when an event links them: that event moved between
+  bookings, and each client keeps their own conversation. A read mark survives
+  only for someone who had read both threads (the earlier one wins), so mail
+  they never saw shows as new. A send that finishes after its thread merged is
+  recorded on the merged thread (`markBookingEmailSent` reads the
+  notification's current thread). It runs when `eventRequests.convertToEvent`,
+  `events.update` (a new primary quote) or `eventSeries.linkInvoice` links
+  records, on any email that goes through `getOrCreateThreadForBooking`, and once
+  over existing data (`migrations:mergeSplitBookingThreads`). Opening a thread
+  in the inbox merges it too (`emailInbox.markRead` returns the thread it now
+  lives on, and the inbox follows it). A thread with more than 100 messages or
+  booking emails finishes in a scheduled `emailThreadMerge.continueMerge`
+  (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
+  each batch.
+- **Unmatched mail.** Anything else on the domain is stored with no thread. The
+  inbox's **Unmatched** view lists it (`emailInbox.listUnmatched`, the newest 50
+  not set aside), with the sender's own bookings offered for one click (live
+  ones first, up to 3, for the first 20 senders). Staff file one on its booking by `ALREQ-` / `ALINV-` number or booking
+  address (`fileEmail`, `matchedBy: "manual"`, counted on the thread like any
+  message), or set it aside (`dismissUnmatched` stamps `dismissedAt`; the row is
+  kept).
 - **Stored text.** `bodyText` is the reply with quoted history cut
   ([`lib/stripQuotedReply.ts`](../packages/backend/convex/lib/stripQuotedReply.ts),
   20k chars); `fullText` keeps the whole plain text (100k chars). Attachments are
@@ -238,9 +275,60 @@ notification stores `booking: { threadId, from }`.
   invoices already reminded are carried along so one on two events gets one
   email.
 
+### Inbox
+
+`/dashboard/inbox` (Operations and admins) lists every booking conversation,
+newest activity first, and opens each one with the same conversation and reply
+box as the booking's Email card
+([`emailInbox.ts`](../packages/backend/convex/emailInbox.ts),
+`components/inbox/`).
+
+- **Rows.** `listThreads` reads the newest 100 threads (`by_lastMessageAt`) and,
+  per thread, its newest message, its booking records and the viewer's read
+  row. Older threads stay on their booking pages; a deep link to one
+  (`?thread=<id>`, the card's "Open in inbox") loads it through
+  `getThreadSummary`.
+- **Needs reply.** The newest email is from outside Arbor Live: not ours, not
+  the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager, and not from
+  the inbound domain.
+- **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
+  newest email arrived after the viewer last opened it. Opening the
+  conversation in the inbox or on any booking page calls `markRead` (no write
+  when nothing is new); "Mark unread" deletes the row. The sidebar badge is
+  `navBadges.unreadInbox` (`countUnreadInboxThreads`, newest 30 threads).
+- **Mine.** The viewer is the quote's manager, the request's assignee, the
+  event's manager, or follows the request, quote or event.
+- **Views and search** filter the loaded rows on the client, so the tab counts
+  always match. View, open thread and unmatched email live in the URL
+  (`?view=`, `?thread=`, `?email=`). Keys: `j`/`k` move, `r` reply, `/` search,
+  `esc` close.
+
 ### Staff replies
 
-The Email card on a booking has a reply box.
+The Email card on a booking, and the inbox, have a reply box.
+
+**Recipients on the thread.** `getForRecord` returns every message's `to` and
+`cc` (inbound too) as recipients with a name (from senders' display names, the
+request and invoice contacts, the manager and the shared inbox) and a role:
+`booking` (a booking address or the bookings sender), `client`, `team` (the
+standing CCs) or `other`
+([`lib/emailParticipants.ts`](../packages/backend/convex/lib/emailParticipants.ts)).
+The card shows them as pills and flags people an email copied onto the thread
+for the first time ("added to the thread"). It also returns `client` (the
+reply's To), `standingCc` (what every reply copies, from `previewBookingEmail`,
+shown as locked pills) and `threadPeople` (everyone else seen on the thread,
+newest first, max 12) for the CC suggestions, plus `pendingReplies` (queued
+`booking_reply` rows, shown as "Sending…" until the email goes out).
+
+**CC field.** Typing an address and a space, comma, semicolon or Enter makes a
+pill; a space after a name keeps typing so the suggestions can match it. A
+pasted list (`Name <a@b.com>, c@d.com`) becomes one pill per address. Anything
+that isn't a plain address becomes a red, squiggly pill that blocks Send until
+it is fixed (click it to edit) or removed. Backspace selects then removes the
+last pill. The client's address, the standing CCs and duplicates are refused
+with a hint, and the field stops at 10. Parsing mirrors the server's rule
+(`apps/web/src/lib/email-recipients.ts`). Drafts (message and CC) persist per
+booking in the browser's local storage; ⌘/Ctrl+Enter sends.
 
 **Who.** Portal admins and the Operations team (in Arbor Live's context) may
 email clients and make change requests: `sendReply`, `makeChangeRequest` and

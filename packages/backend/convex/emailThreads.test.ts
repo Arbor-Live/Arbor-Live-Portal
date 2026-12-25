@@ -179,6 +179,51 @@ describe("emailThreads.getForRecord", () => {
     expect(fromRequest.messages[1]).toMatchObject({ fromClient: false, matchedBy: "address" });
   });
 
+  it("shows who each email went to and copied, and offers the others on the thread as CCs", async () => {
+    const t = makeTest();
+    const ids = await seedBooking(t);
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      received({
+        to: ["alreq-aaaaaaa@arbor.st"],
+        cc: ["jordan@client.test", "arborlive@stanford.edu", "Not An Address"],
+      }),
+    );
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      received({
+        resendEmailId: "re_2",
+        messageId: "m2@client.test",
+        fromEmail: "sam@venue.test",
+        fromName: "Sam Venue",
+        to: ["maya@client.test"],
+        cc: ["alreq-aaaaaaa@arbor.st", "jordan@client.test"],
+        attachments: [],
+        receivedAt: Date.UTC(2026, 10, 3, 19),
+      }),
+    );
+    const staff = await staffViewer(t);
+    const view = await staff.query(api.emailThreads.getForRecord, { requestId: ids.requestId });
+
+    expect(view.messages[0]).toMatchObject({
+      to: [{ email: "alreq-aaaaaaa@arbor.st", role: "booking" }],
+      cc: [
+        { email: "jordan@client.test", role: "other" },
+        { email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" },
+        { email: "not an address", role: "other" },
+      ],
+    });
+    expect(view.messages[1]).toMatchObject({
+      to: [{ email: "maya@client.test", name: "Maya Rivera", role: "client" }],
+      cc: [{ email: "alreq-aaaaaaa@arbor.st", role: "booking" }, { email: "jordan@client.test" }],
+    });
+    // Newest first; never the client (they are the To), the booking address, the standing copy or junk.
+    expect(view.threadPeople).toEqual([
+      { email: "sam@venue.test", name: "Sam Venue", role: "other" },
+      { email: "jordan@client.test", role: "other" },
+    ]);
+  });
+
   it("marks an attachment as in the event's files only on that event's page", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);
@@ -222,12 +267,16 @@ describe("emailThreads.getForRecord", () => {
     expect(result).toEqual({
       address: "alreq-aaaaaaa@arbor.st",
       clientEmail: "maya@client.test",
+      client: { email: "maya@client.test", name: "Maya Rivera", role: "client" },
+      standingCc: [{ email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" }],
+      threadPeople: [],
       canAttachQuote: true,
       manager: { userId: "manager", name: "Alex Manager" },
       canReply: true,
       thread: null,
       messages: [],
       failedReplies: [],
+      pendingReplies: [],
     });
     expect(await t.run(async (ctx) => ctx.db.query("emailThreads").collect())).toHaveLength(0);
   });
@@ -1010,8 +1059,8 @@ describe("failed replies", () => {
     expect((await view()).failedReplies).toEqual([
       {
         _id: notification._id,
-        to: "maya@client.test",
-        cc: ["arborlive@stanford.edu"],
+        to: { email: "maya@client.test", name: "Maya Rivera", role: "client" },
+        cc: [{ email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" }],
         bodyPreview: "Wired mics work.",
         error: "[Resend] invalid_to_address",
         createdAt: notification.createdAt,
