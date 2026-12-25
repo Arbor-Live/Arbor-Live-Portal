@@ -342,6 +342,45 @@ describe("sendQueuedEmail for a staff reply", () => {
     expect(outbound[0]!.bodyText).not.toContain("MESSAGE FROM");
   }, SEND_TEST_TIMEOUT_MS);
 
+  it.each([
+    [
+      "changed client",
+      async (t: Test, invoiceId: Id<"invoices">) => {
+        await t.run(async (ctx) => ctx.db.patch(invoiceId, { clientEmail: "someone-else@client.test" }));
+      },
+      /has changed since/,
+    ],
+    [
+      "lost its lines",
+      async (t: Test, invoiceId: Id<"invoices">) => {
+        await t.run(async (ctx) => {
+          for (const line of await ctx.db.query("invoiceLineItems").collect()) {
+            if (line.invoiceId === invoiceId) await ctx.db.delete(line._id);
+          }
+        });
+      },
+      /has no lines yet/,
+    ],
+  ])("fails an automatic retry whose quote has %s, and sends nothing", async (_case, edit, error) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    resend.sdkResult = {
+      data: null,
+      error: { name: "rate_limit_exceeded", message: "Too many requests", statusCode: 429 },
+    };
+    const { t, notification } = await queueReply(true);
+    const stored = async () => (await t.run(async (ctx) => ctx.db.get(notification._id)))!;
+    expect((await stored()).status).toBe("queued");
+    expect(resend.sdkSends).toHaveLength(1);
+
+    resend.sdkResult = { data: { id: "re_live_123" }, error: null };
+    await edit(t, (notification.payload as { invoiceId: Id<"invoices"> }).invoiceId);
+    await t.action(internal.email.send.sendQueuedEmail, { notificationId: notification._id, attempt: 1 });
+
+    expect(resend.sdkSends).toHaveLength(1);
+    expect(await stored()).toMatchObject({ status: "failed", error: expect.stringMatching(error) });
+  }, SEND_TEST_TIMEOUT_MS);
+
   it("goes through the component without an attachment when the reply does not ask for the quote", async () => {
     await queueReply(false);
 

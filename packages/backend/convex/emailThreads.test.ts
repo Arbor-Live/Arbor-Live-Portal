@@ -493,6 +493,7 @@ describe("emailThreads.sendReply", () => {
       attachQuote: true,
       invoiceId: ids.invoiceId,
       invoiceNumber: "ALINV-BBBBBBB",
+      quoteClientEmail: "maya@client.test",
     });
   });
 
@@ -1273,11 +1274,15 @@ describe("failed replies", () => {
     await expect(retry()).rejects.toThrow(/QUOTE_NO_LINES/);
     await seedFeeLine(t, ids.invoiceId);
 
-    await t.run(async (ctx) => ctx.db.patch(ids.requestId, { email: "someone-else@client.test" }));
-    await expect(retry()).rejects.toThrow(/EMAIL_RETRY_CLIENT_CHANGED/);
+    await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { clientEmail: "someone-else@client.test" }));
+    await expect(retry()).rejects.toThrow(/EMAIL_REPLY_QUOTE_CLIENT_CHANGED/);
     expect(await status()).toBe("failed");
 
-    await t.run(async (ctx) => ctx.db.patch(ids.requestId, { email: "maya@client.test" }));
+    // The booking's contact can differ from the quote's client: only the quote's client counts.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.invoiceId, { clientEmail: "Maya@client.test" });
+      await ctx.db.patch(ids.requestId, { email: "organizer@client.test" });
+    });
     await retry();
     expect(await status()).toBe("queued");
   });

@@ -1,7 +1,7 @@
 "use node";
 
 import { Resend as ResendSdk } from "resend";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { type ActionCtx, internalAction } from "../_generated/server";
@@ -83,6 +83,8 @@ function buildCalendarInvite(notification: { template: string; to: string; paylo
 }
 
 function formatSendError(error: unknown) {
+  // One of our own refusals (`appError`): staff read its message on the failed email.
+  if (error instanceof ConvexError && typeof error.data?.message === "string") return error.data.message as string;
   if (error instanceof Error) return error.message;
   return "Unknown email send error";
 }
@@ -215,6 +217,7 @@ async function quoteAttachment(
   const document = await ctx.runQuery(internal.email.invoiceEmailData.getInvoiceDocument, {
     invoiceId: payload.invoiceId,
     asClientSees: true,
+    ...(payload.attachQuote ? { reply: { quoteClientEmail: payload.quoteClientEmail } } : {}),
   });
   if (!document) {
     throw new Error("Invoice not found for quote email attachment.");

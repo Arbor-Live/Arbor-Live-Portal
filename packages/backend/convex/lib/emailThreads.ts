@@ -3,6 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
 import { hasStoredLines } from "./invoiceRevisions";
+import type { QuoteAttachmentPayload } from "../email/quoteAttachment";
 import { loadSentQuoteCopy } from "./quoteClientCopy";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
@@ -474,6 +475,31 @@ export async function attachableQuote(
     };
   }
   return { invoice };
+}
+
+/** Whose quote it is, by the address on it; empty when it has none. */
+export function quoteClientEmail(invoice: Doc<"invoices">) {
+  return invoice.clientEmail?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * Refuses a reply's quote that can no longer go out with it. The PDF is built from the quote as
+ * it is when the email leaves, minutes later after a failed try or days later when staff try
+ * again: it must still have something to show, and still be the same client's.
+ */
+export async function requireReplyQuote(
+  ctx: QueryCtx | MutationCtx,
+  payload: Pick<QuoteAttachmentPayload, "invoiceId" | "quoteClientEmail">,
+) {
+  const attachable = await attachableQuote(ctx, payload.invoiceId ? await ctx.db.get(payload.invoiceId) : null);
+  if (!attachable.invoice) appError(attachable.code, attachable.message);
+  // Replies queued before the address was recorded have none to compare.
+  if (payload.quoteClientEmail !== undefined && payload.quoteClientEmail !== quoteClientEmail(attachable.invoice)) {
+    appError(
+      "EMAIL_REPLY_QUOTE_CLIENT_CHANGED",
+      "The client's email on this quote has changed since. Write a new reply, so the quote goes to the right person.",
+    );
+  }
 }
 
 /**
