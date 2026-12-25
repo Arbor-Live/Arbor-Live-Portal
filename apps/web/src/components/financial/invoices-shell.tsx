@@ -13,8 +13,8 @@ export type InvoicesTab = "all" | "payments";
 
 /** Header and tabs shared by the All invoices and Payments views. */
 export function InvoicesShell({ tab, children }: { tab: InvoicesTab; children: React.ReactNode }) {
-  const board = useQuery(api.paymentProof.listBoard, {});
-  const toVerify = board?.filter((item) => item.group === "proof").length ?? 0;
+  const board = useQuery(api.paymentProof.listPaymentsBoard, {});
+  const toVerify = board?.items.filter((item) => item.group === "proof").length ?? 0;
 
   return (
     <div className="space-y-4 pb-24" data-testid="invoices-page">

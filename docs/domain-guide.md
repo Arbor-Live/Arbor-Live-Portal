@@ -522,10 +522,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   included, so a cancelled day never claims a live day's share. Margin uses
   booked (finalized + approved) invoices only.
 - Insights receivables (`collectOpenReceivableRows`) are every approved,
-  unpaid invoice however old its event. They are classified the same way as
-  the Payments tab's rows (`collectPaymentRows`). The Payments tab only lists
-  events from the last 90 days (its reminder window), so Insights can show
-  older debt that the Payments tab doesn't.
+  unpaid invoice however old its event. The Payments tab (`collectPaymentRows`)
+  builds on the same rows, so the two cover the same unpaid invoices; it adds
+  invoices paid in the last 90 days. Their totals differ on purpose: Insights
+  sums invoice totals, while the Payments tab's "still owed" adds late fees
+  and leaves out "Not open yet" estimates (a $500 invoice with a $25 late fee
+  is $500 in Insights and $525 there).
 - **Event groups** (`eventSeries` table, `eventSeries.ts`): dated events that
   share setup and billing. `kind` is `recurring` (a series generated from a
   rule) or `multi_day` (a booking whose days share
@@ -951,6 +953,39 @@ Update `YEARS` there when the Registrar publishes new dates.
   outstanding payers only once fewer than 30 days remain until the invoice due
   date (first reminder the day payment opens + Monday follow-ups via
   `weeklyJobs`).
+- **Payment states** (one meaning everywhere, `computeDueStanding`):
+  - **Past due** runs from the day after the due date (day 1) until the first
+    late fee starts. The invoice list shows "Past due · N days"; the Payments
+    tab keeps these under Waiting on payment with the day count.
+  - **Overdue** starts when the first $25 late fee does, 30 days after the due
+    date (`computeLateFeeSummary`). The invoice list, the Ops Center, the
+    Payments tab's Overdue group and reminders all use that same moment.
+    Without a due date, both count from when payment opened.
+  - **Not open yet**: an approved quote still an estimate (`isPaymentOpen`
+    false) isn't collectable. The Payments tab files it under a collapsed "Not
+    open yet" group with no "Mark received" button; it isn't owed or overdue.
+  - The Payments tab reads every approved, unpaid invoice however old
+    (`collectOpenReceivableRows`, the rows Insights counts as receivables)
+    plus invoices paid in the last 90 days. Receivables are indexed by
+    `by_clientApprovalStatus_and_paymentReceivedAt`. Both reads are bounded
+    (500 open rows, oldest first; 200 paid, newest first); `listPaymentsBoard`
+    returns `openTruncated` / `paidTruncated` and the tab says which rows are
+    missing (the newest open ones, or the oldest paid ones).
+- **Mark received** (`markPaymentReceived`) is a small dialog: the received
+  day (defaults to today, never in the future), the amount (prefilled with the
+  total plus any late fee as of today) and a method or reference, all optional
+  but the date. An amount a cent or more under the invoice total shows a
+  warning (the invoice is still marked fully paid and reminders stop) and the
+  Received row reads "$200 of $500"; there is no partial-payment status. They're stored on the invoice (`paymentReceivedAt`,
+  `paymentReceivedAmountUsd`, `paymentReceivedReference`, plus
+  `paymentRecordedAt`). When payment isn't open yet it refuses unless
+  `recordAnyway` is passed: the dialog warns and offers "Record anyway",
+  because students sometimes pay early. Admins can **Undo received**
+  (`undoPaymentReceived`): it clears those fields and keeps who undid it and
+  when (`paymentUndoneAt`, `paymentUndoneByUserId`). Receipts stay attached.
+- The Ops Center's invoice sections (Overdue, Past due, Ready to finalize,
+  Awaiting approval, Changes requested) use the invoice list's stages, and
+  each "View all" links to the list with `?stage=<stage>`.
 
 ## Band payments
 

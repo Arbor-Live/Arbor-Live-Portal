@@ -257,6 +257,7 @@ import type * as lib_outreachAccess from "../lib/outreachAccess.js";
 import type * as lib_packageBom from "../lib/packageBom.js";
 import type * as lib_packageContentMigration from "../lib/packageContentMigration.js";
 import type * as lib_paymentProof from "../lib/paymentProof.js";
+import type * as lib_paymentReceived from "../lib/paymentReceived.js";
 import type * as lib_positionRows from "../lib/positionRows.js";
 import type * as lib_printable from "../lib/printable.js";
 import type * as lib_publicArtistProfile from "../lib/publicArtistProfile.js";
@@ -605,6 +606,7 @@ declare const fullApi: ApiFromModules<{
   "lib/packageBom": typeof lib_packageBom;
   "lib/packageContentMigration": typeof lib_packageContentMigration;
   "lib/paymentProof": typeof lib_paymentProof;
+  "lib/paymentReceived": typeof lib_paymentReceived;
   "lib/positionRows": typeof lib_positionRows;
   "lib/printable": typeof lib_printable;
   "lib/publicArtistProfile": typeof lib_publicArtistProfile;

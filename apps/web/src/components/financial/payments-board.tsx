@@ -20,8 +20,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useSheetParam } from "@/hooks/use-sheet-param";
 import { api } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
+import { paymentDueBuckets } from "@/lib/payment-due-bucket";
+import { receivedAmountText } from "@/lib/received-amount";
 
-type BoardItem = FunctionReturnType<typeof api.paymentProof.listBoard>[number];
+type BoardItem = FunctionReturnType<typeof api.paymentProof.listPaymentsBoard>["items"][number];
 type BoardGroup = BoardItem["group"];
 
 const GROUPS: { id: BoardGroup; label: string; description: string }[] = [
@@ -30,12 +32,28 @@ const GROUPS: { id: BoardGroup; label: string; description: string }[] = [
     label: "Proof to verify",
     description: "The client says they paid. Check the reference, then mark it received or invalidate it.",
   },
-  { id: "overdue", label: "Overdue", description: "Past due with no proof. Late fees are accruing." },
-  { id: "pending", label: "Waiting on payment", description: "Approved and not due yet." },
+  {
+    id: "overdue",
+    label: "Overdue",
+    description: "30 or more days past due with no proof. Late fees are accruing.",
+  },
+  {
+    id: "pending",
+    label: "Waiting on payment",
+    description: "Payment is open. Past due invoices show how many days; late fees start at 30.",
+  },
+  {
+    id: "not_open",
+    label: "Not open yet",
+    description: "Approved, but still an estimate until the final invoice is sent. Nothing to collect yet.",
+  },
   { id: "received", label: "Received", description: "Paid in the last 90 days." },
 ];
 
-const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+/** Groups that start collapsed: nothing here needs Arbor today. */
+const COLLAPSED_BY_DEFAULT: BoardGroup[] = ["not_open", "received"];
+
+const days = (count: number) => `${count} day${count === 1 ? "" : "s"}`;
 
 const FILTERS: FilterDefinition[] = [
   {
@@ -43,6 +61,7 @@ const FILTERS: FilterDefinition[] = [
     label: "Due",
     options: [
       { value: "overdue", label: "Overdue" },
+      { value: "past_due", label: "Past due" },
       { value: "soon", label: "Within 2 weeks" },
       { value: "later", label: "Later" },
     ],
@@ -64,18 +83,18 @@ const FILTERS: FilterDefinition[] = [
  * panel has the rest.
  */
 export function PaymentsBoard() {
-  const board = useQuery(api.paymentProof.listBoard, {});
+  const board = useQuery(api.paymentProof.listPaymentsBoard, {});
   const payments = usePaymentActions();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<FilterState>({});
-  const [showReceived, setShowReceived] = useState(false);
+  const [expanded, setExpanded] = useState<BoardGroup[]>([]);
   const [nowMs] = useState(() => Date.now());
 
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return (board ?? []).filter(({ row }) => {
-      const due = row.isOverdue ? "overdue" : row.dueAt - nowMs <= TWO_WEEKS_MS ? "soon" : "later";
+    return (board?.items ?? []).filter(({ row }) => {
+      const due = paymentDueBuckets(row, nowMs);
       return (
         (!needle ||
           [row.invoiceNumber, row.eventTitle, row.clientContactName, row.clientEmail, row.submission?.paymentReference].some(
@@ -93,8 +112,8 @@ export function PaymentsBoard() {
   }));
   const count = (id: BoardGroup) => grouped.find((group) => group.id === id)?.items.length ?? 0;
   const owed = shown
-    .filter((item) => item.group !== "received")
-    .reduce((sum, item) => sum + item.row.totalUsd + (item.row.isOverdue ? item.row.lateFeeUsd : 0), 0);
+    .filter((item) => item.group !== "received" && item.group !== "not_open")
+    .reduce((sum, item) => sum + item.row.amountDueUsd, 0);
   const narrowed = Boolean(search.trim()) || Object.keys(activeFilters(filters)).length > 0;
 
   function primaryAction(item: BoardItem) {
@@ -107,6 +126,7 @@ export function PaymentsBoard() {
         </Button>
       );
     }
+    if (item.group === "not_open") return null;
     if (item.group === "received") {
       return row.hasReceipt ? null : (
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => payments.pickReceipt(row.invoiceId)}>
@@ -120,7 +140,7 @@ export function PaymentsBoard() {
         size="sm"
         variant="outline"
         disabled={busy}
-        onClick={() => void payments.markReceived(row.invoiceId, row.invoiceNumber)}
+        onClick={() => payments.markReceived(row.invoiceId)}
       >
         Mark received
       </Button>
@@ -147,9 +167,27 @@ export function PaymentsBoard() {
       ) : (
         <>
           <ListSummary testId="payments-summary" order="Groups in the order Arbor acts on them; soonest due first.">
-            {count("proof")} to verify · {count("overdue")} overdue · {count("pending")} waiting · {formatUsd(owed)} still
-            owed
+            {count("proof")} to verify · {count("overdue")} overdue · {count("pending")} waiting
+            {count("not_open") > 0 ? ` · ${count("not_open")} not open yet` : ""} · {formatUsd(owed)} still owed
           </ListSummary>
+          {board.openTruncated || board.paidTruncated ? (
+            <div
+              className="space-y-1 border border-dashed px-3 py-2 text-sm text-muted-foreground"
+              data-testid="payments-truncated"
+            >
+              {board.openTruncated ? (
+                <p>
+                  There are more open invoices than this tab reads. It shows the 500 oldest, so the newest ones aren&apos;t
+                  listed here, and payment proof on them won&apos;t show up to verify.
+                </p>
+              ) : null}
+              {board.paidTruncated ? (
+                <p>
+                  Showing the most recent received payments only; older ones from the last 90 days aren&apos;t listed.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {shown.length === 0 ? (
             <EmptyState>
               {narrowed
@@ -159,7 +197,7 @@ export function PaymentsBoard() {
           ) : (
             <div className="space-y-4">
               {grouped.map((group) => {
-                const collapsed = group.id === "received" && !showReceived;
+                const collapsed = COLLAPSED_BY_DEFAULT.includes(group.id) && !expanded.includes(group.id);
                 if (group.items.length === 0 && group.id !== "proof") return null;
                 return (
                   <RowGroup
@@ -179,9 +217,18 @@ export function PaymentsBoard() {
                     }
                     description={group.description}
                     aside={
-                      group.id === "received" && group.items.length ? (
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setShowReceived((open) => !open)}>
-                          {showReceived ? "Hide" : "Show"}
+                      COLLAPSED_BY_DEFAULT.includes(group.id) && group.items.length ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setExpanded((open) =>
+                              open.includes(group.id) ? open.filter((id) => id !== group.id) : [...open, group.id],
+                            )
+                          }
+                        >
+                          {expanded.includes(group.id) ? "Hide" : "Show"}
                         </Button>
                       ) : null
                     }
@@ -196,11 +243,23 @@ export function PaymentsBoard() {
                             key={row.invoiceId}
                             data-testid={`payment-row-${row.invoiceId}`}
                             onOpen={() => setSelectedId(row.invoiceId)}
+                            stackActionsOnMobile
                             actions={
                               <>
-                                <div className="hidden w-36 shrink-0 justify-end md:flex">{primaryAction(item)}</div>
+                                <div className="flex shrink-0 justify-end md:w-36">{primaryAction(item)}</div>
                                 <RowMenu label={`More for ${row.invoiceNumber}`}>
                                   <DropdownMenuItem onSelect={() => setSelectedId(row.invoiceId)}>Open details</DropdownMenuItem>
+                                  {!row.paymentReceivedAt ? (
+                                    <DropdownMenuItem onSelect={() => payments.markReceived(row.invoiceId)}>
+                                      {row.paymentOpen ? "Mark received" : "Record payment anyway"}
+                                    </DropdownMenuItem>
+                                  ) : payments.canUndo ? (
+                                    <DropdownMenuItem
+                                      onSelect={() => void payments.undoReceived(row.invoiceId, row.invoiceNumber)}
+                                    >
+                                      Undo received
+                                    </DropdownMenuItem>
+                                  ) : null}
                                   {row.submission && !row.paymentReceivedAt ? (
                                     <DropdownMenuItem
                                       onSelect={() =>
@@ -223,21 +282,24 @@ export function PaymentsBoard() {
                             }
                           >
                             <RowText
+                              wrapOnMobile
                               eyebrow={`Due ${formatDate(row.dueAt)} · ${row.clientContactName ?? row.clientEmail ?? "No contact"}`}
                               title={`${row.invoiceNumber} · ${row.eventTitle}`}
                               detail={
                                 row.submission
                                   ? `${row.submission.paymentMethodLabel} · ${row.submission.paymentReference}`
                                   : row.paymentReceivedAt
-                                    ? `Received ${formatDate(row.paymentReceivedAt)}${row.hasReceipt ? " · receipt attached" : ""}`
-                                    : row.isOverdue
-                                      ? "No proof yet"
-                                      : row.weeksUntilLateFee > 0
-                                        ? `Late fees begin in ${row.weeksUntilLateFee} week${row.weeksUntilLateFee === 1 ? "" : "s"}`
-                                        : "No proof yet"
+                                    ? `Received ${formatDate(row.paymentReceivedAt)}${row.paymentReceivedAmountUsd != null ? ` · ${receivedAmountText(row.paymentReceivedAmountUsd, row.totalUsd)}` : ""}${row.hasReceipt ? " · receipt attached" : ""}`
+                                    : !row.paymentOpen
+                                      ? "Waiting on the final invoice"
+                                      : row.isOverdue
+                                        ? `Overdue · ${days(row.daysPastDue)} · no proof yet`
+                                        : row.daysPastDue > 0
+                                          ? `Past due · ${days(row.daysPastDue)} · late fees begin in ${row.weeksUntilLateFee} week${row.weeksUntilLateFee === 1 ? "" : "s"}`
+                                          : "No proof yet"
                               }
                             />
-                            {row.isOverdue && row.lateFeeUsd > 0 ? (
+                            {row.paymentOpen && row.isOverdue && row.lateFeeUsd > 0 ? (
                               <RowCell className="w-28" hideBelow="md">
                                 <span className="text-destructive">+{formatUsd(row.lateFeeUsd)} late</span>
                               </RowCell>
