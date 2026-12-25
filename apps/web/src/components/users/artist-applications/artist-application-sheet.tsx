@@ -61,10 +61,11 @@ export function ArtistApplicationSheetBody({
   const [artistName, setArtistName] = useState(application.bandDisplayName);
   const isPending = application.status === "submitted";
   const trimmedName = artistName.trim();
-  const nameTaken = useQuery(
-    api.bandApplications.isArtistNameTaken,
+  const nameCheck = useQuery(
+    api.bandApplications.checkName,
     isPending ? { name: trimmedName } : "skip",
   );
+  const nameProblem = nameCheck && nameCheck.status !== "available" ? nameCheck.message : null;
   const invites = bandApplicationInviteCount(application);
 
   return (
@@ -153,17 +154,17 @@ export function ArtistApplicationSheetBody({
                 id="artist-application-name"
                 value={artistName}
                 onChange={(event) => setArtistName(event.target.value)}
-                aria-invalid={nameTaken === true}
-                aria-describedby={nameTaken ? "artist-application-name-taken" : undefined}
+                aria-invalid={nameProblem !== null}
+                aria-describedby={nameProblem ? "artist-application-name-problem" : undefined}
               />
-              {nameTaken ? (
+              {nameProblem ? (
                 <p
-                  id="artist-application-name-taken"
+                  id="artist-application-name-problem"
                   role="alert"
                   className="text-sm text-destructive"
-                  data-testid="artist-application-name-taken"
+                  data-testid="artist-application-name-problem"
                 >
-                  An artist named {trimmedName} already exists. Change the name to approve.
+                  {nameProblem}
                 </p>
               ) : null}
             </div>
@@ -210,7 +211,7 @@ export function ArtistApplicationSheetBody({
           <Button
             type="button"
             size="sm"
-            disabled={pending || !trimmedName || nameTaken !== false}
+            disabled={pending || !trimmedName || nameCheck?.status !== "available"}
             onClick={() => onApprove(trimmedName)}
           >
             Approve

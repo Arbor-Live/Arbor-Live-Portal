@@ -143,12 +143,88 @@ test("a renamed approval still refuses a name that is taken", async () => {
   ).rejects.toThrow(/already exists/);
 });
 
-test("isArtistNameTaken reports existing artists and the staff org", async () => {
+async function renameArtist(t: Test, organizationId: string, displayName: string) {
+  await t.run(async (ctx) => {
+    const profile = await ctx.db
+      .query("organizationProfiles")
+      .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+      .unique();
+    await ctx.db.patch(profile!._id, { displayName });
+  });
+}
+
+async function organizationCount(t: Test) {
+  return await t.run(async (ctx) => (await ctx.db.query("organizationProfiles").collect()).length);
+}
+
+test("checkName reports existing artists, the staff org and free names", async () => {
   const { t, asAdmin } = await setup();
   await createArtist(t, "Taken Name", "taken-name");
 
-  expect(await asAdmin.query(api.bandApplications.isArtistNameTaken, { name: "Arbor Live" })).toBe(true);
-  expect(await asAdmin.query(api.bandApplications.isArtistNameTaken, { name: "taken name" })).toBe(true);
-  expect(await asAdmin.query(api.bandApplications.isArtistNameTaken, { name: "Brand New Act" })).toBe(false);
-  expect(await asAdmin.query(api.bandApplications.isArtistNameTaken, { name: "  " })).toBe(false);
+  const taken = await asAdmin.query(api.bandApplications.checkName, { name: "taken name" });
+  expect(taken.status).toBe("taken");
+  const staff = await asAdmin.query(api.bandApplications.checkName, { name: "Arbor Live" });
+  expect(staff.status).toBe("taken");
+  expect(await asAdmin.query(api.bandApplications.checkName, { name: "Brand New Act" })).toEqual({
+    status: "available",
+  });
+});
+
+test("a renamed artist's new name is taken", async () => {
+  const { t, asAdmin } = await setup();
+  const existingId = await createArtist(t, "Foo", "foo");
+  await renameArtist(t, existingId, "Bar");
+  const applicationId = await seedApplication(t, "bar");
+  const before = await profileOf(t, existingId);
+
+  const check = await asAdmin.query(api.bandApplications.checkName, { name: "Bar" });
+  expect(check.status).toBe("taken");
+  await expect(
+    asAdmin.mutation(api.bandApplications.approve, { applicationId }),
+  ).rejects.toThrow(/An artist named bar already exists/);
+
+  expect(await profileOf(t, existingId)).toEqual(before);
+});
+
+test("a renamed artist's old name is taken and names the current artist", async () => {
+  const { t, asAdmin } = await setup();
+  const existingId = await createArtist(t, "Foo", "foo");
+  await renameArtist(t, existingId, "Bar");
+  const applicationId = await seedApplication(t, "Foo");
+  const before = await profileOf(t, existingId);
+
+  const check = await asAdmin.query(api.bandApplications.checkName, { name: "Foo" });
+  expect(check).toMatchObject({ status: "taken" });
+  expect("message" in check && check.message).toContain("now called Bar");
+  await expect(
+    asAdmin.mutation(api.bandApplications.approve, { applicationId }),
+  ).rejects.toThrow(/now called Bar/);
+
+  expect(await profileOf(t, existingId)).toEqual(before);
+  const application = await t.run(async (ctx) => ctx.db.get(applicationId));
+  expect(application?.status).toBe("submitted");
+});
+
+test("a name with no English letters or numbers is unusable, not a duplicate", async () => {
+  const { t, asAdmin } = await setup();
+  await createArtist(t, "東京", "tokyo");
+  const applicationId = await seedApplication(t, "夜猫");
+  const orgsBefore = await organizationCount(t);
+
+  const check = await asAdmin.query(api.bandApplications.checkName, { name: "夜猫" });
+  expect(check).toMatchObject({ status: "unusable" });
+  expect("message" in check && check.message).toMatch(/English letter or number/);
+  await expect(
+    asAdmin.mutation(api.bandApplications.approve, { applicationId }),
+  ).rejects.toThrow(/English letter or number/);
+
+  expect(await organizationCount(t)).toBe(orgsBefore);
+  const application = await t.run(async (ctx) => ctx.db.get(applicationId));
+  expect(application?.status).toBe("submitted");
+
+  const { organizationId } = await asAdmin.mutation(api.bandApplications.approve, {
+    applicationId,
+    artistName: "Yaneko",
+  });
+  expect((await profileOf(t, organizationId))?.displayName).toBe("Yaneko");
 });

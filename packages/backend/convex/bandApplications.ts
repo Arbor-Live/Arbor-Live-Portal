@@ -17,7 +17,7 @@ import { enforceRateLimit, HOUR_MS } from "./rateLimit";
 import { inviteEmailToBandOrg, isValidEmail } from "./lib/bandOrgInvite";
 import { marketingDesignLinkValue, normalizeMarketingLinks } from "./lib/marketingLinks";
 import { artistOrganizationTypeValue, isArtistOrganizationType } from "./lib/organizationType";
-import { findOrganizationByName, resolveOrCreateOrganization } from "./users";
+import { checkArtistName, resolveOrCreateOrganization } from "./users";
 import { appError, withReportableErrors } from "./lib/errors";
 import { uniqueBandMemberNames } from "./lib/bandMembers";
 
@@ -291,18 +291,18 @@ export const countPendingSubmitted = query({
   },
 });
 
-function artistNameTakenMessage(name: string) {
-  return `An artist named ${name} already exists. Change the artist name to approve this application.`;
-}
+const artistNameCheckValue = v.union(
+  v.object({ status: v.literal("available") }),
+  v.object({ status: v.literal("taken"), message: v.string() }),
+  v.object({ status: v.literal("unusable"), message: v.string() }),
+);
 
-export const isArtistNameTaken = query({
+export const checkName = query({
   args: { name: v.string() },
-  returns: v.boolean(),
+  returns: artistNameCheckValue,
   handler: async (ctx, args) => {
     await requireAdminOrOperations(ctx);
-    const name = args.name.trim();
-    if (!name) return false;
-    return (await findOrganizationByName(ctx, name)) !== null;
+    return await checkArtistName(ctx, args.name);
   },
 });
 
@@ -325,8 +325,12 @@ export const approve = mutation({
     }
 
     const artistName = trimOptional(args.artistName) ?? application.bandDisplayName;
-    if (await findOrganizationByName(ctx, artistName)) {
-      appError("ARTIST_NAME_TAKEN", artistNameTakenMessage(artistName));
+    const nameCheck = await checkArtistName(ctx, artistName);
+    if (nameCheck.status !== "available") {
+      appError(
+        nameCheck.status === "taken" ? "ARTIST_NAME_TAKEN" : "ARTIST_NAME_UNUSABLE",
+        nameCheck.message,
+      );
     }
 
     const now = Date.now();

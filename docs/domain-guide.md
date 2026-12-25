@@ -73,8 +73,10 @@ canonical description of the domain itself.
   the band org (no auto public listing), invites the contact/members, and
   pre-stamps identity/members/socials so they only finish rates + payout in
   `/onboarding/artist`. Approval never reuses an existing org: if the artist
-  name matches one (including the Arbor Live staff org), the review panel says
-  so and the admin approves under a different name. Admin-invite onboarding for
+  name matches an org's original name or any artist's current display name
+  (including the Arbor Live staff org), the review panel says so and the admin
+  approves under a different name. A name with no English letters or numbers is
+  refused the same way, because org slugs are built from a-z and 0-9. Admin-invite onboarding for
   existing bands is unchanged.
 - **Band contact precedence.** An artist org has one booking contact — the
   **Booking & contact** fields (`mainContactName/Email/Phone`) on its profile,

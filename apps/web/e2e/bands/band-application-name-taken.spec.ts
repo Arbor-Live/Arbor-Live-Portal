@@ -50,14 +50,14 @@ test.describe("artist application name collision", () => {
     await expect(sheet).toBeVisible({ timeout: 25_000 });
 
     const approve = sheet.getByRole("button", { name: "Approve", exact: true });
-    await expect(sheet.getByTestId("artist-application-name-taken")).toContainText(
+    await expect(sheet.getByTestId("artist-application-name-problem")).toContainText(
       "An artist named Arbor Live already exists",
       { timeout: 20_000 },
     );
     await expect(approve).toBeDisabled();
 
     await sheet.getByLabel("Artist name").fill(newName);
-    await expect(sheet.getByTestId("artist-application-name-taken")).toHaveCount(0, {
+    await expect(sheet.getByTestId("artist-application-name-problem")).toHaveCount(0, {
       timeout: 20_000,
     });
     await expect(approve).toBeEnabled();
