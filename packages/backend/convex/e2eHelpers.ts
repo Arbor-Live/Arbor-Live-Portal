@@ -2920,6 +2920,125 @@ export const seedOnShiftEvent = internalMutation({
   },
 });
 
+/**
+ * Test-only: a crewed event in a nested venue (address and maps link inherited
+ * from the parent) with setup + show sections, the viewer on both, a teammate on
+ * the show, and a day-of lead with a phone. Removed by `clearOnShiftEvent` (its venues stay).
+ */
+export const seedCrewShiftCardEvent = internalMutation({
+  args: {
+    userId: v.string(),
+    teammateUserId: v.string(),
+    leadUserId: v.string(),
+    title: v.string(),
+    /** Leaves the viewer off the crew, to prove they get no card. */
+    viewerOffCrew: v.optional(v.boolean()),
+  },
+  returns: v.object({ eventId: v.id("events") }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const startAt = now + 3 * 24 * hour;
+    const building = await ctx.db.insert("venues", {
+      name: "E2E Hall",
+      path: `E2E Hall ${now}`,
+      kind: "building",
+      venueType: "concert hall",
+      address: "327 Lasuen St, Stanford, CA",
+      googleMapsUrl: "https://maps.example/e2e-hall",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const venueId = await ctx.db.insert("venues", {
+      name: "Studio",
+      parentId: building,
+      path: `E2E Hall ${now} > Studio`,
+      kind: "indoor",
+      venueType: "studio",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const profile = await ctx.db
+      .query("userAdminProfiles")
+      .withIndex("by_userId", (q) => q.eq("userId", args.leadUserId))
+      .unique();
+    if (profile) await ctx.db.patch(profile._id, { phone: "650-555-0142" });
+    else {
+      await ctx.db.insert("userAdminProfiles", {
+        userId: args.leadUserId,
+        phone: "650-555-0142",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const eventId = await ctx.db.insert("events", {
+      title: args.title,
+      venueId,
+      venueName: `E2E Hall ${now} > Studio`,
+      status: "ready",
+      visibility: "internal",
+      startAt,
+      endAt: startAt + 6 * hour,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: false,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: false,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      dayOfLeadUserId: args.leadUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const setup = await ctx.db.insert("eventScheduleBlocks", {
+      eventId,
+      blockType: "setup",
+      label: "Setup",
+      dayIndex: 0,
+      startsAt: startAt,
+      endsAt: startAt + 2 * hour,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const show = await ctx.db.insert("eventScheduleBlocks", {
+      eventId,
+      blockType: "show",
+      label: "Show",
+      dayIndex: 0,
+      startsAt: startAt + 2 * hour,
+      endsAt: startAt + 5 * hour,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const shifts = [
+      { userId: args.userId, scheduleBlockId: setup, role: "Stagehand", startsAt: startAt, endsAt: startAt + 2 * hour },
+      {
+        userId: args.userId,
+        scheduleBlockId: show,
+        role: "FOH",
+        startsAt: startAt + 2 * hour,
+        endsAt: startAt + 5 * hour,
+        callTime: startAt + hour,
+      },
+      { userId: args.teammateUserId, scheduleBlockId: show, role: "Monitors", startsAt: startAt + 2 * hour, endsAt: startAt + 5 * hour },
+    ];
+    for (const shift of shifts.filter(
+      (row) => !(args.viewerOffCrew && row.userId === args.userId),
+    )) {
+      await ctx.db.insert("eventCrewShifts", {
+        eventId,
+        hours: (shift.endsAt - shift.startsAt) / hour,
+        postedToExpense: false,
+        createdAt: now,
+        updatedAt: now,
+        ...shift,
+      });
+    }
+    return { eventId };
+  },
+});
+
 /** Test-only: removes a `seedOnShiftEvent` fixture so it stops showing on crew home. */
 export const clearOnShiftEvent = internalMutation({
   args: { eventId: v.id("events") },
@@ -2931,6 +3050,11 @@ export const clearOnShiftEvent = internalMutation({
       .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
       .take(50);
     for (const shift of shifts) await ctx.db.delete(shift._id);
+    const blocks = await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(50);
+    for (const block of blocks) await ctx.db.delete(block._id);
     await ctx.db.delete(args.eventId);
     return null;
   },
