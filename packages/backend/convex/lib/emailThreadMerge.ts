@@ -326,27 +326,32 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
 }
 
 /**
- * The destination's late-mail mark after a batch: client mail that is no longer
- * the newest email once the two threads are one (moved in behind a newer email,
- * or the destination's own newest, now behind newer mail moved in) is new all
- * the same, like mail delivered late. Without this a merge that puts our newer
- * reply in front of an unread client email would show the thread as read to
- * everyone. Undefined when nothing was buried.
+ * Settled once, as a merge begins: a thread's newest email, if it is client
+ * mail still waiting on us, that ends up behind the other thread's newest
+ * (ours, say) is new all the same, like mail delivered late, so the merged
+ * thread doesn't read as answered. Only each side's newest counts: older client
+ * mail on a thread was already answered or already new by that thread's own
+ * state, and `from.lateInboundAt` is carried over when the merge finishes.
  */
-async function buriedClientMail(
-  ctx: MutationCtx,
-  target: Doc<"emailThreads">,
-  lastMessageAt: number,
-  candidates: Doc<"emailMessages">[],
-) {
-  const buried = candidates.filter((message) => message.direction === "inbound" && message.receivedAt < lastMessageAt);
-  if (buried.length === 0) return undefined;
-  const fromTeam = await teamMailCheck(ctx, (await loadThreadDocs(ctx, target)).invoice);
-  let mark: number | undefined;
-  for (const message of buried) {
-    if (!fromTeam(message)) mark = Math.max(mark ?? 0, seenFrom(message));
-  }
-  return mark === undefined ? undefined : Math.max(target.lateInboundAt ?? 0, mark);
+async function markBuriedClientMail(ctx: MutationCtx, from: Doc<"emailThreads">, into: Doc<"emailThreads">) {
+  const newestOf = (threadId: Id<"emailThreads">) =>
+    ctx.db
+      .query("emailMessages")
+      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
+      .order("desc")
+      .first();
+  const [fromNewest, intoNewest] = await Promise.all([newestOf(from._id), newestOf(into._id)]);
+  if (!fromNewest || !intoNewest) return;
+  const buried =
+    fromNewest.receivedAt < intoNewest.receivedAt
+      ? fromNewest
+      : intoNewest.receivedAt < fromNewest.receivedAt
+        ? intoNewest
+        : null;
+  if (!buried || buried.direction !== "inbound") return;
+  const fromTeam = await teamMailCheck(ctx, (await loadThreadDocs(ctx, into)).invoice);
+  if (fromTeam(buried)) return;
+  await ctx.db.patch(into._id, { lateInboundAt: Math.max(into.lateInboundAt ?? 0, seenFrom(buried)) });
 }
 
 /**
@@ -364,6 +369,7 @@ export async function moveThread(
   if (from.mergingIntoId && from.mergingIntoId !== into._id) return "continuing";
   if (!from.mergingIntoId) {
     await mergeReadMarks(ctx, from, into);
+    await markBuriedClientMail(ctx, from, into);
     await ctx.db.patch(from._id, { mergingIntoId: into._id });
   }
 
@@ -372,12 +378,6 @@ export async function moveThread(
   // range, so `first()` is always the next one. Once the budget is spent the rest is left to
   // the follow-up, which finds out what remains.
   const spent = () => budget.messages <= 0 || budget.bytes <= 0;
-  // The destination's newest email before this batch: newer mail moved in can bury it.
-  const intoNewest = await ctx.db
-    .query("emailMessages")
-    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", into._id))
-    .order("desc")
-    .first();
   const messages: Doc<"emailMessages">[] = [];
   while (!spent()) {
     const message = await ctx.db
@@ -418,15 +418,7 @@ export async function moveThread(
   if (moved > 0) {
     const lastMessageAt =
       target.messageCount === 0 ? newestMoved : Math.max(target.lastMessageAt, newestMoved);
-    const lateInboundAt = await buriedClientMail(ctx, target, lastMessageAt, [
-      ...messages,
-      ...(intoNewest && intoNewest.receivedAt < newestMoved ? [intoNewest] : []),
-    ]);
-    await ctx.db.patch(into._id, {
-      messageCount: target.messageCount + moved,
-      lastMessageAt,
-      ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
-    });
+    await ctx.db.patch(into._id, { messageCount: target.messageCount + moved, lastMessageAt });
     await ctx.db.patch(from._id, { messageCount: Math.max(0, from.messageCount - moved) });
   }
 

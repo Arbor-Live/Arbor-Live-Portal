@@ -180,9 +180,11 @@ from there (see [Staff replies](#staff-replies)).
   only for someone who had read both threads: if they had seen everything in
   each (by when each thread's newest email arrived or was filed, as for
   unread), the merged thread stays read; otherwise the earlier mark wins, so mail
-  they never saw shows as new. Client mail the merge puts behind a newer email
-  (ours, say) sets the merged thread's `lateInboundAt`, as late delivery does,
-  so it doesn't read as answered. "Mark unread" on either thread stays on the
+  they never saw shows as new. If one thread's newest email is client mail
+  still waiting on us and the merge puts it behind the other's newest (ours,
+  say), the merged thread's `lateInboundAt` is set as the merge begins, as late
+  delivery does, so it doesn't read as answered; conversations we had answered
+  stay read. "Mark unread" on either thread stays on the
   merged one, and on a thread still emptying it goes to the one it merges into. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
   notification's current thread). It runs when `eventRequests.convertToEvent`,

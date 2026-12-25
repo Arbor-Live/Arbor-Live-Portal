@@ -944,6 +944,78 @@ describe("merging a booking's email threads", () => {
     expect(rows[0]).toMatchObject({ unread: true });
   });
 
+  /** Our reply after the client's email on `threadId`, `at`; with `big`, the client's emails fill a move batch first. */
+  async function answer(t: Test, threadId: Id<"emailThreads">, at: number, big = false) {
+    await t.run(async (ctx) => {
+      const thread = (await ctx.db.get(threadId))!;
+      const existing = (await ctx.db.query("emailMessages").collect()).find((row) => row.threadId === threadId)!;
+      const { _id, _creationTime, ...copy } = existing;
+      let added = 0;
+      if (big) {
+        for (let index = 0; index < 5; index += 1) {
+          await ctx.db.insert("emailMessages", {
+            ...copy,
+            resendEmailId: `re_long_${threadId}_${index}`,
+            messageId: `long${index}.${threadId}@client.test`,
+            fullText: "x".repeat(900_000),
+            receivedAt: copy.receivedAt + index + 1,
+          });
+          added += 1;
+        }
+      }
+      await ctx.db.insert("emailMessages", {
+        ...copy,
+        direction: "outbound",
+        fromEmail: "bookings@arbor.st",
+        resendEmailId: `re_ours_${threadId}`,
+        messageId: `ours.${threadId}@arbor.st`,
+        receivedAt: at,
+      });
+      await ctx.db.patch(threadId, { messageCount: thread.messageCount + added + 1, lastMessageAt: at });
+    });
+  }
+
+  it("leaves conversations we had answered read after they merge, whichever was newer", async () => {
+    for (const [quoteAt, eventAt] of [
+      [Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2)],
+      [Date.UTC(2026, 11, 2), Date.UTC(2026, 11, 1)],
+    ]) {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      await answer(t, ids.quoteThreadId, quoteAt!);
+      await answer(t, ids.eventThreadId, eventAt!);
+      // Someone who never opened either.
+      const { as } = await opsViewer(t);
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+      const rows = (await as.query(api.emailInbox.listThreads, {})).threads;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ unread: false });
+    }
+  });
+
+  it("leaves an answered conversation read when the client's email and our reply move in different batches", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      await answer(t, ids.quoteThreadId, Date.UTC(2026, 11, 1));
+      await answer(t, ids.eventThreadId, Date.UTC(2026, 11, 2), true);
+      const { as } = await opsViewer(t);
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toMatchObject({ mergingIntoId: ids.quoteThreadId });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toBeNull();
+      const rows = (await as.query(api.emailInbox.listThreads, {})).threads;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ unread: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows a chain of unfinished merges to the conversation a deep link opens", async () => {
     const t = makeTest();
     const ids = await seedSplitBooking(t);
