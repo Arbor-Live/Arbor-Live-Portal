@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { mergeBookingThreads } from "./lib/emailThreadMerge";
 import { requireArborInternalContext, requireAuth, findAuthUsersByIds } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
@@ -2749,6 +2750,8 @@ export const createDraftForSeries = mutation({
       await ctx.db.patch(id, {
         billableOccurrenceCountAtSave: billableCount > 0 ? billableCount : undefined,
       });
+      // Occurrences emailed before the quote existed: one conversation now, on the quote.
+      await mergeBookingThreads(ctx, { invoiceId: id });
 
       return { id, publicApprovalToken };
     });
@@ -2852,6 +2855,8 @@ export const createDraftForEvent = mutation({
       // The quote's host is the host of every day it bills, including a day
       // that had none or another one.
       if (client.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, id);
+      // Days emailed before the quote existed: one conversation now, on the quote.
+      await mergeBookingThreads(ctx, { invoiceId: id });
 
       return { id, publicApprovalToken, linkedEventIds: days.map((day) => day._id) };
     });

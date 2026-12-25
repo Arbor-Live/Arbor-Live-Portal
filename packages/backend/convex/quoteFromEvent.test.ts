@@ -1,8 +1,9 @@
 // @vitest-environment edge-runtime
 import { addPacificCalendarDays, pacificDateKey } from "@arbor/format";
 import { afterEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { bookingAddressFor } from "./lib/emailAddresses";
 import {
   addMembership,
   asUser,
@@ -355,6 +356,64 @@ test("the contact is filled only when it is the host's one contact, with every c
     ...MANAGER,
   });
   expect((await invoiceOf(t, second.id)).contactId).toBeUndefined();
+});
+
+test("a multi-day booking's quote makes its days' email threads one conversation", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const groupId = await t.run(async (ctx) =>
+    ctx.db.insert("eventSeries", {
+      kind: "multi_day",
+      title: "Frost Fest",
+      status: "active",
+      anchorStartAt: now + 10 * DAY,
+      anchorEndAt: now + 10 * DAY + 4 * HOUR,
+      timezone: "America/Los_Angeles",
+      requiresShowWindow: false,
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  const days = [];
+  for (const index of [0, 1]) {
+    const startAt = now + (10 + index) * DAY;
+    days.push(
+      await seedEvent(t, {
+        title: `Frost Fest — Day ${index + 1}`,
+        startAt,
+        endAt: startAt + 4 * HOUR,
+        seriesId: groupId,
+        occurrenceIndex: index,
+      }),
+    );
+  }
+  // The client emailed each day's address before there was a quote.
+  for (const [index, eventId] of days.entries()) {
+    await t.mutation(internal.emailInbound.recordInboundEmail, {
+      resendEmailId: `re_day_${index}`,
+      messageId: `day${index}@client.test`,
+      references: [],
+      fromEmail: "maya@client.test",
+      fromName: "Maya Rivera",
+      to: [bookingAddressFor({ kind: "event", id: eventId })!],
+      cc: [],
+      receivedFor: [],
+      subject: `Day ${index + 1}`,
+      text: `About day ${index + 1}`,
+      attachments: [],
+      receivedAt: now - (2 - index) * HOUR,
+    });
+  }
+  expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toHaveLength(2);
+
+  const result = await staff.mutation(api.invoices.createDraftForEvent, { eventId: days[0]!, ...MANAGER });
+
+  const threads = await t.run((ctx) => ctx.db.query("emailThreads").collect());
+  expect(threads).toHaveLength(1);
+  expect(threads[0]).toMatchObject({ invoiceId: result.id, messageCount: 2 });
+  const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+  expect(messages.map((message) => message.threadId)).toEqual([threads[0]!._id, threads[0]!._id]);
 });
 
 test("a multi-day booking's quote links every day, and says which days have gear", async () => {
