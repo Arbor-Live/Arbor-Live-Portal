@@ -210,7 +210,7 @@ export function ArtistApplicationSheetBody({
           <Button
             type="button"
             size="sm"
-            disabled={pending || !trimmedName || nameTaken === true}
+            disabled={pending || !trimmedName || nameTaken !== false}
             onClick={() => onApprove(trimmedName)}
           >
             Approve
