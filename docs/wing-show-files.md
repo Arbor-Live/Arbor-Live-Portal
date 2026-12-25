@@ -129,6 +129,30 @@ assistant apply them the same way. Because the edits live in `patchPlan`, the
 brief, the night rider PDF, the faceplates and every desk download read them
 with no extra plumbing.
 
+### The assistant
+
+The Studio's prompt bar (press `/`) takes plain words. Everyday commands parse
+right in the browser with no model and apply at once, with Undo on the toast:
+"rename Maya to Lead Vox", "kick to 16", "put gtr on snake B 3", "keys mono",
+"48v on acoustic", "move acoustic into the keys DCA", "drop the sax", "add a
+host mic on 16", "two snakes" (`parseQuickCommand` in `assistant.ts`). They
+apply without a preview, so they never guess: every word has to be accounted
+for, and a channel has to be named in full or by the start of one name only.
+
+Anything else ("name the vocals after the singers", "colour the backing vocals
+yellow") goes to `showFileAssistant.suggest`, which sends the request and a
+compact, key-addressed view of the patch (`buildAssistantContext`) to the AI
+Gateway with a strict JSON schema. The reply is validated back into
+`PatchEditOp`s against the patch on screen (`opsFromAssistant`): unknown
+channels, bad sockets, 48V on a kick or snare and out-of-range colours are dropped and counted, never
+applied. The crew sees the list of changes and applies them as one undo step.
+A move of a write-in added in the same reply becomes that add's `at`, so
+nothing shifts to make room.
+
+Model: `SHOW_FILE_AI_MODEL` / `SHOW_FILE_AI_PROVIDERS`, else the booking
+summary's `AI_MODEL` / `AI_PROVIDERS`; needs `AI_GATEWAY_API_KEY`. Without a
+key the quick commands still work and the bar says the AI isn't set up.
+
 ### Groups and desk pages
 
 Groups are derived from the sources **actually present**, so a one-vocal bill

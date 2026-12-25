@@ -21,7 +21,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { showBandsFromRows } from "@/lib/night-rider-plan";
 import { notify } from "@/lib/notify";
 
-type HistoryEntry = { plan: PatchPlan; label: string };
+type HistoryEntry = { id: number; plan: PatchPlan; label: string };
 type History = { past: HistoryEntry[]; present: PatchPlan; future: HistoryEntry[] };
 
 export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
@@ -38,9 +38,11 @@ export type ShowFileStudio = {
   plan: PatchPlan;
   allocation: EventPatchAllocation | null;
   diffs: PatchDiffPlan | null;
-  /** Apply edits as one undoable step. */
-  apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => void;
+  /** Apply edits as one undoable step, and say which (null when nothing changed). */
+  apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => number | null;
   undo: () => void;
+  /** Undo the step `apply` returned, if it is still the latest one. */
+  undoStep: (step: number) => boolean;
   redo: () => void;
   undoLabel: string | null;
   redoLabel: string | null;
@@ -69,6 +71,7 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   // The working copy lives in a ref, mirrored to state for rendering, so a save
   // or a second edit in the same tick always reads the newest one.
   const historyRef = useRef<History | null>(null);
+  const stepRef = useRef(0);
   /** The plan the server last confirmed. */
   const confirmedRef = useRef<PatchPlan>(DEFAULT_PATCH_PLAN);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -199,20 +202,22 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
     (ops: PatchEditOp | PatchEditOp[], label?: string) => {
       const list = Array.isArray(ops) ? ops : [ops];
       const current = historyRef.current;
-      if (!current || list.length === 0) return;
+      if (!current || list.length === 0) return null;
       const next = applyPatchEdits(current.present, list, allocate);
-      if (patchPlanKey(next) === patchPlanKey(current.present)) return;
+      if (patchPlanKey(next) === patchPlanKey(current.present)) return null;
       const description =
         label ??
         (list.length === 1
           ? describePatchEdit(list[0]!, allocate(current.present))
           : `${list.length} changes`);
+      const id = ++stepRef.current;
       commit({
-        past: [...current.past, { plan: current.present, label: description }].slice(-HISTORY_LIMIT),
+        past: [...current.past, { id, plan: current.present, label: description }].slice(-HISTORY_LIMIT),
         present: next,
         future: [],
       });
       scheduleSave();
+      return id;
     },
     [allocate, commit, scheduleSave],
   );
@@ -224,17 +229,26 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
     commit({
       past: current.past.slice(0, -1),
       present: last.plan,
-      future: [{ plan: current.present, label: last.label }, ...current.future],
+      future: [{ ...last, plan: current.present }, ...current.future],
     });
     scheduleSave();
   }, [commit, scheduleSave]);
+
+  const undoStep = useCallback(
+    (step: number) => {
+      if (historyRef.current?.past.at(-1)?.id !== step) return false;
+      undo();
+      return true;
+    },
+    [undo],
+  );
 
   const redo = useCallback(() => {
     const current = historyRef.current;
     const next = current?.future[0];
     if (!current || !next) return;
     commit({
-      past: [...current.past, { plan: current.present, label: next.label }],
+      past: [...current.past, { ...next, plan: current.present }],
       present: next.plan,
       future: current.future.slice(1),
     });
@@ -259,6 +273,7 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
     diffs,
     apply,
     undo,
+    undoStep,
     redo,
     undoLabel: history?.past.at(-1)?.label ?? null,
     redoLabel: history?.future[0]?.label ?? null,
