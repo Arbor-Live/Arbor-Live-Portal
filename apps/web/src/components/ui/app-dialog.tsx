@@ -14,6 +14,8 @@ import {
 export type ConfirmOptions = {
   title: string;
   description?: string;
+  /** Shown under the description, for what a sentence can't hold (a list). */
+  details?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -51,6 +53,7 @@ function normalizeConfirm(options: ConfirmOptions | string): Omit<ConfirmRequest
   return {
     title: opts.title,
     description: opts.description,
+    details: opts.details,
     confirmLabel: opts.confirmLabel ?? (opts.destructive ? "Delete" : "Continue"),
     cancelLabel: opts.cancelLabel ?? "Cancel",
     destructive: opts.destructive ?? false,
@@ -112,6 +115,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
                   <DialogDescription>{request.description}</DialogDescription>
                 ) : null}
               </DialogHeader>
+              {request.details}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => closeWith(false)}>
                   {request.cancelLabel}

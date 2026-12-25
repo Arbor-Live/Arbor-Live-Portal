@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { acceptAppDialog } from "../helpers/auth";
+import { acceptAppDialog, dismissAppDialog } from "../helpers/auth";
 import { pollConvex, runConvex } from "../helpers/convex";
 import { e2eEnv } from "../helpers/env";
 
@@ -60,7 +60,20 @@ test.describe("series template apply keeps crew", () => {
       await expect(page.getByTestId("series-schedule-apply-scope")).toContainText(
         "All upcoming occurrences",
       );
-      await page.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+      const save = page.getByRole("button", { name: /Save template.*apply blocks/ }).first();
+      const warning = page.getByTestId("app-dialog");
+
+      await save.click();
+      await expect(warning).toContainText("Change shift times for 1 person?", { timeout: 30_000 });
+      await expect(warning).toContainText("They won't be emailed.");
+      await expect(warning.getByTestId("crew-time-changes")).toContainText(sam.name);
+      await expect(warning.getByText(/^Setup, .+: start .+ → .+/)).toHaveCount(2);
+      await expect(warning).not.toContainText(maya.name);
+      await dismissAppDialog(page);
+      expect(crewOn(nextDay.eventId)).toEqual(before);
+
+      await save.click();
+      await acceptAppDialog(page, "Apply");
       await expect(
         page
           .getByText(
@@ -141,6 +154,7 @@ test.describe("series template apply keeps crew", () => {
     await page.getByRole("button", { name: "Add early setup" }).click();
     await expect(template.getByRole("button", { name: /^Remove / })).toHaveCount(4);
     await runOfShow.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+    await acceptAppDialog(page, "Apply");
     await expect(
       page.getByText(/updated the Run of Show on 2 occurrences\. Assigned crew are on their sections/).first(),
     ).toBeVisible({ timeout: 30_000 });
@@ -184,6 +198,7 @@ test.describe("series template apply keeps crew", () => {
     await page.getByRole("menuitem", { name: /Early setup/ }).click();
     await page.getByRole("button", { name: "Add early setup" }).click();
     await runOfShow.getByRole("button", { name: /Save template.*apply blocks/ }).first().click();
+    await acceptAppDialog(page, "Apply");
     await expect(page.getByText(/updated the Run of Show on 2 occurrences/).first()).toBeVisible({
       timeout: 30_000,
     });

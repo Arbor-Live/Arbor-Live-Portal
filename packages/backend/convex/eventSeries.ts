@@ -11,6 +11,7 @@ import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireArborInternalContext, requireAuth } from "./lib/auth";
+import { crewTimeChangeValue, requireCrewTimesShown, type CrewTimeChange } from "./lib/crewTimeChanges";
 import { appError, withReportableErrors } from "./lib/errors";
 import { loadBackupUserIds } from "./lib/crewBackups";
 import { computeEventShiftStats } from "./lib/cartCrew";
@@ -21,6 +22,7 @@ import {
   applyPositionTemplates,
   buildEventPatchFromSeriesTemplate,
   EVENT_TIMEZONE,
+  eventSeriesBlockTemplateValue,
   groupDayStartAt,
   materializeOccurrence,
   withSharedDayFields,
@@ -42,9 +44,9 @@ import {
   captureDayTemplates,
   copyPullListBetweenDays,
   copyUnlinkedShiftsBetweenDays,
+  listDaySetupTargets,
   listGroupDays,
   planDaySetup,
-  selectDaysForSetupApply,
 } from "./lib/eventGroupTemplates";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
@@ -65,7 +67,6 @@ import {
 } from "./lib/hostOrgs";
 import { eventTeamValue } from "./lib/eventTeams";
 import { isActBlock } from "./lib/runOfShow";
-import { scheduleBlockTypeValue } from "./lib/scheduleBlockTypes";
 
 const eventTypeValue = v.union(
   v.literal("Crewed Event"),
@@ -77,15 +78,6 @@ const eventTypeValue = v.union(
 
 const rentalFulfillmentModeValue = v.union(v.literal("delivery"), v.literal("will_call"));
 const academicSkipModeValue = v.union(v.literal("breaks"), v.literal("breaks_and_finals"));
-
-const blockTemplateValue = v.object({
-  blockType: scheduleBlockTypeValue,
-  label: v.string(),
-  dayIndex: v.number(),
-  offsetMs: v.number(),
-  durationMs: v.number(),
-  notes: v.optional(v.string()),
-});
 
 const shiftTemplateValue = v.object({
   role: v.string(),
@@ -231,7 +223,7 @@ export const create = mutation({
     operationsLeadUserId: v.optional(v.string()),
     rentalFulfillmentMode: v.optional(rentalFulfillmentModeValue),
     notes: v.optional(v.string()),
-    blockTemplates: v.optional(v.array(blockTemplateValue)),
+    blockTemplates: v.optional(v.array(eventSeriesBlockTemplateValue)),
     shiftTemplates: v.optional(v.array(shiftTemplateValue)),
     positionTemplates: v.optional(v.array(eventSeriesPositionTemplateValue)),
     invoiceId: v.optional(v.id("invoices")),
@@ -387,6 +379,12 @@ const groupApplyResultValue = v.object({
   unplacedCrewCount: v.number(),
 });
 
+/**
+ * The crew time changes staff saw before applying (`eventCrewTimes.ts`). The
+ * apply is refused when it would change any others (`requireCrewTimesShown`).
+ */
+const crewTimesShownValue = v.optional(v.array(crewTimeChangeValue));
+
 /** Pull-list rows copied per day; matches the pull list's own read cap. */
 const MAX_PULL_LIST_ROWS = 500;
 
@@ -433,7 +431,8 @@ export const regenerateFutureBlocks = mutation({
     id: v.id("eventSeries"),
     scope: seriesEditScopeValue,
     fromOccurrenceIndex: v.number(),
-    blockTemplates: v.optional(v.array(blockTemplateValue)),
+    blockTemplates: v.optional(v.array(eventSeriesBlockTemplateValue)),
+    crewTimesShown: crewTimesShownValue,
   },
   returns: groupApplyResultValue.extend({ removedCrewSlotCount: v.number() }),
   handler: async (ctx, args) => {
@@ -454,6 +453,7 @@ export const regenerateFutureBlocks = mutation({
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { schedule: true },
+      crewTimesShown: args.crewTimesShown,
       now,
     });
     return { ...applied, removedCrewSlotCount };
@@ -499,7 +499,8 @@ export const regenerateFutureShifts = mutation({
     scope: seriesEditScopeValue,
     fromOccurrenceIndex: v.number(),
     shiftTemplates: v.optional(v.array(shiftTemplateValue)),
-    madeAgainstBlockTemplates: v.optional(v.array(blockTemplateValue)),
+    madeAgainstBlockTemplates: v.optional(v.array(eventSeriesBlockTemplateValue)),
+    crewTimesShown: crewTimesShownValue,
   },
   returns: groupApplyResultValue,
   handler: async (ctx, args) => {
@@ -536,6 +537,7 @@ export const regenerateFutureShifts = mutation({
       scope: args.scope,
       referenceIndex: args.fromOccurrenceIndex,
       parts: { schedule: true, crew: true },
+      crewTimesShown: args.crewTimesShown,
       now,
     });
     });
@@ -663,9 +665,10 @@ export const importPositionsFromOccurrence = mutation({
  * Legacy invoice days may be grouped first.
  *
  * Requires Arbor internal context and edit access to the source and targets.
- * Throws for missing records, recurring groups, no eligible targets, or no
- * selected content. Capture/copy limits and position validation/application
- * errors propagate. Replaces "copy this day's setup".
+ * Throws for missing records, recurring groups, no eligible targets, no
+ * selected content, or crew time changes staff have not seen. Capture/copy
+ * limits and position validation/application errors propagate. Replaces "copy
+ * this day's setup".
  */
 export const applyDaySetup = mutation({
   args: {
@@ -674,6 +677,7 @@ export const applyDaySetup = mutation({
     schedule: v.optional(v.boolean()),
     positions: v.optional(v.boolean()),
     pullList: v.optional(v.boolean()),
+    crewTimesShown: crewTimesShownValue,
   },
   returns: groupApplyResultValue.extend({
     eventIds: v.array(v.id("events")),
@@ -700,12 +704,7 @@ export const applyDaySetup = mutation({
       // would rewrite the series. Edit the templates on the series page.
       appError("DAY_SETUP_USE_SERIES_TEMPLATES", "Apply a series' setup from its templates on the series page.");
     }
-    const targets = selectDaysForSetupApply(
-      await listGroupDays(ctx, groupId),
-      args.scope,
-      sourceDay.occurrenceIndex ?? 0,
-      now,
-    ).filter((day) => day._id !== sourceDay._id);
+    const targets = await listDaySetupTargets(ctx, groupId, sourceDay, args.scope, now);
     if (targets.length === 0) {
       appError(
         "DAY_SETUP_NO_TARGETS",
@@ -770,12 +769,14 @@ export const applyDaySetup = mutation({
     const group = await requireGroup(ctx, groupId);
     const defaultHourlyRateUsd = parts.crew ? await resolveDefaultCrewHourlyRateUsd(ctx) : undefined;
     let unplacedCrewCount = 0;
+    const crewTimeChanges: CrewTimeChange[] = [];
     for (const target of targets) {
       const applied = await applyGroupTemplatesToDay(ctx, group, target, parts, {
         now,
         defaultHourlyRateUsd,
       });
       unplacedCrewCount += applied.unplacedCrewCount;
+      crewTimeChanges.push(...applied.crewTimeChanges);
       if (copyUnlinkedShifts) {
         await copyUnlinkedShiftsBetweenDays(ctx, sourceDay, target, now);
       }
@@ -787,6 +788,7 @@ export const applyDaySetup = mutation({
       }
       await ctx.db.patch(target._id, { updatedAt: now });
     }
+    await requireCrewTimesShown(ctx, crewTimeChanges, args.crewTimesShown);
     return {
       updatedCount: targets.length,
       unplacedCrewCount,
@@ -952,7 +954,7 @@ export const cancelFuture = mutation({
 });
 
 export const reattachOccurrence = mutation({
-  args: { eventId: v.id("events") },
+  args: { eventId: v.id("events"), crewTimesShown: crewTimesShownValue },
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
@@ -978,7 +980,14 @@ export const reattachOccurrence = mutation({
 
     const blockTemplates = series.blockTemplates ?? undefined;
     if (blockTemplates && blockTemplates.length > 0) {
-      await replaceScheduleBlocksFromTemplates(ctx, args.eventId, startAt, blockTemplates, now);
+      const { crewTimeChanges } = await replaceScheduleBlocksFromTemplates(
+        ctx,
+        args.eventId,
+        startAt,
+        blockTemplates,
+        now,
+      );
+      await requireCrewTimesShown(ctx, crewTimeChanges, args.crewTimesShown);
     }
 
     const shiftTemplates = series.shiftTemplates ?? undefined;
