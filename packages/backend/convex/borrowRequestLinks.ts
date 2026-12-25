@@ -1,5 +1,5 @@
 import { customAlphabet } from "nanoid";
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import {
@@ -50,6 +50,7 @@ const gearOptionValue = v.object({
   label: v.string(),
   description: v.optional(v.string()),
 });
+type GearOption = Infer<typeof gearOptionValue>;
 
 async function findLink(ctx: QueryCtx | MutationCtx, token: string) {
   return await ctx.db
@@ -62,12 +63,12 @@ async function isOpenLink(ctx: QueryCtx, token: string) {
   return (await findLink(ctx, token))?.status === "open";
 }
 
-function typeOption(type: Doc<"inventoryTypes">) {
-  return { id: type._id as string, label: `${type.name} · ${type.model}`, description: type.category };
+function typeOption(type: Doc<"inventoryTypes">): GearOption {
+  return { id: type._id, label: `${type.name} · ${type.model}`, description: type.category };
 }
 
-function packageOption(pkg: Doc<"inventoryPackages">) {
-  return { id: pkg._id as string, label: pkg.name };
+function packageOption(pkg: Doc<"inventoryPackages">): GearOption {
+  return { id: pkg._id, label: pkg.name };
 }
 
 // --- Operations team ---
