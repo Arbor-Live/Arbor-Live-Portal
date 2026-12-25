@@ -67,7 +67,7 @@ export const RecipientChip = forwardRef<HTMLSpanElement, ChipProps>(function Rec
       data-invalid={invalid || undefined}
       data-selected={selected || undefined}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1 border font-medium whitespace-nowrap transition-[box-shadow,background-color,transform] select-none",
+        "relative inline-flex max-w-full min-w-0 items-center gap-1 border font-medium whitespace-nowrap transition-[box-shadow,background-color,transform] select-none",
         size === "sm" ? "h-5 px-1.5 text-2xs" : "h-6 px-2 text-xs",
         ROLE_STYLE[role],
         invalid &&

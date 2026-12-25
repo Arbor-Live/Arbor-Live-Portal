@@ -89,8 +89,9 @@ function words(segment: string) {
  * Every recipient in a pasted or typed run, in order: `Maya Rivera
  * <maya@x.com>, sam@y.com jo@z.com` is three, and so is `sam@y.com Maya Rivera
  * <maya@x.com> jo@z.com`. The words just before a `<address>` are its name;
- * an address is never taken for part of a name, and any other word is a
- * recipient of its own.
+ * a bare address is never taken for part of a name (a quoted one is, as Gmail
+ * and Outlook write people with no name), and any other word is a recipient of
+ * its own.
  */
 export function splitRecipients(text: string): ParsedRecipient[] {
   return segments(text).flatMap((segment) => {
@@ -102,9 +103,11 @@ export function splitRecipients(text: string): ParsedRecipient[] {
     };
     for (const word of words(segment)) {
       if (word.includes("<")) {
+        // `a@x.com <a@x.com>`: the same address as its own name, once.
+        if (name.length === 0 && parts.at(-1)?.toLowerCase() === word.slice(1, -1).toLowerCase()) parts.pop();
         parts.push([...name, word].join(" "));
         name = [];
-      } else if (word.includes("@")) {
+      } else if (/^[^"@]+@/.test(word)) {
         flushName();
         parts.push(word);
       } else {

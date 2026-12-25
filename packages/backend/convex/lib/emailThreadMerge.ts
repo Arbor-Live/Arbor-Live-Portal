@@ -7,6 +7,7 @@ import {
   type BookingRefs,
   bookingDocCache,
   getOrCreateThreadForRefs,
+  requestOfQuote,
   resolveBookingRefs,
   threadBookingRef,
 } from "./emailThreads";
@@ -27,23 +28,59 @@ const MOVE_BATCH = 100;
 /** Read marks per thread: one per staff member who opened it. */
 const READ_MARK_LIMIT = 200;
 
+type ThreadOwner = { requestId?: Id<"eventRequests">; invoiceId?: Id<"invoices"> };
+
 /**
- * Whether `thread` can be this booking's. A thread stores the request and
- * quote it was made for; one that names a different request (or, with no
- * request on either side, a different quote) is another booking's, even if it
- * shares an event: that event was moved between quotes after the thread began.
+ * Whose conversation a thread is: its request (its own, or its quote's) and its
+ * quote. Deleted records are left out, so a thread outlives the quote it began
+ * on and joins the one that replaced it.
  */
-export function threadBelongsToBooking(thread: Doc<"emailThreads">, refs: BookingRefs) {
-  if (thread.requestId && refs.requestId) return thread.requestId === refs.requestId;
-  if (thread.requestId && !refs.requestId) return false;
-  if (thread.invoiceId && refs.invoiceId) return thread.invoiceId === refs.invoiceId;
+async function threadOwner(
+  ctx: QueryCtx | MutationCtx,
+  thread: Doc<"emailThreads">,
+  cache: BookingDocCache,
+): Promise<ThreadOwner> {
+  const request = thread.requestId ? await cache.get(thread.requestId) : null;
+  const invoice = thread.invoiceId ? await cache.get(thread.invoiceId) : null;
+  return {
+    requestId: request?._id ?? (invoice ? await requestOfQuote(ctx, invoice) : undefined),
+    invoiceId: invoice?._id,
+  };
+}
+
+/**
+ * Two owners are one booking unless they name different requests or, where one
+ * has no request, different quotes. Two quotes of one request are one booking.
+ * An event is no proof either way: it can move from one booking to another.
+ */
+function sameBooking(a: ThreadOwner, b: ThreadOwner) {
+  if (a.requestId && b.requestId) return a.requestId === b.requestId;
+  if (a.invoiceId && b.invoiceId) return a.invoiceId === b.invoiceId;
   return true;
+}
+
+/** The threads among `candidates` that are this booking's, not one that only shares an event. */
+export async function threadsOfBooking(
+  ctx: QueryCtx | MutationCtx,
+  candidates: Doc<"emailThreads">[],
+  refs: BookingRefs,
+  cache: BookingDocCache,
+): Promise<Doc<"emailThreads">[]> {
+  const kept: Doc<"emailThreads">[] = [];
+  for (const thread of candidates) {
+    const owner = await threadOwner(ctx, thread, cache);
+    // A live request the booking doesn't have, and no quote in common: someone else's.
+    const foreignRequest =
+      owner.requestId !== undefined && !refs.requestId && owner.invoiceId !== refs.invoiceId;
+    if (!foreignRequest && sameBooking(owner, refs)) kept.push(thread);
+  }
+  return kept;
 }
 
 /**
  * Every thread on the booking `refs` resolves to: the request's, the quote's,
  * and those of each event on either of them, minus other bookings' threads
- * that only share an event (`threadBelongsToBooking`).
+ * that only share an event (`threadsOfBooking`).
  */
 export async function findBookingThreads(
   ctx: QueryCtx | MutationCtx,
@@ -100,38 +137,24 @@ export async function findBookingThreads(
     );
   }
 
-  return [...found.values()].filter((thread) => threadBelongsToBooking(thread, refs));
+  return await threadsOfBooking(ctx, [...found.values()], refs, cache);
 }
 
 /**
- * Whether two threads can be one conversation: neither names a request or a
- * quote the other contradicts. Two threads on different quotes stay apart even
- * when an event links them (it moved between bookings), so one client's mail
- * is never folded into another's.
- */
-export function threadsCompatible(a: Doc<"emailThreads">, b: Doc<"emailThreads">) {
-  if (a.requestId && b.requestId && a.requestId !== b.requestId) return false;
-  if (a.invoiceId && b.invoiceId && a.invoiceId !== b.invoiceId) return false;
-  return true;
-}
-
-/**
- * The thread the others merge into: the one `findThreadForBooking` would pick
- * (the request's, then the quote's, then the event's), oldest first, so a
- * booking's thread id never changes under a page that already shows it.
+ * The booking's thread among its `threads`: the request's, then the quote's,
+ * then the event's, oldest first, so a booking's thread id never changes under
+ * a page that already shows it. Everything that looks up or merges a booking's
+ * threads picks with this, so pages and sends agree.
  */
 export function primaryThread(
   threads: Doc<"emailThreads">[],
   refs: BookingRefs,
 ): Doc<"emailThreads"> | undefined {
-  const rank = (thread: Doc<"emailThreads">) =>
-    refs.requestId && thread.requestId === refs.requestId
-      ? 0
-      : refs.invoiceId && thread.invoiceId === refs.invoiceId
-        ? 1
-        : refs.eventId && thread.eventId === refs.eventId
-          ? 2
-          : 3;
+  const rank = (thread: Doc<"emailThreads">) => {
+    if (refs.requestId && thread.requestId === refs.requestId) return 0;
+    if (refs.invoiceId && thread.invoiceId === refs.invoiceId) return 1;
+    return refs.eventId && thread.eventId === refs.eventId ? 2 : 3;
+  };
   // A thread already emptying into another never becomes the one others join.
   const settled = threads.filter((thread) => !thread.mergingIntoId);
   return [...(settled.length > 0 ? settled : threads)].sort(
@@ -140,10 +163,11 @@ export function primaryThread(
 }
 
 /**
- * Merge every other compatible thread of the booking into `into` and return it
- * as it now stands. Messages, booking emails (sent, queued and failed) and read
- * marks move; the emptied threads are deleted. A thread too big for one
- * mutation finishes in a scheduled follow-up.
+ * Merge the booking's `others` into `into` and return it as it now stands.
+ * `others` comes from `findBookingThreads`, which leaves out other bookings'
+ * threads. Messages, booking emails (sent, queued and failed) and read marks
+ * move; the emptied threads are deleted. A thread too big for one mutation
+ * finishes in a scheduled follow-up.
  */
 export async function mergeThreadsInto(
   ctx: MutationCtx,
@@ -152,7 +176,7 @@ export async function mergeThreadsInto(
 ): Promise<Doc<"emailThreads">> {
   let current = into;
   for (const from of others) {
-    if (from._id === current._id || !threadsCompatible(from, current)) continue;
+    if (from._id === current._id) continue;
     await moveThread(ctx, from, current);
     current = (await ctx.db.get(current._id)) ?? current;
   }

@@ -133,8 +133,9 @@ export function Inbox() {
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   useNow(60_000);
-  // Coarse on purpose: it only decides which of a sender's bookings count as coming up.
-  const unmatchedNow = useNow(15 * 60_000);
+  // Fixed for the visit: it only decides which of a sender's bookings count as coming up, and a
+  // new value would reload the list under someone typing a booking number.
+  const [unmatchedNow] = useState(() => Math.floor(Date.now() / 900_000) * 900_000);
 
   const list = useQuery(api.emailInbox.listThreads, {});
   const unmatched = useQuery(api.emailInbox.listUnmatched, { now: unmatchedNow });
@@ -290,7 +291,14 @@ export function Inbox() {
             view={view}
             counts={counts}
             attention={{ needs_reply: true, unmatched: true }}
-            onChange={(next) => setParams({ view: next === "all" ? null : next, email: null, thread: null })}
+            // Switching between conversation views keeps the open one; Unmatched has its own pane.
+            onChange={(next) =>
+              setParams({
+                view: next === "all" ? null : next,
+                email: null,
+                ...(next === "unmatched" ? { thread: null } : {}),
+              })
+            }
           />
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="inbox-list">

@@ -9350,7 +9350,11 @@ export const seedEmailInbox = mutation({
       createdAt: now - 60 * 60_000,
     });
 
-    // Lena has two bookings coming up, so her email is offered for both, not filed.
+    // Lena has two bookings coming up, so that email is offered for both, not filed. The
+    // address is per label: a retried spec must not see the bookings of the run before.
+    const lenaSlug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const lenaEmail = lenaSlug ? `lena.park.${lenaSlug}@stanford.edu` : "lena.park@stanford.edu";
+    const lenaRequestIds: Id<"eventRequests">[] = [];
     for (const [name, date] of [
       [`A Cappella Showcase${label}`, "March 3"],
       [`Spring Choir Concert${label}`, "April 12"],
@@ -9359,15 +9363,16 @@ export const seedEmailInbox = mutation({
       await ctx.db.patch(request.requestId, {
         firstName: "Lena",
         lastName: "Park",
-        email: "lena.park@stanford.edu",
+        email: lenaEmail,
         eventDateText: date,
       });
+      lenaRequestIds.push(request.requestId);
     }
 
     const unmatchedIds: Id<"emailMessages">[] = [];
     for (const [index, unmatched] of [
       {
-        fromEmail: "lena.park@stanford.edu",
+        fromEmail: lenaEmail,
         fromName: "Lena Park",
         subject: `Sound for our a cappella showcase?${label}`,
         body: "Hi! Found this address on an old flyer. We have a showcase on March 3 in Dinkelspiel. Can Arbor Live do sound? Our request number is ALREQ-",
@@ -9396,7 +9401,7 @@ export const seedEmailInbox = mutation({
     }
 
     return {
-      requestIds: [gala.requestId, openMic.requestId, formal.requestId],
+      requestIds: [gala.requestId, openMic.requestId, formal.requestId, ...lenaRequestIds],
       requestNumbers: [gala.requestNumber, openMic.requestNumber, formal.requestNumber],
       threadIds: [galaThread, openMicThread, formalThread],
       unmatchedIds,

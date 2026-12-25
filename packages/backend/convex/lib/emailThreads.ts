@@ -7,7 +7,7 @@ import {
   findBookingThreads,
   mergeThreadsInto,
   primaryThread,
-  threadBelongsToBooking,
+  threadsOfBooking,
 } from "./emailThreadMerge";
 
 /**
@@ -59,6 +59,43 @@ export function bookingDocCache(ctx: QueryCtx | MutationCtx, loaded: LoadedBooki
 }
 
 export type BookingDocCache = ReturnType<typeof bookingDocCache>;
+
+/** The request a quote was made for, whichever side holds the link. */
+export async function requestOfQuote(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices">,
+): Promise<Id<"eventRequests"> | undefined> {
+  if (invoice.sourceEventRequestId) return invoice.sourceEventRequestId;
+  const request = await ctx.db
+    .query("eventRequests")
+    .withIndex("by_linkedInvoiceId", (q) => q.eq("linkedInvoiceId", invoice._id))
+    .first();
+  return request?._id;
+}
+
+/**
+ * Whether `invoiceId` is another client's quote than `requestId`'s booking. An
+ * event keeps naming the request it came from after staff move it onto another
+ * quote, so the event alone doesn't join the two: when the request has a quote
+ * of its own, they are one booking only if both name the same client.
+ */
+async function isAnotherClientsQuote(
+  ctx: QueryCtx | MutationCtx,
+  requestId: Id<"eventRequests">,
+  invoiceId: Id<"invoices">,
+  cache: BookingDocCache,
+) {
+  const [request, invoice] = [await cache.get(requestId), await cache.get(invoiceId)];
+  if (!request || !invoice || (await requestOfQuote(ctx, invoice)) === requestId) return false;
+  const ownQuote = request.linkedInvoiceId
+    ? await cache.get(request.linkedInvoiceId)
+    : await ctx.db
+        .query("invoices")
+        .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", requestId))
+        .first();
+  if (!ownQuote || ownQuote.status === "void" || ownQuote._id === invoiceId) return false;
+  return request.email.trim().toLowerCase() !== invoice.clientEmail?.trim().toLowerCase();
+}
 
 /**
  * Every known `{requestId, invoiceId, eventId}` for the booking `ref` belongs
@@ -126,7 +163,13 @@ export async function resolveBookingRefs(
     if (refs.eventId) {
       const event = await cache.get(refs.eventId);
       refs.invoiceId ??= event?.invoiceId;
-      refs.requestId ??= event?.sourceEventRequestId;
+      const source = event?.sourceEventRequestId;
+      if (!refs.requestId && source) {
+        const foreign =
+          refs.invoiceId !== undefined &&
+          (await isAnotherClientsQuote(ctx, source, refs.invoiceId, cache));
+        if (!foreign) refs.requestId = source;
+      }
     }
 
     if (before === `${refs.requestId}|${refs.invoiceId}|${refs.eventId}`) break;
@@ -136,50 +179,45 @@ export async function resolveBookingRefs(
 }
 
 /**
- * The first thread matching any known id: request, then invoice, then event,
- * skipping other bookings' threads (`threadBelongsToBooking`) and threads that
- * are emptying into another one.
+ * The booking's thread, looked up by any id it is known by. Other bookings'
+ * threads (`threadsOfBooking`) and threads emptying into another are skipped.
  */
 export async function findThreadForBooking(
   ctx: QueryCtx | MutationCtx,
   refs: BookingRefs,
+  cache: BookingDocCache = bookingDocCache(ctx),
 ): Promise<Doc<"emailThreads"> | null> {
   const { requestId, invoiceId, eventId } = refs;
-  const pick = (threads: Doc<"emailThreads">[]) =>
-    threads.find((thread) => !thread.mergingIntoId && threadBelongsToBooking(thread, refs)) ?? null;
-  if (requestId) {
-    const thread = pick(
-      await ctx.db
-        .query("emailThreads")
-        .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
-        .take(LOOKUP_LIMIT),
-    );
-    if (thread) return thread;
+  const lookups = await Promise.all([
+    requestId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_requestId", (q) => q.eq("requestId", requestId))
+          .take(LOOKUP_LIMIT)
+      : [],
+    invoiceId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+          .take(LOOKUP_LIMIT)
+      : [],
+    eventId
+      ? ctx.db
+          .query("emailThreads")
+          .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+          .take(LOOKUP_LIMIT)
+      : [],
+  ]);
+  const candidates = new Map<Id<"emailThreads">, Doc<"emailThreads">>();
+  for (const thread of lookups.flat()) {
+    if (!thread.mergingIntoId) candidates.set(thread._id, thread);
   }
-  if (invoiceId) {
-    const thread = pick(
-      await ctx.db
-        .query("emailThreads")
-        .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
-        .take(LOOKUP_LIMIT),
-    );
-    if (thread) return thread;
-  }
-  if (eventId) {
-    // An event moved off another booking's quote still names that booking's thread.
-    const thread = pick(
-      await ctx.db
-        .query("emailThreads")
-        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-        .take(LOOKUP_LIMIT),
-    );
-    if (thread) return thread;
-  }
-  return null;
+  const threads = await threadsOfBooking(ctx, [...candidates.values()], refs, cache);
+  return primaryThread(threads, refs) ?? null;
 }
 
 /**
- * The thread's ids, with the gaps filled from `refs`. A stored invoice or event
+ * The thread's ids, with the gaps filled from `refs`. A stored record
  * is replaced only when it was deleted and the booking resolves to another one.
  * A live one stays, since change requests from the thread file against the
  * thread's quote.
@@ -189,12 +227,12 @@ async function currentThreadRefs(
   refs: BookingRefs,
   cache: BookingDocCache,
 ): Promise<BookingRefs> {
-  async function pick<T extends "invoices" | "events">(stored?: Id<T>, resolved?: Id<T>) {
+  async function pick<T extends BookingTable>(stored?: Id<T>, resolved?: Id<T>) {
     if (!stored || !resolved || stored === resolved) return stored ?? resolved;
     return (await cache.get(stored)) ? stored : resolved;
   }
   return {
-    requestId: thread?.requestId ?? refs.requestId,
+    requestId: await pick(thread?.requestId, refs.requestId),
     invoiceId: await pick(thread?.invoiceId, refs.invoiceId),
     eventId: await pick(thread?.eventId, refs.eventId),
   };

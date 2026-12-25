@@ -344,6 +344,11 @@ export function RecipientInput({
               setSelected(null);
               setDismissed(false);
               setHighlight(0);
+              // Mid-composition text (IME, dead keys) isn't final: nothing commits until it is.
+              if ((event.nativeEvent as InputEvent).isComposing) {
+                onDraftChange(event.target.value);
+                return;
+              }
               const { committed, draft: rest } = commitTyped(event.target.value);
               add(committed);
               onDraftChange(rest);

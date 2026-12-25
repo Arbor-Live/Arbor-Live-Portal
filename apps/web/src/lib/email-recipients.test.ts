@@ -75,6 +75,13 @@ describe("splitRecipients", () => {
     ]);
   });
 
+  it("reads an address used as its own name as one person", () => {
+    for (const text of ['"maya@x.com" <maya@x.com>', "maya@x.com <maya@x.com>"]) {
+      const parsed = splitRecipients(text);
+      expect(parsed.map(({ email, valid }) => ({ email, valid }))).toEqual([{ email: "maya@x.com", valid: true }]);
+    }
+  });
+
   it("marks the invalid ones without dropping them", () => {
     expect(splitRecipients("ok@x.com, nope").map((r) => r.valid)).toEqual([true, false]);
   });

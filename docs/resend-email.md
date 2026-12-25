@@ -159,9 +159,11 @@ from there (see [Staff replies](#staff-replies)).
   already had
   ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
   messages and booking emails (sent, queued and failed) move, and the emptied
-  thread is deleted. Threads that name different requests, or different quotes,
-  never merge, even when an event links them: that event moved between
-  bookings, and each client keeps their own conversation. A read mark survives
+  thread is deleted. Threads of different requests, or of
+  quotes with no request in common, never merge, even when an event links them.
+  An event moved onto another client's quote stops tying that quote to its
+  original request (`resolveBookingRefs`), so each client keeps their own
+  conversation and replies. A read mark survives
   only for someone who had read both threads (the earlier one wins), so mail
   they never saw shows as new. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the

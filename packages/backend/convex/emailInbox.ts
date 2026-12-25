@@ -52,8 +52,10 @@ async function loadThreadDocs(ctx: QueryCtx, thread: Doc<"emailThreads">): Promi
   ]);
   const invoiceId = thread.invoiceId ?? request?.linkedInvoiceId ?? event?.invoiceId;
   const invoice = invoiceId ? await ctx.db.get(invoiceId) : null;
-  // A thread that began on the quote or event still belongs to the request behind them.
-  const requestId = request ? undefined : (invoice?.sourceEventRequestId ?? event?.sourceEventRequestId);
+  // A thread that began on the quote or event still belongs to the request behind them. The
+  // quote decides: an event moved onto another client's quote still names its first request.
+  const behind = invoice ? invoice.sourceEventRequestId : event?.sourceEventRequestId;
+  const requestId = request ? undefined : behind;
   return { request: requestId ? await ctx.db.get(requestId) : request, invoice, event };
 }
 

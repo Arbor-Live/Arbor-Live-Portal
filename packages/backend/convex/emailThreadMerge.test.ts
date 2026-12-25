@@ -174,6 +174,64 @@ describe("merging a booking's email threads", () => {
     expect(viewB.messages.map((message) => message.fromEmail)).toEqual(["kim@other.test", "kim@other.test"]);
   });
 
+  it("opens each client's own conversation when a converted event moved to another client's quote", async () => {
+    const t = makeTest();
+    const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
+    const quoteA = await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA", sourceEventRequestId: requestId });
+    const quoteB = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB", clientEmail: "kim@other.test" });
+    const eventId = await seedEvent(t, { invoiceId: quoteA, sourceEventRequestId: requestId });
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alreq-aaaaaaa@arbor.st"] }));
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ fromEmail: "kim@other.test", to: ["alinv-bbbbbbb@arbor.st"] }),
+    );
+    await linkEventToQuote(t, eventId, quoteB);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId }));
+
+    const { as } = await opsViewer(t);
+    const senders = async (args: { requestId: typeof requestId } | { invoiceId: typeof quoteB }) =>
+      (await as.query(api.emailThreads.getForRecord, args)).messages.map((message) => message.fromEmail);
+    expect(await senders({ requestId })).toEqual(["maya@client.test"]);
+    expect(await senders({ invoiceId: quoteB })).toEqual(["kim@other.test"]);
+    // The reply on B's quote goes to B's client, not the one the event came from.
+    const viewB = await as.query(api.emailThreads.getForRecord, { invoiceId: quoteB });
+    expect(viewB.clientEmail).toBe("kim@other.test");
+    const { threads } = await as.query(api.emailInbox.listThreads, {});
+    expect(threads.map((row) => row.reference).sort()).toEqual(["ALINV-BBBBBBB", "ALREQ-AAAAAAA"]);
+  });
+
+  it("merges the threads of two quotes made for one request", async () => {
+    const t = makeTest();
+    const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
+    await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA", sourceEventRequestId: requestId });
+    const second = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alreq-aaaaaaa@arbor.st"] }));
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-bbbbbbb@arbor.st"] }));
+    await t.run((ctx) => ctx.db.patch(second, { sourceEventRequestId: requestId }));
+    await t.run((ctx) => mergeBookingThreads(ctx, { invoiceId: second }));
+
+    expect(await t.run((ctx) => ctx.db.query("emailThreads").collect())).toEqual([
+      expect.objectContaining({ requestId, messageCount: 2 }),
+    ]);
+  });
+
+  it("keeps the conversation when its request or quote is deleted", async () => {
+    const t = makeTest();
+    const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
+    const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA", sourceEventRequestId: requestId });
+    const eventId = await seedEvent(t, { invoiceId, sourceEventRequestId: requestId });
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alreq-aaaaaaa@arbor.st"] }));
+    const replacement = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
+    await t.run(async (ctx) => {
+      await ctx.db.delete(requestId);
+      await ctx.db.delete(invoiceId);
+      await ctx.db.patch(eventId, { invoiceId: replacement, sourceEventRequestId: undefined });
+    });
+
+    const { as } = await opsViewer(t);
+    expect((await as.query(api.emailThreads.getForRecord, { eventId })).messages).toHaveLength(1);
+  });
+
   it("teaches an event's thread its quote when the event joins one", async () => {
     const t = makeTest();
     const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB" });
