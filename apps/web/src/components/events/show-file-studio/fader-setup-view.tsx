@@ -293,13 +293,19 @@ export function FaderSetupView({
       {offFader.length > 0 ? (
         <div className="border border-dashed px-4 py-3 text-sm" data-testid="faders-off">
           <p className="mb-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Not on a fader of their own · {offFader.length} · <Term id="dca">what&apos;s a DCA?</Term>
+            Not on a fader of their own · {offFader.length}
           </p>
           <ul className="space-y-0.5 text-xs text-muted-foreground">
             {offFader.map(({ port, via }) => (
               <li key={port.rowKey}>
                 <span className="text-foreground">{port.label}</span> (ch {port.strip}) —{" "}
-                {via ? `ridden from the ${via} DCA` : "only on the desk's channel layers"}
+                {via ? (
+                  <>
+                    ridden from the {via} <Term id="dca">DCA</Term>
+                  </>
+                ) : (
+                  "only on the desk's channel layers"
+                )}
               </li>
             ))}
           </ul>
