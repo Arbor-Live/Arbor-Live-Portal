@@ -74,7 +74,6 @@ export function useDebouncedAutosave<V>({
     [schedule],
   );
 
-  /** Drop a row's unsaved edit, e.g. because the row is being removed. */
   const discard = useCallback((id: string) => {
     if (!(id in draftRef.current)) return;
     const next = { ...draftRef.current };

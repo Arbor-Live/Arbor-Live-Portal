@@ -65,7 +65,6 @@ function plural(count: number, noun: string) {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** Every bulk chore on the items list: one await each, one toast, an Undo on whatever changed. */
 export function useBulkInventoryActions(
   parentOf: (id: Id<"inventoryItems">) => Id<"inventoryItems"> | undefined = () => undefined,
 ) {

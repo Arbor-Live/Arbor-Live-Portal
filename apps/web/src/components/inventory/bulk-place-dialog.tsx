@@ -16,7 +16,6 @@ import { SearchableSelect, type SearchableSelectOption } from "./searchable-sele
 
 export type BulkPlaceKind = "location" | "container";
 
-/** Pick where the selected units go: a storage location or a container. */
 export function BulkPlaceDialog({
   kind,
   count,

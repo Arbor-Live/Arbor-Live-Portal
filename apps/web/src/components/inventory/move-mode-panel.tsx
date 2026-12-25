@@ -21,11 +21,7 @@ type MovedEntry = {
   undone: boolean;
 };
 
-/**
- * Move mode: pick a storage location, then scan units one after another and
- * each lands there. The list below is the running tally, and every line can
- * be undone, so a wrong scan costs one tap.
- */
+/** Move mode: scan units one after another into a chosen location; every line can be undone. */
 export function MoveModePanel({
   locations,
   onClose,

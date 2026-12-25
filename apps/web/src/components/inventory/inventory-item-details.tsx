@@ -59,7 +59,6 @@ type InventoryItemDetailsProps = {
   assetIdInputRef?: Ref<HTMLInputElement>;
   serialInputRef?: Ref<HTMLInputElement>;
   autoFocusAssetId?: boolean;
-  /** A free tag to offer under the Asset ID field while it is empty. */
   assetIdSuggestion?: { assetId: string; label: string };
   /** When set, renders the testid-wrapped fields the item editor's e2e relies on. */
   testIdPrefix?: string;

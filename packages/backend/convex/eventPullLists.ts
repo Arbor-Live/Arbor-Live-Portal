@@ -482,9 +482,7 @@ function scaffoldKey(row: {
 export type ScaffoldPreview = {
   /** Invoice-sourced lines that "Load from invoice" deletes and rebuilds. */
   replaced: number;
-  /** Lines staff added by hand; they stay. */
   kept: number;
-  /** Lines the invoice will put on the list. */
   added: number;
   /** Replaced lines whose quantity was changed from what the invoice says; it goes back to the invoice's. */
   quantityReset: number;

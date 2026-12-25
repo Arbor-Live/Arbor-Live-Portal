@@ -35,7 +35,6 @@ test.describe("pull list editor", () => {
       .first();
     await editorRow.locator("input").fill("4");
 
-    // Quantities save themselves a moment after the last change.
     await expect(page.getByTestId("pull-list-save-state")).toHaveText("Saved", { timeout: 20_000 });
     await expect(page.getByRole("button", { name: "Save pull list" })).toHaveCount(0);
 
