@@ -799,7 +799,8 @@ Update `YEARS` there when the Registrar publishes new dates.
   Staff see these as **Not sent / Sent / Void**; "Finalize" is only the billing
   step after the event (see "Estimate → final invoice").
   Voided invoices are hidden from the default Active list filter. Staff can void
-  from the invoice list or editor (e.g. cancelled events).
+  from the invoice list or editor (e.g. cancelled events). A void quote
+  remembers what it was (`statusBeforeVoid`) and unvoid puts it back there.
 - **Sending a quote.** Every quote has one first send, and one sent state.
   - **Send quote to client** (`markReadyForClientReview`) works for both kinds.
     A booking-request quote goes on the request portal; any other quote is
@@ -824,10 +825,14 @@ Update `YEARS` there when the Registrar publishes new dates.
     their PDF show the newest version sent, the client sees "we're updating
     this quote" and can't approve (`QUOTE_UPDATE_PENDING`), and the editor says
     which version they still see. With nothing waiting, the saved quote is
-    served as it stands. An artist line's label and estimate note follow the
-    lineup, so booking an act shows right away and never blocks approval. Once
-    approved the quote is served live, since every change then needs an
-    approval decision. Versions recorded before this hold amounts only, so
+    served as it stands. Booking an act renames its artist line from the
+    lineup (`syncInvoiceLineForSlot`); the sent version takes the new name too
+    (`renameArtistLineInSentCopy`), so that shows right away and never blocks
+    approval, while a staff edit to the same line still waits for a send. A
+    package line is compared by what its note is made of (`detailKey`), not
+    its wording, so renaming an inventory type changes nothing. Once approved
+    the quote is served live, since every change then needs an approval
+    decision. Versions recorded before this hold amounts only, so
     those quotes are served live until their next send.
   - **Withdraw** (`withdrawFromClientReview`, either kind, or picking "Not
     sent" in the status pill) asks first: the client loses access until the
@@ -837,8 +842,9 @@ Update `YEARS` there when the Registrar publishes new dates.
     Settings, "Default on new quotes"). New quotes start with the active
     defaults: booking-request drafts and series drafts on the server
     (`defaultTermsIds`), blank quotes in the editor. A booking-request quote
-    needs terms to be sent: one with none picked goes out with the defaults,
-    and is refused only when no template is marked default. The editor lists
+    needs terms to be sent: one with none stored goes out with the terms
+    ticked in the editor (a quote with no line to bill can't be saved), else
+    the defaults, and is refused only when there are neither. The editor lists
     the missing terms next to Send, with a one-click "Use default terms".
   Default due date is first linked event start (Day 1) + 30 days; staff can
   override, then resync.

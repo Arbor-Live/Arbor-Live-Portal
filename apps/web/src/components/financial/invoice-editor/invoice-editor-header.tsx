@@ -219,7 +219,13 @@ export function InvoiceEditorHeader({
         const saved = await draft.persistDraft();
         if (!saved) throw new Error("Save the quote before sending.");
       }
-      await markReadyForClientReview({ id: activeInvoiceId, clientMessage, ...sendAs });
+      await markReadyForClientReview({
+        id: activeInvoiceId,
+        clientMessage,
+        ...sendAs,
+        // A quote with no line to bill can't be saved, so its ticked terms go with the send.
+        ...(isRequestLinked && fields.termsIds.length > 0 ? { termsIds: fields.termsIds } : {}),
+      });
       notify.success(
         isRequestLinked
           ? "Quote emailed to the client and marked ready on the request portal."

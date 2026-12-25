@@ -764,6 +764,8 @@ export default defineSchema({
      * were recorded. Settling the bill after the event is `billingFinalizedAt`.
      */
     status: invoiceStatusValue,
+    /** What a void quote was before, so restoring it puts it back there. */
+    statusBeforeVoid: v.optional(v.union(v.literal("draft"), v.literal("finalized"))),
     issueDate: v.string(),
     dueDate: v.optional(v.string()),
     managerUserId: v.string(),
@@ -896,6 +898,12 @@ export default defineSchema({
         memberCount: v.optional(v.number()),
         performanceHours: v.optional(v.number()),
         crewSource: v.optional(v.literal("manual")),
+        /**
+         * What a package line's printed note is made of (its original rate,
+         * the exclusion discount, the excluded type ids). Compared in place
+         * of the note, whose wording follows inventory names. Staff only.
+         */
+        detailKey: v.optional(v.string()),
       }),
     ),
     /**

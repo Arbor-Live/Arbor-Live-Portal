@@ -3,6 +3,7 @@ import type { Doc } from "../_generated/dataModel";
 type SendFields = Pick<
   Doc<"invoices">,
   | "status"
+  | "statusBeforeVoid"
   | "clientReviewReadyAt"
   | "sourceEventRequestId"
   | "publicQuoteOpenCount"
@@ -20,12 +21,15 @@ type SendFields = Pick<
  * count as sent once published (`finalized`), approved, or once their link
  * was opened, so links clients already hold keep working. For those the time
  * is the best one on record, good for ordering only.
+ *
+ * A void quote answers for the state it would be restored to.
  */
 export function quoteSentAt(invoice: SendFields): number | null {
   if (invoice.clientReviewReadyAt) return invoice.clientReviewReadyAt;
   if (invoice.sourceEventRequestId) return null;
+  const status = invoice.status === "void" ? invoice.statusBeforeVoid : invoice.status;
   if (
-    invoice.status === "finalized" ||
+    status === "finalized" ||
     invoice.approvedAt !== undefined ||
     (invoice.publicQuoteOpenCount ?? 0) > 0
   ) {

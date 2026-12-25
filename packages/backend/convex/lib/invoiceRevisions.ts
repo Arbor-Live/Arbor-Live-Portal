@@ -29,6 +29,19 @@ export function resolveInvoiceTermsIds(
   return [];
 }
 
+/**
+ * What a package line's printed note is made of, as a stable key: the note
+ * itself names inventory types, so its wording changes when a type is renamed.
+ */
+function packageDetailKey(row: Doc<"invoiceLineItems">) {
+  if (row.section !== "equipment_package") return undefined;
+  const excluded = [...(row.excludedTypeIds ?? [])].sort();
+  if (row.packageOriginalRateUsd == null && row.packageExclusionDiscountUsd == null && excluded.length === 0) {
+    return undefined;
+  }
+  return JSON.stringify([row.packageOriginalRateUsd ?? null, row.packageExclusionDiscountUsd ?? null, excluded]);
+}
+
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
 }
@@ -105,6 +118,7 @@ export async function snapshotInvoice(
         memberCount: line.memberCount,
         performanceHours: line.performanceHours,
         crewSource: line.crewSource,
+        detailKey: packageDetailKey(rows[index]!),
       }),
     ),
     terms: withoutUndefined({

@@ -1,4 +1,4 @@
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { latestClientFacingRevision, snapshotInvoice, type ClientCopySnapshot } from "./invoiceRevisions";
 
@@ -29,22 +29,22 @@ async function loadSentCopy(
 
 /**
  * What staff decide and a client would compare: the lines, the money, the
- * terms and the notes. Two things on an artist line follow the lineup, not a
- * quote edit, and are left out: its label (booking an act renames the line)
- * and its estimate note (gone once a performer is booked).
+ * terms and the notes. The printed detail note is left out: on an artist line
+ * it follows the lineup (the estimate note goes once a performer is booked),
+ * and on a package line it names inventory types, so `detailKey` stands in.
  */
 function contentSignature(copy: ClientCopySnapshot) {
   return JSON.stringify({
     lines: copy.lines.map((line) => [
       line.section,
-      line.section === "artist" ? null : line.label,
+      line.label,
       line.quantity,
       line.quantityDetail ?? null,
       line.rateUsd,
       line.amountUsd,
       line.provider ?? null,
       line.notes ?? null,
-      line.section === "artist" ? null : (line.detailNote ?? null),
+      line.detailKey ?? null,
     ]),
     totals: [copy.subtotalUsd, copy.discountAmountUsd, copy.totalUsd],
     terms: [copy.terms.ids, copy.terms.additionalMarkdown ?? null],
@@ -53,11 +53,36 @@ function contentSignature(copy: ClientCopySnapshot) {
 }
 
 /**
+ * The lineup renamed an artist line: an act was booked on its position, or
+ * left it. That is not a quote edit, so the version the client was sent takes
+ * the new name too and the rename never reads as an unsent change. Skipped
+ * when that version has no single artist line by the old name (the line was
+ * edited since, or two lines share the name): the rename then waits for the
+ * next send like any other change.
+ */
+export async function renameArtistLineInSentCopy(
+  ctx: MutationCtx,
+  invoiceId: Id<"invoices">,
+  fromLabel: string,
+  toLabel: string,
+) {
+  if (fromLabel === toLabel) return;
+  const invoice = await ctx.db.get(invoiceId);
+  if (!invoice || (invoice.clientApprovalStatus ?? "pending") === "approved") return;
+  const revision = await latestClientFacingRevision(ctx, invoiceId);
+  if (!revision?.terms) return;
+  const named = revision.lines.filter((line) => line.section === "artist" && line.label === fromLabel);
+  if (named.length !== 1) return;
+  await ctx.db.patch(revision._id, {
+    lines: revision.lines.map((line) => (line === named[0] ? { ...line, label: toLabel } : line)),
+  });
+}
+
+/**
  * The quote as the client sees it. Before they approve, edits staff save stay
  * private until the next send: while such edits wait (`updatePending`), the
  * client is shown the last version sent. With nothing waiting the saved quote
- * is what they were sent, so it is served as it stands and lineup changes
- * (an act booked on an artist line) show without a resend. `sentNumber` is
+ * is what they were sent, so it is served as it stands. `sentNumber` is
  * the version they were last sent, or null when that predates full copies and
  * the quote is always served live.
  */

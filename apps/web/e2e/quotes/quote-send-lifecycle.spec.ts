@@ -220,6 +220,13 @@ test.describe("quote send lifecycle", () => {
       );
       expect(sent.status).toBe("finalized");
       await expect(statusPill(page, "Sent")).toBeVisible({ timeout: 25_000 });
+      // The terms ticked in the editor are the ones the quote went out with.
+      const terms = await pollConvex<{ termsIds: string[] }>(
+        "e2eHelpers:getInvoiceTermsState",
+        { invoiceId: seeded.invoiceId },
+        (row) => (row?.termsIds.length ?? 0) > 0,
+      );
+      expect(terms.termsIds).toHaveLength(1);
     } finally {
       runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: [] });
     }

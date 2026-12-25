@@ -2247,15 +2247,7 @@ export const voidInvoice = mutation({
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status === "void") appError("INVOICE_ALREADY_VOID", "Invoice is already void.");
     const now = Date.now();
-    // A quote shared before sends were recorded may read as sent only through
-    // its status. Record that send now, so restoring the quote restores the client's link.
-    const sentAt = quoteSentAt(invoice);
-    const sentOnlyByStatus = sentAt !== null && quoteSentAt({ ...invoice, status: "draft" }) === null;
-    await ctx.db.patch(args.id, {
-      status: "void",
-      ...(sentOnlyByStatus ? { clientReviewReadyAt: sentAt } : {}),
-      updatedAt: now,
-    });
+    await ctx.db.patch(args.id, { status: "void", statusBeforeVoid: invoice.status, updatedAt: now });
     const voided = await ctx.db.get(args.id);
     if (voided) {
       await syncBookingRequestStatusFromInvoice(ctx, voided, { at: now });
@@ -2275,16 +2267,18 @@ export const unvoidInvoice = mutation({
     const invoice = await ctx.db.get(args.id);
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status !== "void") appError("INVOICE_NOT_VOID", "Invoice is not void.");
-    // Restore a quote the client has, or approved work, to finalized; otherwise back to draft.
+    // Back to what it was. A quote voided before that was recorded goes to
+    // finalized when the client has it or it is approved work, else to draft.
     const nextStatus =
-      quoteSentAt(invoice) !== null ||
+      invoice.statusBeforeVoid ??
+      (quoteSentAt(invoice) !== null ||
       invoice.approvedAt ||
       invoice.paymentReceivedAt ||
       invoice.clientApprovalStatus === "approved"
         ? "finalized"
-        : "draft";
+        : "draft");
     const now = Date.now();
-    await ctx.db.patch(args.id, { status: nextStatus, updatedAt: now });
+    await ctx.db.patch(args.id, { status: nextStatus, statusBeforeVoid: undefined, updatedAt: now });
     const restored = await ctx.db.get(args.id);
     if (restored) {
       await syncBookingRequestStatusFromInvoice(ctx, restored, { at: now });
@@ -2658,6 +2652,8 @@ async function sendQuoteOnRequestPortal(
   clientMessage: string,
   sender: QuoteSender,
   emailSenderName: string | null,
+  /** The terms ticked in the editor, when the send comes from there. */
+  editorTermsIds?: Id<"invoiceTerms">[],
 ) {
   if (!invoice.sourceEventRequestId) {
     appError(
@@ -2675,10 +2671,12 @@ async function sendQuoteOnRequestPortal(
       "A message to the client is required before sending the quote.",
     );
   }
-  // A draft with no terms picked (made before drafts started with the
-  // defaults, or never saved with them) goes out with the default terms.
+  // The stored quote may have no terms: a quote with no line to bill can't
+  // be saved, so terms ticked in the editor never reached it, and drafts made
+  // before drafts started with the defaults have none. Take the editor's
+  // picks, else the defaults.
   const hasTerms = resolveInvoiceTermsIds(invoice).length > 0;
-  const fallbackTermsIds = hasTerms ? undefined : await defaultTermsIds(ctx);
+  const fallbackTermsIds = hasTerms ? undefined : (normalizeTermsIds(editorTermsIds) ?? (await defaultTermsIds(ctx)));
   if (!hasTerms && !fallbackTermsIds) {
     appError(
       "QUOTE_TERMS_REQUIRED",
@@ -2753,6 +2751,12 @@ export const markReadyForClientReview = mutation({
     clientMessage: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /**
+     * The terms ticked in the editor. Sending saves the form first, but a
+     * quote with no line to bill can't be saved; these cover that case for a
+     * booking-request quote, which needs terms to go out.
+     */
+    termsIds: v.optional(v.array(v.id("invoiceTerms"))),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -2764,7 +2768,7 @@ export const markReadyForClientReview = mutation({
       const sender = { name: viewer.name, userId: viewer._id ?? viewer.id };
       const emailSenderName = resolveSenderName(viewer, invoice, args.sendAs, args.asManagerUserId);
       if (invoice.sourceEventRequestId) {
-        await sendQuoteOnRequestPortal(ctx, invoice, args.clientMessage, sender, emailSenderName);
+        await sendQuoteOnRequestPortal(ctx, invoice, args.clientMessage, sender, emailSenderName, args.termsIds);
         return null;
       }
       if (invoice.status === "void") appError("INVOICE_VOID", "This quote is void.");
