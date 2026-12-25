@@ -20,6 +20,14 @@ describe("ClientChangeRequestBanner", () => {
     expect(html).toContain("Reply with revised quote");
   });
 
+  it("leaves the note line out when the client left no note", () => {
+    const html = renderToStaticMarkup(
+      <ClientChangeRequestBanner changeRequest={{ note: "  ", requestedAt: 0 }} invoiceId="inv123" />,
+    );
+    expect(html).not.toContain("Client asked");
+    expect(html).toContain("asked for changes");
+  });
+
   it("omits the button when there is no quote to open", () => {
     const html = renderToStaticMarkup(
       <ClientChangeRequestBanner changeRequest={{ note: "Hi", requestedAt: 0 }} />,

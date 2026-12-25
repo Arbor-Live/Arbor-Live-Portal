@@ -83,7 +83,7 @@ export function deriveLifecycleSteps(input: PortalProgressInput): LifecycleStep[
 
   const approved = APPROVED_PHASES.has(phase);
   const eventDone = approved && (input.eventsComplete ?? input.eventEnded);
-  const awaitingFinalInvoice = phase === "payment_after_event" && input.eventEnded;
+  const awaitingFinalInvoice = phase === "payment_after_event" && eventDone;
   const reviewed = phase !== "quote_prep" && phase !== "quote_review";
   const steps: LifecycleStep[] = [
     { key: "submitted", label: "Request received", complete: true, active: false },

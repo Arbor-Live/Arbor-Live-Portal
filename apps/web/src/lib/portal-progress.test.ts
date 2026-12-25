@@ -138,6 +138,20 @@ describe("event and payment steps after the event", () => {
     expect(event).toMatchObject({ label: "Your event", complete: false, active: true });
   });
 
+  test("between days of a multi-day booking the event stays active and payment waits", () => {
+    const input = {
+      ...STATES[6]!.input,
+      eventEnded: true,
+      eventsComplete: false,
+    };
+    const steps = deriveLifecycleSteps(input);
+    expect(steps.find((step) => step.key === "event")).toMatchObject({ active: true, complete: false });
+    expect(steps.at(-1)).toMatchObject({
+      label: "Payment opens after the event",
+      active: false,
+    });
+  });
+
   test("an unapproved quote never marks the event complete", () => {
     const input = { ...STATES[3]!.input, eventEnded: true, eventsComplete: true };
     const event = deriveLifecycleSteps(input).find((step) => step.key === "event");

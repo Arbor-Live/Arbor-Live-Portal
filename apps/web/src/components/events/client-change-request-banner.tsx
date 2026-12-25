@@ -16,14 +16,19 @@ export function ClientChangeRequestBanner({
   return (
     <Alert data-testid="request-change-request">
       <WarningIcon aria-hidden />
-      <AlertDescription className="space-y-2">
+      <AlertDescription className="min-w-0 space-y-2">
         <p className="font-medium text-foreground">
           {changeRequest.requestedByName ?? "The client"} asked for changes on{" "}
           {formatDateTime(changeRequest.requestedAt)}
         </p>
-        <p className="whitespace-pre-wrap" data-testid="request-change-request-note">
-          Client asked: “{changeRequest.note}”
-        </p>
+        {changeRequest.note.trim() ? (
+          <p
+            className="whitespace-pre-wrap break-words"
+            data-testid="request-change-request-note"
+          >
+            Client asked: “{changeRequest.note}”
+          </p>
+        ) : null}
         {invoiceId ? (
           <Button asChild size="sm" variant="outline">
             <Link href={replyToChangesHref(invoiceId)}>Reply with revised quote</Link>
