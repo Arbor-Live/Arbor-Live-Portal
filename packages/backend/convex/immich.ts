@@ -248,6 +248,11 @@ export const startBackfillArtistAlbumMirror = internalAction({
         assetCursorEventId: args.assetCursorEventId ?? null,
       },
     );
+    if (result.failedArtistMirrors > 0) {
+      console.error(
+        `Artist album backfill: ${result.failedArtistMirrors} failed mirror(s) on the page starting at ${JSON.stringify(args)}; run it again to catch up.`,
+      );
+    }
     if (!result.isDone) {
       // Chain the next page. Scheduled actions are not auto-retried, but each
       // page is idempotent, so re-invoking the kickoff resumes safely.

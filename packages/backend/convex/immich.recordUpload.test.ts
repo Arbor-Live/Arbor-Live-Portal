@@ -390,6 +390,20 @@ it.each([
   }
 });
 
+it("still picks up photos added in Immich when an artist album keeps refusing", async () => {
+  const { t, arbor, eventAlbum, otherArtistAlbum } = await world();
+  const crew = await member(t, arbor);
+  uploadThroughShareLink(eventAlbum, "crew-photo");
+  uploadThroughShareLink(eventAlbum, "added-in-immich");
+  immichFailure = { status: 502, albumId: otherArtistAlbum.immichAlbumId, method: "PUT" };
+  await record(t, crew, eventAlbum, "crew-photo");
+  expect((await recordedIn(t, eventAlbum.albumLinkId)).sort()).toEqual([
+    "added-in-immich",
+    "crew-photo",
+  ]);
+  expect(await recordedIn(t, otherArtistAlbum.albumLinkId)).toEqual([]);
+});
+
 it("keeps the album when Immich fails to answer, and replaces one that is gone", async () => {
   const { t, eventId, eventAlbum } = await world();
   const ensure = () =>

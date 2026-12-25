@@ -524,9 +524,10 @@ export const addUploadedAssetToAlbum = internalAction({
         });
         const failed = artists.failed + failedMirrors;
         if (failed > 0) {
-          throw new Error(
-            `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`,
-          );
+          const message = `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`;
+          if ((args.attempt ?? 0) < IMMICH_RETRY_DELAYS_MS.length) throw new Error(message);
+          // Out of retries: the event album still gets its resync below.
+          console.error(message);
         }
       }
     } catch (error) {
