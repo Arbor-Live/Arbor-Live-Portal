@@ -9,13 +9,13 @@ import { notify } from "@/lib/notify";
 /** The backend moves at most this many units per call. */
 const CALL_SIZE = 100;
 
-export type Placement = {
-  id: Id<"inventoryItems">;
-  storageLocationId?: Id<"storageLocations">;
-  containedInAssetId?: Id<"inventoryItems">;
-};
+type Slot = { storageLocationId?: Id<"storageLocations">; containedInAssetId?: Id<"inventoryItems"> };
 
-type MoveResult = { moved: Placement[]; skipped: { id: Id<"inventoryItems">; reason: string }[] };
+/** A unit a move changed, with where it was and where the move left it. Undo needs both. */
+export type PlacedEntry = { id: Id<"inventoryItems">; before: Slot; after: Slot };
+
+type Skipped = { id: Id<"inventoryItems">; reason: string };
+type MoveResult = { moved: PlacedEntry[]; skipped: Skipped[] };
 
 function chunk<T>(rows: T[]): T[][] {
   const out: T[][] = [];
@@ -75,13 +75,22 @@ export function useBulkInventoryActions(
   const [pending, setPending] = useState(false);
 
   const undoPlacement = useCallback(
-    async (entries: Placement[]) => {
+    async (entries: PlacedEntry[]) => {
+      let restored = 0;
+      const left: Skipped[] = [];
       try {
-        for (const part of chunk(entries)) await restorePlacement({ entries: part });
-        notify.success(`Put ${plural(entries.length, "item")} back.`);
+        for (const part of chunk(entries)) {
+          const result = await restorePlacement({ entries: part });
+          restored += result.restored.length;
+          left.push(...result.skipped);
+        }
       } catch (error) {
         notify.error(getConvexErrorMessage(error, "Could not undo the move."));
+        return;
       }
+      if (left.length === 0) notify.success(`Put ${plural(restored, "item")} back.`);
+      else if (restored === 0) notify.warning(`Nothing put back: ${left[0]!.reason}`);
+      else notify.warning(`Put ${plural(restored, "item")} back. ${plural(left.length, "item")} stayed: ${left[0]!.reason}`);
     },
     [restorePlacement],
   );
@@ -93,7 +102,7 @@ export function useBulkInventoryActions(
       destination: string,
     ): Promise<boolean> => {
       setPending(true);
-      const moved: Placement[] = [];
+      const moved: PlacedEntry[] = [];
       const skipped: MoveResult["skipped"] = [];
       try {
         for (const part of chunkKeepingCasesTogether(ids, parentOf)) {
@@ -154,12 +163,21 @@ export function useBulkInventoryActions(
             ? `${plural(changed.length, "item")} ${what} before it stopped.`
             : `${plural(changed.length, "item")} ${what}${skipped ? `, ${skipped} skipped` : ""}.`,
           async () => {
+            let undone = 0;
+            let left = 0;
             try {
-              for (const part of chunk(changed)) await setManyInRepair({ ids: part, inRepair: !inRepair });
-              notify.success(`Undid it for ${plural(changed.length, "item")}.`);
+              for (const part of chunk(changed)) {
+                const result = await setManyInRepair({ ids: part, inRepair: !inRepair });
+                undone += result.changed.length;
+                left += result.skipped.length;
+              }
             } catch (error) {
               notify.error(getConvexErrorMessage(error, "Could not undo it."));
+              return;
             }
+            if (left === 0) notify.success(`Undid it for ${plural(undone, "item")}.`);
+            else if (undone === 0) notify.warning(`Nothing undone: ${plural(left, "item")} had changed since.`);
+            else notify.warning(`Undid it for ${plural(undone, "item")}. ${plural(left, "item")} had changed since and stayed.`);
           },
         );
       } else if (!failure) {

@@ -10,15 +10,15 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { cn } from "@/lib/utils";
 import { AssetScanner } from "./asset-scanner";
 import { SearchableSelect, type SearchableSelectOption } from "./searchable-select";
-import type { Placement } from "./use-bulk-inventory-actions";
+import type { PlacedEntry } from "./use-bulk-inventory-actions";
 
 type MovedEntry = {
   key: number;
   label: string;
   destination: string;
-  previous: Placement;
-  alreadyThere: boolean;
-  undone: boolean;
+  placed: PlacedEntry;
+  /** `kept`: it was moved again (or retired, or deleted) since, so the undo left it alone. */
+  state: "live" | "undone" | "kept";
 };
 
 /** Move mode: scan units one after another into a chosen location; every line can be undone. */
@@ -36,7 +36,7 @@ export function MoveModePanel({
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [nextKey, setNextKey] = useState(1);
   const location = locations.find((option) => option.value === locationId);
-  const live = entries.filter((entry) => !entry.undone);
+  const live = entries.filter((entry) => entry.state === "live");
 
   async function onScan(raw: string): Promise<boolean> {
     if (!location) return false;
@@ -53,14 +53,16 @@ export function MoveModePanel({
         setMessage({ tone: "error", text: result.reason });
         return false;
       }
+      if (result.status === "already_there") {
+        setMessage({ tone: "info", text: `${result.label} was already in ${location.label}.` });
+        return true;
+      }
       setEntries((prev) => [
-        { key: nextKey, label: result.label, destination: location.label, previous: result.previous, alreadyThere: result.alreadyThere, undone: false },
+        { key: nextKey, label: result.label, destination: location.label, placed: result.entry, state: "live" },
         ...prev,
       ]);
       setNextKey((key) => key + 1);
-      setMessage(
-        result.alreadyThere ? { tone: "info", text: `${result.label} was already in ${location.label}.` } : null,
-      );
+      setMessage(null);
       return true;
     } catch (error) {
       setMessage({ tone: "error", text: getConvexErrorMessage(error, "Could not move it.") });
@@ -70,9 +72,12 @@ export function MoveModePanel({
 
   async function undo(entry: MovedEntry) {
     try {
-      await restorePlacement({ entries: [entry.previous] });
-      setEntries((prev) => prev.map((row) => (row.key === entry.key ? { ...row, undone: true } : row)));
-      setMessage(null);
+      const result = await restorePlacement({ entries: [entry.placed] });
+      const reason = result.skipped[0]?.reason;
+      setEntries((prev) =>
+        prev.map((row) => (row.key === entry.key ? { ...row, state: reason ? "kept" : "undone" } : row)),
+      );
+      setMessage(reason ? { tone: "info", text: reason } : null);
     } catch (error) {
       setMessage({ tone: "error", text: getConvexErrorMessage(error, "Could not undo it.") });
     }
@@ -129,14 +134,21 @@ export function MoveModePanel({
           </div>
           <ul className="max-h-56 divide-y overflow-y-auto border bg-background">
             {entries.map((entry) => (
-              <li
-                key={entry.key}
-                className={cn("flex items-center gap-2 px-3 py-2 text-sm", entry.undone && "text-muted-foreground line-through")}
-              >
-                <span className="min-w-0 flex-1 truncate font-medium">{entry.label}</span>
+              <li key={entry.key} className="flex items-center gap-2 px-3 py-2 text-sm">
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate font-medium",
+                    entry.state !== "live" && "text-muted-foreground",
+                    entry.state === "undone" && "line-through",
+                  )}
+                >
+                  {entry.label}
+                </span>
                 <span className="hidden truncate text-xs text-muted-foreground sm:block">{entry.destination}</span>
-                {entry.undone ? (
-                  <span className="text-xs no-underline">Put back</span>
+                {entry.state === "undone" ? (
+                  <span className="text-xs text-muted-foreground">Put back</span>
+                ) : entry.state === "kept" ? (
+                  <span className="text-xs text-muted-foreground">Moved since, left as is</span>
                 ) : (
                   <Button type="button" variant="ghost" size="sm" onClick={() => void undo(entry)}>
                     Undo

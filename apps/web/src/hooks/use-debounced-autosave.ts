@@ -31,7 +31,7 @@ export function useDebouncedAutosave<V>({
   });
 
   const run = useCallback(async (): Promise<void> => {
-    while (inFlightRef.current) await inFlightRef.current.catch(() => undefined);
+    while (inFlightRef.current) await inFlightRef.current;
     const snapshot = Object.entries(draftRef.current);
     if (snapshot.length === 0) return;
     setStatus("saving");
@@ -50,9 +50,10 @@ export function useDebouncedAutosave<V>({
         throw error;
       }
     })();
-    inFlightRef.current = attempt.finally(() => {
+    const settled = () => {
       inFlightRef.current = null;
-    });
+    };
+    inFlightRef.current = attempt.then(settled, settled);
     await attempt;
   }, []);
 

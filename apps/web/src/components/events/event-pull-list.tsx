@@ -251,15 +251,22 @@ export function EventPullList({
     onSaved?.("Pull list updated and invoice equipment lines resynced.");
   }
 
-  /** Closing the editor saves what is pending, then offers to bring the invoice along if the list drifted from it. */
+  /** Saves what is pending and only then hides the editor, so a failed save keeps its Retry in view. */
   async function closeEditor() {
-    setShowManage(false);
+    setBusy(true);
     try {
       await quantities.flush();
-      if (editedThisSession) {
-        setEditedThisSession(false);
-        await offerInvoiceResync();
-      }
+    } catch {
+      // The save callback already reported it; the editor stays open with its Retry.
+      return;
+    } finally {
+      setBusy(false);
+    }
+    setShowManage(false);
+    if (!editedThisSession) return;
+    setEditedThisSession(false);
+    try {
+      await offerInvoiceResync();
     } catch (error) {
       onError?.(getConvexErrorMessage(error));
     }
@@ -269,7 +276,13 @@ export function EventPullList({
     if (!eventId) return;
     setBusy(true);
     try {
-      await quantities.flush();
+      try {
+        await quantities.flush();
+      } catch {
+        // Already reported by the save callback. Show the editor so its Retry is in view.
+        setShowManage(true);
+        return;
+      }
       const preview = await convex.query(api.eventPullLists.getScaffoldPreview, { eventId });
       if (preview.replaced > 0) {
         const parts = [

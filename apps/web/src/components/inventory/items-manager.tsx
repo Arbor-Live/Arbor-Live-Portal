@@ -108,10 +108,14 @@ export function ItemsManager() {
     }
     return map;
   }, [itemSummaries]);
-  const containerOf = useMemo(
-    () => new Map((itemSummaries ?? []).map((item) => [item._id, item.containedInAssetId])),
-    [itemSummaries],
-  );
+  const containerOf = useMemo(() => {
+    const map = new Map<Id<"inventoryItems">, Id<"inventoryItems"> | undefined>(
+      (itemSummaries ?? []).map((item) => [item._id, item.containedInAssetId]),
+    );
+    // The summary is capped at 1,000 rows; the loaded pages carry containment too.
+    for (const item of items) map.set(item._id, item.containedInAssetId);
+    return map;
+  }, [itemSummaries, items]);
   const bulk = useBulkInventoryActions(useCallback((id: Id<"inventoryItems">) => containerOf.get(id), [containerOf]));
   const inService = itemSummaries?.filter((item) => item.lifecycle !== "retired");
   const retiredCount = (itemSummaries?.length ?? 0) - (inService?.length ?? 0);
@@ -382,6 +386,7 @@ export function ItemsManager() {
                     onClick={() => {
                       setSearch("");
                       setFilters(HIDE_RETIRED);
+                      setSelected(new Set());
                     }}
                   >
                     Clear search and filters

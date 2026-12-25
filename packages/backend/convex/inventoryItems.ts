@@ -283,8 +283,10 @@ export const listAssetIds = query({
 /** Tags units used to carry before a relabel. They stay reserved, so a "next free tag" must skip them too. */
 export const listAssetIdAliases = query({
   args: {},
+  returns: v.array(v.string()),
   handler: async (ctx) => {
     await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
     const aliases = await ctx.db.query("inventoryAssetIdAliases").take(MAX_ASSET_ID_LIMIT);
     return aliases.map((alias) => alias.assetId);
   },

@@ -301,3 +301,46 @@ test("summarizeScaffoldReplacement ignores hand-added lines and counts only diff
     ),
   ).toEqual({ replaced: 2, kept: 1, added: 2, quantityReset: 1, notesLost: 0 });
 });
+
+test("the pull-list functions refuse a caller outside Arbor's internal context", async () => {
+  const t = makeTest();
+  const [mic] = await seedTypes(t, ["Mic"]);
+  const { eventId } = await seedEvent(t, [mic!]);
+  const user = await createUser(t);
+  const band = await createOrg(t, { type: "band" });
+  await addMembership(t, user._id, band.organizationId, "member", true);
+  await setActiveOrg(t, user._id, band.organizationId);
+  const outsider = asUser(t, user);
+  const itemId = await t.run(async (ctx) =>
+    ctx.db.insert("eventPullListItems", {
+      eventId,
+      lineKind: "type",
+      typeId: mic,
+      label: "Mic",
+      quantityRequired: 1,
+      quantityPulled: 0,
+      quantityCheckedOut: 0,
+      source: "manual",
+      sortOrder: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }),
+  );
+
+  await expect(
+    outsider.mutation(api.eventPullLists.addItem, {
+      eventId,
+      item: { lineKind: "type", typeId: mic, quantityRequired: 1 },
+    }),
+  ).rejects.toThrow(/Arbor internal organization context/);
+  await expect(
+    outsider.mutation(api.eventPullLists.setQuantities, { eventId, updates: [{ id: itemId, quantityRequired: 9 }] }),
+  ).rejects.toThrow(/Arbor internal organization context/);
+  await expect(outsider.query(api.eventPullLists.getScaffoldPreview, { eventId })).rejects.toThrow(
+    /Arbor internal organization context/,
+  );
+  await expect(outsider.query(api.inventoryItems.listAssetIdAliases, {})).rejects.toThrow(
+    /Arbor internal organization context/,
+  );
+  expect((await rows(t, eventId))[0]?.quantityRequired).toBe(1);
+});
