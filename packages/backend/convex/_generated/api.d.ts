@@ -169,6 +169,7 @@ import type * as lib_borrowRequests from "../lib/borrowRequests.js";
 import type * as lib_briefRunOfShow from "../lib/briefRunOfShow.js";
 import type * as lib_cartCrew from "../lib/cartCrew.js";
 import type * as lib_clientChangeRequest from "../lib/clientChangeRequest.js";
+import type * as lib_clientPortalLink from "../lib/clientPortalLink.js";
 import type * as lib_cohoGiftCards from "../lib/cohoGiftCards.js";
 import type * as lib_contactName from "../lib/contactName.js";
 import type * as lib_crewAvailability from "../lib/crewAvailability.js";
@@ -525,6 +526,7 @@ declare const fullApi: ApiFromModules<{
   "lib/briefRunOfShow": typeof lib_briefRunOfShow;
   "lib/cartCrew": typeof lib_cartCrew;
   "lib/clientChangeRequest": typeof lib_clientChangeRequest;
+  "lib/clientPortalLink": typeof lib_clientPortalLink;
   "lib/cohoGiftCards": typeof lib_cohoGiftCards;
   "lib/contactName": typeof lib_contactName;
   "lib/crewAvailability": typeof lib_crewAvailability;

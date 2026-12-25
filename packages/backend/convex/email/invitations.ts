@@ -2,6 +2,7 @@ import { components } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { findAuthOrganizationById, findAuthUserById } from "../lib/auth";
+import { isArtistOrganizationType } from "../lib/organizationType";
 import {
   formatInviteExpiry,
   inviteAcceptUrl,
@@ -111,6 +112,14 @@ export async function upsertPendingInviteToken(
   return token;
 }
 
+export function inviteOnboardingPath(
+  organizationType: string | undefined,
+  requiresOnboarding: boolean | undefined,
+) {
+  if (isArtistOrganizationType(organizationType)) return "/onboarding/artist";
+  return requiresOnboarding === false ? "/dashboard" : "/onboarding";
+}
+
 export async function scheduleUserInviteEmail(
   ctx: MutationCtx,
   args: {
@@ -146,12 +155,10 @@ export async function scheduleUserInviteEmail(
     .query("organizationProfiles")
     .withIndex("by_organizationId", (q) => q.eq("organizationId", args.organizationId))
     .unique();
-  const onboardingPath =
-    orgProfile?.organizationType === "band" || orgProfile?.organizationType === "dj"
-      ? "/onboarding/artist"
-      : args.requiresOnboarding === false
-        ? "/dashboard"
-        : "/onboarding";
+  const onboardingPath = inviteOnboardingPath(
+    orgProfile?.organizationType,
+    args.requiresOnboarding,
+  );
 
   let inviteUrl = signInUrl(args.email, onboardingPath);
   if (!args.isExistingUser) {

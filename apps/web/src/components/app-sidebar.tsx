@@ -9,6 +9,7 @@ import { releasePushSubscription } from "@/lib/pwa"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import { useNow } from "@/lib/use-now"
 import { api } from "@/lib/convex-api"
+import { goToDashboardAfterOrganizationSwitch } from "@/lib/active-organization-navigation"
 import { getConvexErrorMessage } from "@/lib/convex-error"
 import { notify } from "@/lib/notify"
 import { useSessionShell } from "@/components/session-shell-provider"
@@ -158,6 +159,7 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   async function handleChangeOrganization(organizationId: string) {
     try {
       await setActiveOrganization({ organizationId })
+      goToDashboardAfterOrganizationSwitch()
     } catch (error) {
       notify.error(getConvexErrorMessage(error))
     }

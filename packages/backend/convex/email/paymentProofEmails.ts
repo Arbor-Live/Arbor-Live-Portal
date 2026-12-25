@@ -6,6 +6,7 @@ import { paymentMethodLabel } from "../lib/paymentProof";
 import {
   EVENT_TIMEZONE,
   formatEventDateRange,
+  invoiceDashboardUrl,
   publicQuoteUrl,
   requestTrackingUrl,
   subjectForTemplate,
@@ -52,9 +53,11 @@ function buildSubmittedPayload(
     publicQuoteToken: string;
     portal: PaymentProofPortal;
     recipientName?: string;
+    audience?: "client" | "staff";
   },
 ) {
   const context = paymentProofEventContext(invoice, event);
+  const staff = args.audience === "staff";
   return {
     eventTitle: context.eventTitle,
     venueName: context.venueName,
@@ -64,7 +67,10 @@ function buildSubmittedPayload(
     paymentMethodLabel: paymentMethodLabel(args.paymentMethod),
     paymentReference: args.paymentReference,
     financeContactEmail: args.financeContactEmail,
-    portalUrl: portalUrl(args.portal, args.publicQuoteToken),
+    portalUrl: staff
+      ? invoiceDashboardUrl(invoice._id)
+      : portalUrl(args.portal, args.publicQuoteToken),
+    ctaLabel: staff ? "Open invoice" : undefined,
     recipientName: args.recipientName,
     managerName: invoice.managerName,
     managerEmail: invoice.managerEmail,
@@ -132,6 +138,7 @@ export async function schedulePaymentProofSubmittedEmails(
       payload: buildSubmittedPayload(args.invoice, args.event, {
         ...args,
         recipientName: args.invoice.managerName,
+        audience: "staff",
       }),
     });
   }
@@ -156,6 +163,7 @@ export async function schedulePaymentProofSubmittedEmails(
       payload: buildSubmittedPayload(args.invoice, args.event, {
         ...args,
         recipientName: follower.name,
+        audience: "staff",
       }),
     });
   }

@@ -1,3 +1,5 @@
+import { withArtistParam } from "@/lib/admin-artist-selection";
+
 /**
  * Tabs of the act workspace (`/dashboard/artists/*`): the artist's own
  * profile, technical riders and payments. Admins managing an artist get the
@@ -20,8 +22,10 @@ export const ADMIN_ARTIST_WORKSPACE_TABS: readonly ArtistWorkspaceTabId[] = ["pr
 
 const ARTIST_WORKSPACE_BASE_PATH = "/dashboard/artists";
 
-export function getArtistWorkspaceTabPath(tab: ArtistWorkspaceTabId) {
-  return tab === "profile" ? ARTIST_WORKSPACE_BASE_PATH : `${ARTIST_WORKSPACE_BASE_PATH}/${tab}`;
+export function getArtistWorkspaceTabPath(tab: ArtistWorkspaceTabId, artistId?: string | null) {
+  const path =
+    tab === "profile" ? ARTIST_WORKSPACE_BASE_PATH : `${ARTIST_WORKSPACE_BASE_PATH}/${tab}`;
+  return withArtistParam(path, artistId);
 }
 
 function isArtistWorkspaceTabId(value: string): value is ArtistWorkspaceTabId {

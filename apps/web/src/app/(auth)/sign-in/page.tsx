@@ -17,6 +17,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useConvexForm } from "@/hooks/use-convex-form";
+import { safeRedirectOrDashboard, withHash } from "@/lib/safe-redirect";
 import { signInSchema, type SignInFormValues } from "@/lib/validations/auth";
 
 function authErrorMessage(error: { message?: unknown }, fallback: string) {
@@ -27,8 +28,7 @@ export default function SignInPage() {
   const searchParams = useSearchParams();
   const emailFromQuery = useMemo(() => searchParams.get("email") ?? "", [searchParams]);
   const redirectTarget = useMemo(() => {
-    const target = searchParams.get("redirect") ?? "/dashboard";
-    return target.startsWith("/") && !target.startsWith("//") ? target : "/dashboard";
+    return safeRedirectOrDashboard(searchParams.get("redirect"));
   }, [searchParams]);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
@@ -47,7 +47,6 @@ export default function SignInPage() {
     const result = await authClient.signIn.email({
       email: values.email,
       password: values.password,
-      callbackURL: redirectTarget,
     });
     if (result.error) {
       throw new Error(
@@ -56,6 +55,9 @@ export default function SignInPage() {
           : (result.error.message ?? "Unable to sign in."),
       );
     }
+    // Better Auth rejects callback URLs with characters it doesn't allow, which
+    // would block sign-in for a mangled link; navigate ourselves instead.
+    window.location.assign(withHash(redirectTarget, window.location.hash));
     return result;
   });
 
@@ -67,7 +69,7 @@ export default function SignInPage() {
       if (result.error) {
         throw new Error(authErrorMessage(result.error, "Unable to sign in with passkey."));
       }
-      window.location.href = redirectTarget;
+      window.location.href = withHash(redirectTarget, window.location.hash);
     } catch (error) {
       setPasskeyError(error instanceof Error ? error.message : "Unable to sign in with passkey.");
     } finally {

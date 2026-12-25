@@ -30,6 +30,7 @@ import {
 } from "./lib/publicEventContacts";
 import { resolveArtistLineDayScope } from "./lib/invoiceArtistDays";
 import { isMultiDayGroup, isRecurringGroup } from "./lib/eventGroupKind";
+import { clientPortalPathForInvoice } from "./lib/clientPortalLink";
 import { getActivePaymentProofSubmissionForInvoice } from "./lib/paymentProof";
 import { finalizeNeedsNewDueDate, invoiceDueEndMs } from "./lib/invoicePaymentStatus";
 import { formatDateKeyRange, pacificDateKey } from "@arbor/format";
@@ -1200,8 +1201,9 @@ export const listEnriched = query({
     await requireArborInternalContext(ctx);
     const rows = await recentInvoices(ctx, args.status, args.excludeClosed);
     const joins = await loadInvoiceListJoins(ctx, rows);
+    const portals = await Promise.all(rows.map((invoice) => clientPortalPathForInvoice(ctx, invoice)));
     const nowMs = Date.now();
-    return rows.map((invoice) => {
+    return rows.map((invoice, index) => {
       const join = joins.get(invoice._id)!;
       const labels = computeInvoiceListLabels({
         series: join.series,
@@ -1244,6 +1246,7 @@ export const listEnriched = query({
                 labels.eventPassThroughCostsUsd,
               ),
         publicApprovalToken: invoice.publicApprovalToken,
+        clientPortal: portals[index],
         clientGroupName: invoice.clientGroupName,
         clientContactName: invoice.clientContactName,
         createdAt: invoice.createdAt,
@@ -1286,7 +1289,8 @@ export const get = query({
         endAt: event.endAt,
       }),
     );
-    return { invoice, lineItems, series, additionallyLinkedEvents };
+    const clientPortal = await clientPortalPathForInvoice(ctx, invoice);
+    return { invoice, lineItems, series, additionallyLinkedEvents, clientPortal };
   },
 });
 
