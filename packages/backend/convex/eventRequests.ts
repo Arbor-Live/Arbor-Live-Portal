@@ -208,13 +208,12 @@ const publicRequestShape = {
  * Where the client stands on the linked quote, for staff lists and the detail
  * page: the approval state, and what they asked for if they asked for changes.
  */
-async function loadClientQuoteState(
-  ctx: QueryCtx,
-  row: Doc<"eventRequests">,
-): Promise<{
+type ClientQuoteState = {
   clientApprovalStatus?: "pending" | "approved" | "changes_requested";
   changeRequest?: ClientChangeRequest;
-}> {
+};
+
+async function loadClientQuoteState(ctx: QueryCtx, row: Doc<"eventRequests">): Promise<ClientQuoteState> {
   if (!row.linkedInvoiceId) return {};
   const invoice = await ctx.db.get(row.linkedInvoiceId);
   if (!invoice || invoice.status === "void") return {};
@@ -1037,10 +1036,10 @@ export const list = query({
     }
     const assigneeIds = rows.map((row) => row.assigneeUserId).filter(Boolean) as string[];
     const userByKey = await findAuthUsersByIds(ctx, assigneeIds);
-    const quoteStates = await Promise.all(
+    const quoteStates: ClientQuoteState[] = await Promise.all(
       rows.map((row) =>
         row.status === "converted" || row.status === "declined"
-          ? Promise.resolve({})
+          ? Promise.resolve<ClientQuoteState>({})
           : loadClientQuoteState(ctx, row),
       ),
     );
