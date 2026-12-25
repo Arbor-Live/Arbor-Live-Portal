@@ -82,7 +82,7 @@ export function optimisticSetOutboundDisposition(
   localStore: OptimisticLocalStore,
   args: {
     unitId: Id<"eventRentalUnits">;
-    status: "replace" | "no_tag" | "removed";
+    status: "no_tag" | "removed";
   },
 ) {
   const eventId = findOutboundEventIdForUnit(localStore, args.unitId);
@@ -97,7 +97,7 @@ export function optimisticSetOutboundDisposition(
         outboundStatus: args.status,
         updatedAt: now,
       };
-      if (args.status === "no_tag" || args.status === "replace") {
+      if (args.status === "no_tag") {
         delete next.inventoryItemId;
         delete next.assetId;
       }

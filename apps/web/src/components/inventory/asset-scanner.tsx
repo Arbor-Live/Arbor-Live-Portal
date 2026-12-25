@@ -13,16 +13,25 @@ type AssetScannerProps = {
   onSubmit: (raw: string) => void | boolean | Promise<void | boolean>;
   disabled?: boolean;
   placeholder?: string;
+  /** Focuses the text box on open, except on touch screens where the keyboard would cover the camera. */
   autoFocus?: boolean;
+  label?: string;
 };
+
+function hasCoarsePointer() {
+  return typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+}
 
 export function AssetScanner({
   onSubmit,
   disabled,
   placeholder = "Scan or type ALE-0041 / arbor.st/e/…",
   autoFocus,
+  label = "Scan asset",
 }: AssetScannerProps) {
   const [value, setValue] = useState("");
+  const [cameraCollapsed, setCameraCollapsed] = useState(false);
+  const [focusOnMount] = useState(() => Boolean(autoFocus) && !hasCoarsePointer());
   const [busy, setBusy] = useState(false);
   // The camera stays open between reads, so a run of assets scans back to back.
   const camera = useBarcodeCamera(handleSubmit);
@@ -46,7 +55,7 @@ export function AssetScanner({
   return (
     <div className="space-y-3">
       <div className="space-y-1.5">
-        <Label htmlFor="asset-scan-input">Scan asset</Label>
+        <Label htmlFor="asset-scan-input">{label}</Label>
         <form
           className="flex gap-1.5"
           onSubmit={(event) => {
@@ -60,7 +69,7 @@ export function AssetScanner({
             onChange={(event) => setValue(event.target.value)}
             placeholder={placeholder}
             disabled={disabled || busy}
-            autoFocus={autoFocus}
+            autoFocus={focusOnMount}
             autoComplete="off"
           />
           {supported ? (
@@ -84,6 +93,8 @@ export function AssetScanner({
       </div>
       <BarcodeCameraView
         camera={camera}
+        collapsed={cameraCollapsed}
+        onCollapsedChange={setCameraCollapsed}
         idleHint="The camera stays open, so you can scan one asset after another."
         testId="asset-scanner-last"
       />
