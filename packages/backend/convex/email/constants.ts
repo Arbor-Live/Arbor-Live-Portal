@@ -161,6 +161,11 @@ export function equipmentBorrowRequestsUrl() {
   return `${SITE_URL}/dashboard/inventory/borrow-requests`;
 }
 
+/** The public page behind a one-time borrow link: the form, then that request's status. */
+export function borrowLinkUrl(token: string) {
+  return `${SITE_URL}/borrow/${encodeURIComponent(token)}`;
+}
+
 export function publicQuoteUrl(token: string) {
   return `${SITE_URL}/event/${encodeURIComponent(token)}`;
 }

@@ -2372,12 +2372,16 @@ export default defineSchema({
       v.literal("cancelled"),
     ),
     requestNumber: v.string(),
-    requesterUserId: v.string(),
+    /** Unset when the request came through a one-time borrow link. */
+    requesterUserId: v.optional(v.string()),
     requesterName: v.string(),
     requesterEmail: v.string(),
     /** The artist org (band / DJ) the request was made for; unset for Arbor staff. */
     requesterOrganizationId: v.optional(v.string()),
     requesterOrganizationName: v.optional(v.string()),
+    /** The one-time link it was submitted through, and who on the team created that link. */
+    borrowLinkId: v.optional(v.id("borrowRequestLinks")),
+    borrowLinkCreatedByName: v.optional(v.string()),
     purpose: v.string(),
     /** Venue where the equipment will be used (snapshot of the venue path). */
     venueId: v.optional(v.id("venues")),
@@ -2406,7 +2410,8 @@ export default defineSchema({
         terms: v.array(v.object({ key: v.string(), text: v.string() })),
         signedName: v.string(),
         signedEmail: v.string(),
-        signedByUserId: v.string(),
+        /** Unset when signed through a one-time borrow link. */
+        signedByUserId: v.optional(v.string()),
         signedAt: v.number(),
       }),
     ),
@@ -2422,6 +2427,29 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_requestNumber", ["requestNumber"])
     .index("by_requesterUserId_and_createdAt", ["requesterUserId", "createdAt"]),
+
+  /**
+   * One-time links the Operations team sends so someone without an account can
+   * submit a borrow request. `expired` is set by a mutation scheduled at
+   * `expiresAt`; submitting also checks the time.
+   */
+  borrowRequestLinks: defineTable({
+    token: v.string(),
+    status: v.union(
+      v.literal("open"),
+      v.literal("used"),
+      v.literal("revoked"),
+      v.literal("expired"),
+    ),
+    /** Who the link is for. Staff only; never shown on the public form. */
+    label: v.optional(v.string()),
+    createdByUserId: v.string(),
+    createdByUserName: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+    borrowRequestId: v.optional(v.id("equipmentBorrowRequests")),
+  }).index("by_token", ["token"]),
 
   /** An artist's one-time agreement to the borrowing courtesy terms (`@arbor/format` borrowAgreement). */
   borrowCourtesyAcceptances: defineTable({

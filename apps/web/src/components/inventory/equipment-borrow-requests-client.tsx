@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
-import { ArrowSquareOutIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, LinkIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react";
 import {
   activeFilters,
   FilterBar,
@@ -29,6 +29,7 @@ import { ListRow } from "@/components/list-row";
 import { PageHeader, PageTabs, StatusPill, type Tone } from "@/components/page-header";
 import { BorrowCourtesyDialog } from "@/components/inventory/borrow-courtesy-dialog";
 import { AvailabilityIncomplete, AvailabilityWarning, useShortages } from "@/components/inventory/availability-warning";
+import { BorrowLinksDialog } from "@/components/inventory/borrow-links-dialog";
 import { EquipmentBorrowRequestForm } from "@/components/inventory/equipment-borrow-request-form";
 import { useSessionShell } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
@@ -38,6 +39,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useSheetParam } from "@/hooks/use-sheet-param";
+import { BORROW_STATUS_LABELS, BORROW_STATUS_TONES, type BorrowStatus } from "@/lib/borrow-request-status";
 import {
   BORROW_REQUEST_TAB_ICONS,
   BORROW_REQUEST_TAB_LABELS,
@@ -64,10 +66,12 @@ type BorrowRequest = {
   _id: Id<"equipmentBorrowRequests">;
   status: string;
   requestNumber: string;
-  requesterUserId: string;
+  /** Unset when it came through a one-time borrow link. */
+  requesterUserId?: string;
+  borrowLinkCreatedByName?: string;
   requesterName: string;
   requesterOrganizationName?: string;
-  requesterEmail?: string;
+  requesterEmail: string;
   purpose: string;
   venueName?: string;
   usedOffCampus?: boolean;
@@ -93,39 +97,23 @@ type BorrowRequest = {
   createdAt: number;
 };
 
-type BorrowStatus = "submitted" | "approved" | "rejected" | "cancelled";
-
 const STAGE_LABELS: Record<BorrowStage, string> = {
-  submitted: "Pending review",
-  approved: "Approved",
-  rejected: "Not approved",
-  cancelled: "Cancelled",
+  ...BORROW_STATUS_LABELS,
   picked_up: "Picked up",
   returned: "Returned",
   overdue: "Overdue",
 };
 
 const STAGE_TONES: Record<BorrowStage, Tone> = {
-  submitted: "amber",
-  approved: "emerald",
-  rejected: "rose",
-  cancelled: "neutral",
+  ...BORROW_STATUS_TONES,
   picked_up: "blue",
   returned: "neutral",
   overdue: "rose",
 };
 
-const STATUS_LABELS: Record<BorrowStatus, string> = {
-  submitted: "Pending review",
-  approved: "Approved",
-  rejected: "Not approved",
-  cancelled: "Cancelled",
-};
-
-
-const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as BorrowStatus[]).map((value) => ({
+const STATUS_OPTIONS = (Object.keys(BORROW_STATUS_LABELS) as BorrowStatus[]).map((value) => ({
   value,
-  label: STATUS_LABELS[value],
+  label: BORROW_STATUS_LABELS[value],
 }));
 
 const WHEN_OPTIONS = [
@@ -154,6 +142,11 @@ function whenBucket(request: BorrowRequest, nowMs: number) {
   return "now";
 }
 
+/** Groups a person's requests in the filter: their account, or the email they gave on a borrow link. */
+function requesterKey(request: BorrowRequest) {
+  return request.requesterUserId ?? request.requesterEmail;
+}
+
 function requesterLabel(request: BorrowRequest) {
   return request.requesterOrganizationName
     ? `${request.requesterName} · ${request.requesterOrganizationName}`
@@ -179,9 +172,9 @@ function summarize(rows: BorrowRequest[]) {
   const counts = new Map<string, number>();
   for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
   const parts = [plural(rows.length, "request")];
-  for (const status of Object.keys(STATUS_LABELS) as BorrowStatus[]) {
+  for (const status of Object.keys(BORROW_STATUS_LABELS) as BorrowStatus[]) {
     const count = counts.get(status);
-    if (count) parts.push(`${count} ${STATUS_LABELS[status].toLowerCase()}`);
+    if (count) parts.push(`${count} ${BORROW_STATUS_LABELS[status].toLowerCase()}`);
   }
   return parts.join(" · ");
 }
@@ -249,9 +242,13 @@ export function EquipmentBorrowRequestsClient() {
   // Reviewing is Arbor-internal: an admin switched into (or previewing) an artist org borrows like the artist.
   const isArborStaff = shell?.activeOrganization?.organizationType === "arbor_internal";
   const canReview = (shell?.viewer?.isAdmin ?? false) && isArborStaff;
+  // Links are the Operations team's, who don't all review; the server checks the same access.
+  const canSendLinks =
+    isArborStaff && Boolean(shell?.viewer?.isAdmin || shell?.viewer?.verticals.includes("Operations"));
   const searchParams = useSearchParams();
   const tab = borrowRequestTabFromParam(searchParams.get("tab"), canReview);
   const [formOpen, setFormOpen] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
   const [requestParam, setRequestParam] = useSheetParam("request");
   // The row that was clicked, shown while the panel's own query loads.
   const [clicked, setClicked] = useState<BorrowRequest | null>(null);
@@ -296,10 +293,18 @@ export function EquipmentBorrowRequestsClient() {
             : "Ask to borrow Arbor gear for your own use and follow each request here. Staff review every request, and an approved one is booked as a will-call pickup."
         }
         actions={
-          <Button type="button" size="sm" onClick={() => setFormOpen(true)}>
-            <PlusIcon />
-            New borrow request
-          </Button>
+          <>
+            {canSendLinks ? (
+              <Button type="button" variant="outline" size="sm" onClick={() => setLinksOpen(true)}>
+                <LinkIcon />
+                Borrow links
+              </Button>
+            ) : null}
+            <Button type="button" size="sm" onClick={() => setFormOpen(true)}>
+              <PlusIcon />
+              New borrow request
+            </Button>
+          </>
         }
       />
 
@@ -371,6 +376,8 @@ export function EquipmentBorrowRequestsClient() {
 
       <BorrowCourtesyDialog open={courtesy?.mustAccept === true} />
 
+      {canSendLinks ? <BorrowLinksDialog open={linksOpen} onOpenChange={setLinksOpen} /> : null}
+
       <EquipmentBorrowRequestForm
         open={formOpen}
         onOpenChange={setFormOpen}
@@ -410,7 +417,7 @@ function ReviewTab({
       {
         id: "requester",
         label: "Requester",
-        options: [...new Map((requests ?? []).map((row) => [row.requesterUserId, row.requesterName])).entries()]
+        options: [...new Map((requests ?? []).map((row) => [requesterKey(row), row.requesterName])).entries()]
           .map(([value, label]) => ({ value, label }))
           .sort((a, b) => a.label.localeCompare(b.label)),
       },
@@ -427,7 +434,7 @@ function ReviewTab({
         (request) =>
           matchesSearch(request, needle) &&
           matchesFilter(applied.status, request.status) &&
-          matchesFilter(applied.requester, request.requesterUserId) &&
+          matchesFilter(applied.requester, requesterKey(request)) &&
           matchesFilter(applied.when, whenBucket(request, nowMs)),
       )
       .sort((a, b) => a.startAt - b.startAt);
@@ -767,6 +774,12 @@ function RequestSheetBody({
           <SheetField label="Requester">{request.requesterName}</SheetField>
           {request.requesterOrganizationName ? (
             <SheetField label="Artist">{request.requesterOrganizationName}</SheetField>
+          ) : null}
+          {request.borrowLinkCreatedByName ? (
+            <>
+              <SheetField label="Email">{request.requesterEmail}</SheetField>
+              <SheetField label="Borrow link from">{request.borrowLinkCreatedByName}</SheetField>
+            </>
           ) : null}
           {request.notes ? <SheetField label="Notes">{request.notes}</SheetField> : null}
           {request.pickedUpAt ? <SheetField label="Picked up">{formatDateTime(request.pickedUpAt)}</SheetField> : null}

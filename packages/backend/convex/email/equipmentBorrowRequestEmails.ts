@@ -2,7 +2,7 @@ import { formatDateTimeRange } from "@arbor/format";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { listAdminEmailsForVertical } from "../lib/auth";
-import { equipmentBorrowRequestsUrl, subjectForTemplate } from "./constants";
+import { borrowLinkUrl, equipmentBorrowRequestsUrl, subjectForTemplate } from "./constants";
 import { enqueueEmail } from "./enqueue";
 
 type BorrowRequestSummary = Pick<
@@ -13,6 +13,7 @@ type BorrowRequestSummary = Pick<
   | "requesterName"
   | "requesterEmail"
   | "requesterOrganizationName"
+  | "borrowLinkId"
   | "usedOffCampus"
   | "startAt"
   | "endAt"
@@ -64,6 +65,8 @@ export async function scheduleEquipmentBorrowRequestDecidedEmail(
 ) {
   const { request, approved, reviewNote } = args;
   if (!request.requesterEmail) return;
+  // Without an account they can't open the dashboard, so their link shows the request.
+  const link = request.borrowLinkId ? await ctx.db.get(request.borrowLinkId) : null;
 
   const dateRangeLabel = formatDateTimeRange(request.startAt, request.endAt);
   const subject = subjectForTemplate(
@@ -83,7 +86,8 @@ export async function scheduleEquipmentBorrowRequestDecidedEmail(
       dateRangeLabel,
       approved,
       reviewNote: reviewNote?.trim() || undefined,
-      requestsUrl: equipmentBorrowRequestsUrl(),
+      requestsUrl: link ? borrowLinkUrl(link.token) : equipmentBorrowRequestsUrl(),
+      viaLink: link !== null,
     },
   });
 }
