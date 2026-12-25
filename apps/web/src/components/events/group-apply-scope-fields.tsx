@@ -7,7 +7,7 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
-  groupScopeLabels,
+  groupSetupScopeLabels,
   type EventGroupKind,
   type SeriesEditScope,
 } from "@/lib/event-series";
@@ -21,8 +21,8 @@ export type GroupApplyDay = {
 };
 
 /**
- * The one apply model for event groups: all days · this day and later ·
- * this day only. The day picker appears only when the scope needs a day.
+ * The one apply model for event groups: all upcoming days · this day and
+ * later · this day only. The day picker appears only when the scope needs a day.
  */
 export function GroupApplyScopeFields({
   idPrefix,
@@ -42,7 +42,7 @@ export function GroupApplyScopeFields({
   onScopeChange: (scope: SeriesEditScope) => void;
   onDayIndexChange: (dayIndex: string) => void;
 }) {
-  const labels = groupScopeLabels(kind);
+  const labels = groupSetupScopeLabels(kind);
   const noun = groupDayNoun(kind);
   return (
     <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_16rem]">

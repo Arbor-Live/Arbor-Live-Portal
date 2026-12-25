@@ -7,10 +7,20 @@ import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
 import { isAlumniStatus, resolveUserStatus } from "./lib/userStatus";
 import { loadActiveOrgMemberUserIds } from "./lib/orgMembership";
-import { syncEventStatusForLinkedInvoice, syncLinkedEventStatusFromInvoice } from "./lib/eventStatus";
+import {
+  normalizeEventStatus,
+  syncEventStatusForLinkedInvoice,
+  syncLinkedEventStatusFromInvoice,
+} from "./lib/eventStatus";
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
+import { requireEventEditAccess } from "./lib/eventAccess";
+import { isHashEvent } from "./lib/hashEvent";
+import { listGroupDays } from "./lib/eventGroupDays";
+import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
+import { invoiceDueDateFromFirstDay } from "./lib/bookingRequestQuote";
+import { quoteClientFieldsFromEvent, type QuoteClientFields } from "./lib/quoteFromEvent";
 import { unclaimSlot, upsertEventBandParticipation } from "./eventBands";
 import { listEventsByInvoiceId } from "./lib/invoiceEvents";
 import {
@@ -22,7 +32,7 @@ import { resolveArtistLineDayScope } from "./lib/invoiceArtistDays";
 import { isMultiDayGroup, isRecurringGroup } from "./lib/eventGroupKind";
 import { getActivePaymentProofSubmissionForInvoice } from "./lib/paymentProof";
 import { finalizeNeedsNewDueDate, invoiceDueEndMs } from "./lib/invoicePaymentStatus";
-import { formatDateKeyRange } from "@arbor/format";
+import { formatDateKeyRange, pacificDateKey } from "@arbor/format";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
   computeInvoiceListLabels,
@@ -145,7 +155,7 @@ const lineItemInput = v.object({
   needId: v.optional(v.id("eventArtistNeeds")),
   memberCount: v.optional(v.number()),
   performanceHours: v.optional(v.number()),
-  crewSource: v.optional(v.literal("manual")),
+  crewSource: v.optional(v.union(v.literal("manual"), v.literal("event"), v.literal("typed"))),
   /** Artist lines: a line added as a new act opens its own position (no adoption). */
   opensPosition: v.optional(v.boolean()),
 });
@@ -176,8 +186,8 @@ type LineInput = {
   memberCount?: number;
   /** Artist and crew lines: hours each person works or performs. */
   performanceHours?: number;
-  /** Crew lines: hand-added hours on a linked quote (vs. generated from the schedule). */
-  crewSource?: "manual";
+  /** Crew lines: where the line came from (see `invoiceLineItems.crewSource`). */
+  crewSource?: "manual" | "event" | "typed";
   /** Artist lines: added as a new act, so it opens its own position (not stored). */
   opensPosition?: boolean;
 };
@@ -1198,7 +1208,7 @@ export const listEnriched = query({
         inferredSeries: join.inferredSeries,
         linkedEvents: join.linkedEvents,
       });
-      const { paymentStatus, daysOverdue } = computeInvoiceListPaymentStatus({
+      const { paymentStatus, daysPastDue } = computeInvoiceListPaymentStatus({
         invoice,
         primaryEvent: labels.primaryEvent,
         hasActiveSubmission: Boolean(join.activePaymentProof),
@@ -1211,8 +1221,13 @@ export const listEnriched = query({
         clientApprovalStatus: invoice.clientApprovalStatus,
         paymentReceivedAt: invoice.paymentReceivedAt,
         billingFinalizedAt: invoice.billingFinalizedAt,
-        paymentStatus,
-        daysOverdue,
+        // The previous frontend bundle has no group for "past_due" and would hide those invoices, so it
+        // keeps seeing "overdue" as before; the current page reads `paymentStage`. Remove with `daysOverdue`.
+        paymentStatus: paymentStatus === "past_due" ? ("overdue" as const) : paymentStatus,
+        paymentStage: paymentStatus,
+        daysPastDue,
+        // The previous frontend bundle reads this name; remove with `paymentProof.listBoard`.
+        daysOverdue: daysPastDue,
         managerName: invoice.managerName,
         issueDate: invoice.issueDate,
         totalUsd: invoice.totalUsd,
@@ -1238,6 +1253,7 @@ export const listEnriched = query({
         changesRequestedAt: invoice.changesRequestedAt,
         seriesTitle: labels.seriesTitle,
         linkedEventTitle: labels.linkedEventTitle,
+        primaryEventEndAt: labels.primaryEvent?.endAt,
       };
     });
   },
@@ -1424,6 +1440,36 @@ export const getPublicQuoteByToken = query({
     if (!isQuoteSent(invoice)) return null;
 
     return await loadPublicQuoteView(ctx, invoice);
+  },
+});
+
+/**
+ * Why a quote link shows nothing: the quote was cancelled. Only a standalone
+ * quote's own live link answers, and only with who to contact.
+ */
+export const getVoidedQuoteNoticeByToken = query({
+  args: { token: v.string() },
+  returns: v.union(
+    v.object({
+      invoiceNumber: v.string(),
+      manager: v.object({ name: v.string(), email: v.optional(v.string()) }),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const invoice = await ctx.db
+      .query("invoices")
+      .withIndex("by_publicApprovalToken", (q) => q.eq("publicApprovalToken", args.token))
+      .unique();
+    if (!invoice || invoice.status !== "void" || invoice.sourceEventRequestId) return null;
+    if (invoice.publicApprovalTokenExpiresAt && invoice.publicApprovalTokenExpiresAt < Date.now()) return null;
+    return {
+      invoiceNumber: invoice.invoiceNumber,
+      manager: {
+        name: invoice.managerName,
+        ...(invoice.managerEmail ? { email: invoice.managerEmail } : {}),
+      },
+    };
   },
 });
 
@@ -2599,6 +2645,64 @@ export const duplicate = mutation({
   },
 });
 
+/**
+ * A new draft with no lines yet, as every "create the quote from here" button
+ * starts it: the same pricing defaults whether it bills a series or an event.
+ * The quote editor fills crew and lineup lines from what the draft is linked
+ * to once it opens.
+ */
+async function insertBlankDraft(
+  ctx: MutationCtx,
+  args: {
+    managerUserId: string;
+    managerName: string;
+    managerEmail?: string;
+    dueDate?: string;
+    client?: QuoteClientFields;
+    now: number;
+  },
+) {
+  const publicApprovalToken = await generateUniquePublicApprovalToken(ctx);
+  const { now, client } = args;
+  const id = await ctx.db.insert("invoices", {
+    invoiceNumber: await allocateInvoiceNumber(ctx),
+    status: "draft",
+    issueDate: pacificDateKey(now),
+    dueDate: args.dueDate,
+    managerUserId: args.managerUserId,
+    managerName: args.managerName.trim(),
+    managerEmail: trimOptional(args.managerEmail),
+    groupId: client?.groupId,
+    contactId: client?.contactId,
+    clientGroupName: client?.clientGroupName,
+    clientGroupType: client?.clientGroupType,
+    clientContactName: client?.clientContactName,
+    clientEmail: trimOptional(client?.clientEmail),
+    clientPhone: trimOptional(client?.clientPhone),
+    equipmentPricingMode: client?.equipmentPricingMode ?? "nonSubsidized",
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    discountAmountUsd: 0,
+    equipmentSubtotalUsd: 0,
+    externalRentalsSubtotalUsd: 0,
+    artistsSubtotalUsd: 0,
+    crewSubtotalUsd: 0,
+    feesSubtotalUsd: 0,
+    subtotalUsd: 0,
+    totalUsd: 0,
+    termsIds: await defaultTermsIds(ctx),
+    clientApprovalStatus: "pending",
+    publicApprovalToken,
+    publicApprovalTokenExpiresAt: publicApprovalTokenExpiry(now),
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (client?.groupId) await ctx.db.patch(client.groupId, { lastUsedAt: now, updatedAt: now });
+  if (client?.contactId) await ctx.db.patch(client.contactId, { lastUsedAt: now, updatedAt: now });
+  return { id, publicApprovalToken };
+}
+
 export const createDraftForSeries = mutation({
   args: {
     seriesId: v.id("eventSeries"),
@@ -2622,35 +2726,8 @@ export const createDraftForSeries = mutation({
         appError("SERIES_INVOICE_ALREADY_LINKED", "This series already has a linked invoice.");
       }
 
-      const publicApprovalToken = await generateUniquePublicApprovalToken(ctx);
       const now = Date.now();
-      const issueDate = new Date().toISOString().slice(0, 10);
-      const id = await ctx.db.insert("invoices", {
-        invoiceNumber: await allocateInvoiceNumber(ctx),
-        status: "draft",
-        issueDate,
-        managerUserId: args.managerUserId,
-        managerName: args.managerName.trim(),
-        managerEmail: trimOptional(args.managerEmail),
-        equipmentPricingMode: "nonSubsidized",
-        crewRateMode: "normal",
-        discountType: "amount",
-        discountValue: 0,
-        discountAmountUsd: 0,
-        equipmentSubtotalUsd: 0,
-        externalRentalsSubtotalUsd: 0,
-        artistsSubtotalUsd: 0,
-        crewSubtotalUsd: 0,
-        feesSubtotalUsd: 0,
-        subtotalUsd: 0,
-        totalUsd: 0,
-        termsIds: await defaultTermsIds(ctx),
-        clientApprovalStatus: "pending",
-        publicApprovalToken,
-        publicApprovalTokenExpiresAt: publicApprovalTokenExpiry(now),
-        createdAt: now,
-        updatedAt: now,
-      });
+      const { id, publicApprovalToken } = await insertBlankDraft(ctx, { ...args, now });
 
       await ctx.db.patch(args.seriesId, { invoiceId: id, updatedAt: now });
       const occurrences = await ctx.db
@@ -2670,6 +2747,132 @@ export const createDraftForSeries = mutation({
 
       return { id, publicApprovalToken };
     });
+  },
+});
+
+/** The invoice, unless it is missing or void: a void one bills nothing. */
+async function liveInvoice(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices"> | undefined) {
+  const invoice = invoiceId ? await ctx.db.get(invoiceId) : null;
+  return invoice && invoice.status !== "void" ? invoice : null;
+}
+
+/**
+ * Create the quote for an event from the event itself: a draft that is already
+ * its primary invoice, with the event's host, the host's billing contact and
+ * a due date 30 days after the first day. It has no lines: crew and lineup
+ * lines come from the link, exactly as on a series quote (the editor builds
+ * them from the Run of Show and the lineup's booking prices), and pull lists
+ * are not read or changed.
+ *
+ * On a multi-day booking the draft links every day that isn't cancelled and
+ * has no live invoice. A void invoice is replaced. Refused for an occurrence of a recurring series
+ * (the series shares one invoice), a cancelled event, a hash, and an event
+ * from a booking request (the request creates its quote).
+ */
+export const createDraftForEvent = mutation({
+  args: {
+    eventId: v.id("events"),
+    managerUserId: v.string(),
+    managerName: v.string(),
+    managerEmail: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    return await withReportableErrors("invoices.createDraftForEvent", async () => {
+      const event = await requireEventEditAccess(ctx, args.eventId);
+      if (isHashEvent(event)) appError("HASH_NO_INVOICE", "A hash can't have an invoice.");
+      // A void invoice bills nothing, so the new quote takes its place.
+      if (await liveInvoice(ctx, event.invoiceId)) {
+        appError("EVENT_INVOICE_ALREADY_LINKED", "This event already has an invoice.");
+      }
+      if (normalizeEventStatus(event.status) === "cancelled") {
+        appError("EVENT_CANCELLED_NO_QUOTE", "This event is cancelled. Restore it to create its quote.");
+      }
+      const group = event.seriesId ? await ctx.db.get(event.seriesId) : null;
+      if (group && isRecurringGroup(group)) {
+        appError(
+          "EVENT_QUOTE_USE_SERIES",
+          "A recurring series shares one invoice. Create it from the series page.",
+        );
+      }
+
+      // A booking whose invoice is gone or void bills its days again. A day
+      // that left a booking still on its own invoice is a plain event. A
+      // cancelled day isn't billed (as on a series quote), so it stays off the
+      // quote: the group sync below turns it into a plain cancelled event.
+      const booking = group && !(await liveInvoice(ctx, group.invoiceId)) ? group : null;
+      const days = (
+        booking
+          ? (await listGroupDays(ctx, booking._id)).filter(
+              (day) =>
+                day._id === event._id ||
+                (normalizeEventStatus(day.status) !== "cancelled" &&
+                  (!day.invoiceId || day.invoiceId === booking.invoiceId)),
+            )
+          : [event]
+      ).sort((a, b) => a.startAt - b.startAt || a._creationTime - b._creationTime);
+      for (const day of days) {
+        if (day._id !== event._id) await requireEventEditAccess(ctx, day._id);
+        // A booking request tracks one quote; a second one made here would
+        // leave the client's request page on the old one.
+        if (day.sourceEventRequestId && (await ctx.db.get(day.sourceEventRequestId))) {
+          appError(
+            "EVENT_QUOTE_USE_REQUEST",
+            "This event came from a booking request. Create its quote from the request, so the client tracks one quote.",
+          );
+        }
+      }
+      const firstDay = days[0] ?? event;
+      const replacedInvoiceIds = days.map((day) => day.invoiceId);
+
+      const now = Date.now();
+      const client = await quoteClientFieldsFromEvent(
+        ctx,
+        days.find((day) => day.hostGroupId) ?? event,
+      );
+      const { id, publicApprovalToken } = await insertBlankDraft(ctx, {
+        ...args,
+        client,
+        dueDate: invoiceDueDateFromFirstDay(firstDay.startAt),
+        now,
+      });
+
+      if (booking) await ctx.db.patch(booking._id, { invoiceId: id, updatedAt: now });
+      for (const day of days) {
+        await ctx.db.patch(day._id, { invoiceId: id, updatedAt: now });
+        await syncEventStatusForLinkedInvoice(ctx, day._id, id, day.status);
+      }
+      await syncMultiDayGroupsForInvoices(ctx, [...replacedInvoiceIds, id], now);
+      // The quote's host is the host of every day it bills, including a day
+      // that had none or another one.
+      if (client.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, id);
+
+      return { id, publicApprovalToken, linkedEventIds: days.map((day) => day._id) };
+    });
+  },
+});
+
+/** The events a quote is the primary invoice of, in calendar order. */
+export const listPrimaryEvents = query({
+  args: { id: v.id("invoices") },
+  returns: v.array(
+    v.object({
+      _id: v.id("events"),
+      title: v.string(),
+      startAt: v.number(),
+      status: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    await requireAuth(ctx);
+    await requireArborInternalContext(ctx);
+    return (await listEventsByInvoiceId(ctx, args.id)).map((event) => ({
+      _id: event._id,
+      title: event.title,
+      startAt: event.startAt,
+      status: event.status,
+    }));
   },
 });
 

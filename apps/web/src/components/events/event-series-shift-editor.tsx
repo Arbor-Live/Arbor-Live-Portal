@@ -24,6 +24,7 @@ import {
   createShiftDraftForBlock,
   formatDurationHours,
   formatOffsetHours,
+  carryShiftDraftsToSections,
   shiftDraftsToTemplates,
   shiftTemplatesToDrafts,
   sortedBlockTemplateOptions,
@@ -40,6 +41,7 @@ import {
   formatOccurrencePreview,
   groupDayLabel,
   groupDayNoun,
+  setupApplyOutcome,
   type EventGroupKind,
 } from "@/lib/event-series";
 import { averageCrewHourlyRateUsd } from "@/lib/crew-rates";
@@ -117,13 +119,16 @@ export function EventSeriesShiftEditor({
   const cardTitle = title ?? (kind === "multi_day" ? "Booking crew template" : "Series crew shift template");
   const cardDescription =
     description ??
-    `Define open crew slots once for cost estimation. Applying syncs the Run of Show sections and replaces open slots on the selected ${groupDayNoun(kind, true)}; staffed shifts are kept.`;
+    `Define open crew slots once for cost estimation. Applying syncs the Run of Show sections and replaces open slots on the selected ${groupDayNoun(kind, true)}; staffed shifts stay on their sections.`;
   const invoiceSettings = useQuery(api.invoiceSettings.get, {});
   const regenerateShifts = useMutation(api.eventSeries.regenerateFutureShifts);
   const importShifts = useMutation(api.eventSeries.importShiftsFromOccurrence);
   const localShiftCounterRef = useRef(0);
   const [shiftsOverride, setShiftsOverride] = useState<SeriesShiftTemplateDraft[] | null>(null);
-  const [shiftsDirty, setShiftsDirty] = useState(false);
+  // The draft that was last saved. A draft is unsaved unless it is that one, so
+  // an edit made while a save is running stays unsaved.
+  const [savedOverride, setSavedOverride] = useState<SeriesShiftTemplateDraft[] | null>(null);
+  const shiftsDirty = shiftsOverride !== null && shiftsOverride !== savedOverride;
 
   const form = useConvexForm<SeriesShiftEditorFormValues>({
     schema: seriesShiftEditorSchema,
@@ -157,20 +162,40 @@ export function EventSeriesShiftEditor({
   // Keyed on content, not identity: the series query re-runs on any occurrence
   // change and must not wipe unsaved edits.
   const shiftTemplatesSignature = JSON.stringify(shiftTemplates ?? []);
+  const blockTemplatesSignature = JSON.stringify(blockTemplates ?? []);
   const initialShifts = useMemo(
-    () => shiftTemplatesToDrafts(JSON.parse(shiftTemplatesSignature) as SeriesShiftTemplate[]),
-    [shiftTemplatesSignature],
+    () =>
+      shiftTemplatesToDrafts(
+        JSON.parse(shiftTemplatesSignature) as SeriesShiftTemplate[],
+        undefined,
+        JSON.parse(blockTemplatesSignature) as SeriesBlockTemplate[],
+      ),
+    [shiftTemplatesSignature, blockTemplatesSignature],
   );
 
-  // Reset local shift edits whenever the template identity changes (adjusting
-  // state in response to a prop change, computed during render rather than in
-  // an effect). Keeps form.reset — a library call, not React state — in the
-  // effect below.
+  // Adjusting state in response to a prop change, during render rather than in
+  // an effect. A slot names its section by number, so when the sections change
+  // (a Run of Show template save, an import, a colleague's edit) the draft is
+  // carried onto the new sections.
+  const [draftSectionsSignature, setDraftSectionsSignature] = useState(blockTemplatesSignature);
+  if (blockTemplatesSignature !== draftSectionsSignature) {
+    setDraftSectionsSignature(blockTemplatesSignature);
+    if (shiftsDirty && shiftsOverride) {
+      setShiftsOverride(
+        carryShiftDraftsToSections(
+          shiftsOverride,
+          JSON.parse(draftSectionsSignature) as SeriesBlockTemplate[],
+          blockTemplates ?? [],
+        ),
+      );
+    }
+  }
+  // The saved template changed: follow it, unless there are unsaved edits,
+  // which stay until they are saved or discarded.
   const [syncedInitialShifts, setSyncedInitialShifts] = useState(initialShifts);
   if (initialShifts !== syncedInitialShifts) {
     setSyncedInitialShifts(initialShifts);
-    setShiftsOverride(null);
-    setShiftsDirty(false);
+    if (!shiftsDirty) setShiftsOverride(null);
   }
   const shifts = shiftsOverride ?? initialShifts;
 
@@ -215,12 +240,10 @@ export function EventSeriesShiftEditor({
   }, [isDirty, onDirtyChange]);
 
   function updateShift(clientId: string, patch: Partial<SeriesShiftTemplateDraft>) {
-    setShiftsDirty(true);
     setShiftsOverride(shifts.map((row) => (row.clientId === clientId ? { ...row, ...patch } : row)));
   }
 
   function removeShift(clientId: string) {
-    setShiftsDirty(true);
     setShiftsOverride(shifts.filter((row) => row.clientId !== clientId));
   }
 
@@ -235,7 +258,6 @@ export function EventSeriesShiftEditor({
         clientId: `local-shift-${(localShiftCounterRef.current += 1)}`,
       }),
     ]);
-    setShiftsDirty(true);
   }
 
   async function applyTemplate(values: SeriesShiftEditorFormValues) {
@@ -253,16 +275,20 @@ export function EventSeriesShiftEditor({
     if (!Number.isFinite(parsedFromIndex) || parsedFromIndex < 0) {
       throw new Error(`Pick a ${groupDayNoun(kind)} to apply from.`);
     }
+    const sentOverride = shiftsOverride;
     const result = await regenerateShifts({
       id: seriesId,
       scope: values.applyScope,
       fromOccurrenceIndex: parsedFromIndex,
       shiftTemplates: templates,
+      madeAgainstBlockTemplates: blockTemplates,
     });
     onMessage(
-      `Saved crew template and applied open slots on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. Assigned crew were kept.`,
+      result.updatedCount === 0
+        ? `Saved crew template. ${setupApplyOutcome(kind, result)}`
+        : `Saved crew template and applied open slots on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. ${setupApplyOutcome(kind, result)}`,
     );
-    setShiftsDirty(false);
+    setSavedOverride(sentOverride);
     form.reset(values);
   }
 
@@ -279,15 +305,19 @@ export function EventSeriesShiftEditor({
         id: seriesId,
         eventId: importOccurrenceId as Id<"events">,
       });
+      setShiftsOverride(null);
+      const skipped =
+        result.skippedCount > 0
+          ? ` Skipped ${result.skippedCount} that ${result.skippedCount === 1 ? "is" : "are"} not on a section of the template.`
+          : "";
       onMessage(
-        `Imported ${result.templateCount} empty shift${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.`,
+        `Imported ${result.templateCount} empty shift${result.templateCount === 1 ? "" : "s"} into the ${kind === "multi_day" ? "booking" : "series"} template.${skipped}`,
       );
     });
   }
 
   function handleDiscard() {
     setShiftsOverride(null);
-    setShiftsDirty(false);
     form.reset({
       applyScope: "all",
       fromOccurrenceIndex: "0",
@@ -414,7 +444,11 @@ export function EventSeriesShiftEditor({
                 {crewBlockOptions.map((block) => {
                   const blockShifts = shifts.filter((shift) => shift.blockTemplateIndex === block.index);
                   return (
-                    <div key={block.index} className="space-y-2 rounded-md border p-2">
+                    <div
+                      key={block.index}
+                      className="space-y-2 rounded-md border p-2"
+                      data-testid="crew-template-section"
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-sm font-medium">
                           {block.label} ({block.blockType})
@@ -430,7 +464,11 @@ export function EventSeriesShiftEditor({
                       </div>
                       {blockShifts.length ? (
                         blockShifts.map((shift) => (
-                          <div key={shift.clientId} className="grid gap-2 md:grid-cols-6">
+                          <div
+                            key={shift.clientId}
+                            className="grid gap-2 md:grid-cols-6"
+                            data-testid="crew-template-slot"
+                          >
                             <Input
                               placeholder="Role"
                               value={shift.role}
@@ -505,7 +543,7 @@ export function EventSeriesShiftEditor({
           </Form>
           <p className="text-xs text-muted-foreground">
             Applying syncs the Run of Show sections on each selected {groupDayNoun(kind)}, then
-            replaces its open crew slots from this template. Assigned crew are kept.
+            replaces its open crew slots from this template. Assigned crew stay on their sections.
           </p>
           {form.saveError ? (
             <p className="text-sm text-destructive">{form.saveError}</p>

@@ -45,6 +45,14 @@ export function useInvoiceDraftData({
     linkedEvent && !linkedSeries ? { eventIds: linkedDayEvents.map((day) => day._id) } : "skip",
   );
 
+  // The same positions the Artists section lays the bill out from.
+  const artistPositions = useQuery(
+    api.eventArtistNeeds.listNeedStatusForEvents,
+    linkedEvent && !linkedSeries && linkedDayEvents.length > 0
+      ? { eventIds: linkedDayEvents.map((day) => day._id) }
+      : "skip",
+  );
+
   const createDraft = useMutation(api.invoices.createDraft);
   const updateDraft = useMutation(api.invoices.updateDraft);
   const scaffoldPullListFromInvoice = useMutation(api.eventPullLists.scaffoldFromInvoice);
@@ -90,6 +98,7 @@ export function useInvoiceDraftData({
     pullListSyncStatus,
     bandsForArtists,
     eventPerformers,
+    artistPositions,
     createDraft,
     updateDraft,
     scaffoldPullListFromInvoice,

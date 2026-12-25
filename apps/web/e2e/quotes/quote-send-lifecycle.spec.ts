@@ -6,7 +6,9 @@ import { e2eEnv } from "../helpers/env";
 import {
   createDraftInvoiceWithArtistLine,
   invoiceEditorHeading,
+  invoiceIdFromUrl,
   saveInvoiceEditor,
+  waitForInvoiceEditorUrl,
   type InvoiceRevisionsState,
 } from "../helpers/invoice";
 
@@ -246,5 +248,70 @@ test.describe("quote send lifecycle", () => {
     } finally {
       runConvex("e2eHelpers:setDefaultInvoiceTerms", { labels: [] });
     }
+  });
+  test("a quote created from an event is closed to the client until it is sent, and goes out with the lines its link filled in", async ({
+    page,
+    browser,
+  }) => {
+    const band = runConvex("e2eHelpers:ensureBandPayeeUser", {
+      email: e2eEnv.bandEmail,
+      password: e2eEnv.bandPassword,
+      name: e2eEnv.bandName,
+      bandName: e2eEnv.bandOrgName,
+    }) as { organizationId: string };
+    const stamp = Date.now();
+    const seeded = runConvex("e2eHelpers:seedEventReadyToQuote", {
+      title: `E2E Send From Event ${stamp}`,
+      bandOrganizationId: band.organizationId,
+    }) as { eventIds: string[]; contactEmail: string };
+
+    await page.goto(`/dashboard/events/${seeded.eventIds[0]}/billing`);
+    const createQuote = page.getByRole("main").getByTestId("create-quote-from-event");
+    await expect(createQuote).toBeEnabled({ timeout: 45_000 });
+    await createQuote.click();
+    await waitForInvoiceEditorUrl(page);
+    const invoiceId = invoiceIdFromUrl(page);
+    const drafted = await pollConvex<ReviewState>(
+      "e2eHelpers:getInvoiceReviewState",
+      { invoiceId },
+      (row) => Boolean(row?.publicApprovalToken),
+    );
+    const quotePath = `/event/${drafted.publicApprovalToken}?tab=quote`;
+
+    // The link fills the band's line in and the unsent draft saves it. None of that is a send.
+    await expect(page.getByTestId("invoice-group-artists")).toContainText(e2eEnv.bandOrgName, { timeout: 45_000 });
+    await expect(statusPill(page, "Not sent")).toBeVisible();
+    await expect(page.getByTestId("invoice-unsent-changes")).toHaveCount(0);
+    await asClient(browser, quotePath, async (client) => {
+      await expect(client.getByText("Quote unavailable").first()).toBeVisible({ timeout: 25_000 });
+    });
+
+    // Send waits for the link's lines and saves them first, so the client gets them.
+    const beforeSend = Date.now() - 5_000;
+    await page.getByTestId("invoice-send-quote-to-client").click();
+    await expect(page.locator("#quote-ready-to")).toHaveValue(seeded.contactEmail, { timeout: 25_000 });
+    await page.locator("#quote-ready-message").fill(`E2E from event ${stamp}`);
+    await page.getByTestId("send-quote-submit").click();
+    await pollConvex<ReviewState>(
+      "e2eHelpers:getInvoiceReviewState",
+      { invoiceId },
+      (row) => row?.clientReviewReadyAt != null && row.status === "finalized",
+    );
+    await waitForSentEmail({ to: seeded.contactEmail, template: "quote_updated", afterCreatedAt: beforeSend });
+    await expect(statusPill(page, "Sent")).toBeVisible({ timeout: 25_000 });
+
+    const history = await pollConvex<InvoiceRevisionsState>(
+      "e2eHelpers:getInvoiceRevisionsState",
+      { invoiceId },
+      (row) => row?.revisions.length === 1,
+    );
+    expect(history.revisions[0]).toMatchObject({ number: 1, kind: "sent" });
+    // The band's $500 booking is on the version sent, and nothing saved is left unsent.
+    expect(history.revisions[0]!.totalUsd).toBeGreaterThanOrEqual(500);
+    await expect(page.getByTestId("invoice-unsent-changes")).toHaveCount(0);
+    await asClient(browser, quotePath, async (client) => {
+      await expect(client.getByText(e2eEnv.bandOrgName).first()).toBeVisible({ timeout: 25_000 });
+      await expect(client.getByRole("button", { name: "Approve quote" })).toBeVisible();
+    });
   });
 });

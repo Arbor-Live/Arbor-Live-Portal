@@ -11,10 +11,12 @@ import {
   buildCrewRowsFromLinkedEvent,
   buildInvoiceCrewRowsFromShiftTemplateDrafts,
   applyCrewDayRates,
+  crewRowsOnLoad,
   mergeEventCrewWithManualRows,
   type CrewAssigneeRate,
   type CrewOtherShift,
   type InvoiceCrewRow,
+  type SavedCrewSource,
 } from "@/lib/invoice-crew-from-event";
 import type { SeriesShiftTemplateDraft } from "@/lib/event-series-shifts";
 import { getConvexAppErrorData, getConvexErrorMessage } from "@/lib/convex-error";
@@ -35,7 +37,7 @@ import {
   artistLineKey,
   adoptServerArtistChanges,
   artistRowFromLineItem,
-  artistRowPriceFields,
+  artistRowsFromLineup,
   buildInvoiceLineItems,
   buildInvoicePayload,
   emptyDraftFields,
@@ -43,6 +45,8 @@ import {
   emptyDraftLines,
   formatInvoiceDiscountInputValue,
   isTbdArtist,
+  linkFillPending,
+  savedBaselineSignature,
   serverArtistLinesByNeed,
   type CrewRow,
   type EquipmentRow,
@@ -105,7 +109,7 @@ export function useInvoiceDraft({
   const artistsHydratedFromInvoiceRef = useRef(false);
   const baselineSignaturePendingRef = useRef(false);
   const serverArtistLinesRef = useRef<ReturnType<typeof serverArtistLinesByNeed> | null>(null);
-  const savedCrewSnapshotRef = useRef<CrewRow[]>([]);
+  const savedCrewSnapshotRef = useRef<Array<{ row: CrewRow; source: SavedCrewSource }>>([]);
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
 
@@ -123,6 +127,7 @@ export function useInvoiceDraft({
     pullListSyncStatus,
     bandsForArtists,
     eventPerformers,
+    artistPositions,
     createDraft,
     updateDraft,
     scaffoldPullListFromInvoice,
@@ -449,13 +454,15 @@ export function useInvoiceDraft({
     hasHydratedFromServerRef.current = true;
     const savedCrewRows = lineItems.filter((row) => row.section === "crew");
     savedCrewSnapshotRef.current = savedCrewRows.map((row) => ({
-      label: row.label,
-      quantity: row.quantity.toString(),
-      rateUsd: row.rateUsd.toString(),
-      ...(row.memberCount && row.performanceHours
-        ? { people: row.memberCount.toString(), hours: row.performanceHours.toString() }
-        : {}),
-      ...(row.crewSource === "manual" ? { source: "manual" as const } : {}),
+      row: {
+        label: row.label,
+        quantity: row.quantity.toString(),
+        rateUsd: row.rateUsd.toString(),
+        ...(row.memberCount && row.performanceHours
+          ? { people: row.memberCount.toString(), hours: row.performanceHours.toString() }
+          : {}),
+      },
+      source: row.crewSource,
     }));
     const savedCustomRate =
       invoice.crewRateMode === "custom"
@@ -551,7 +558,7 @@ export function useInvoiceDraft({
     if (linkedEvent && !linkedSeries) {
       // Crew lines for a single linked event come from the event schedule editor.
       // Hand-added hours don't: restore those now so the schedule merge keeps them.
-      const manualRows = savedCrewSnapshotRef.current.filter((row) => row.source === "manual");
+      const manualRows = crewRowsOnLoad(savedCrewSnapshotRef.current, "event");
       if (manualRows.length) {
         setCrewRows((current) => [...current.filter((row) => row.source !== "manual"), ...manualRows]);
       }
@@ -559,7 +566,7 @@ export function useInvoiceDraft({
     }
 
     if (savedCrewSnapshotRef.current.length) {
-      setCrewRows(savedCrewSnapshotRef.current);
+      setCrewRows(crewRowsOnLoad(savedCrewSnapshotRef.current, linkedSeries ? "series" : "none"));
     }
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
 
@@ -568,36 +575,15 @@ export function useInvoiceDraft({
     if (artistsHydratedFromInvoiceRef.current) return;
     if (artistsBootstrappedFromEventRef.current) return;
     if (!linkedEvent || linkedSeries) return;
-    if (eventPerformers === undefined || bandsForArtists === undefined) return;
+    // The fill needs each position's other invoices, so it waits for them too.
+    if (eventPerformers === undefined || artistPositions === undefined) return;
 
     artistsBootstrappedFromEventRef.current = true;
-    if (eventPerformers.length === 0) return;
-
-    const rateByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.performerHourlyRateUsd]));
-    const membersByOrg = new Map(bandsForArtists.map((band) => [band.organizationId, band.memberCount]));
+    const filled = artistRowsFromLineup(eventPerformers, artistPositions, activeInvoiceId);
+    if (filled.length === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
-    setSection(
-      "artists",
-      eventPerformers.map((performer) => {
-        const base = {
-          organizationId: performer.organizationId,
-          label: performer.bandName,
-          eventId: performer.eventId,
-          needId: performer.needId ?? undefined,
-        };
-        // The booking's price is the one the quote bills.
-        if (performer.price) return { ...base, ...artistRowPriceFields(performer.price) };
-        const profileRate = rateByOrg.get(performer.organizationId) ?? 0;
-        const profileMembers = membersByOrg.get(performer.organizationId) ?? 0;
-        return {
-          ...base,
-          hours: "1",
-          people: profileMembers > 0 ? profileMembers.toString() : "1",
-          rateUsd: profileRate > 0 ? profileRate.toString() : "0",
-        };
-      }),
-    );
-  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, setSection]);
+    setSection("artists", filled);
+  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, artistPositions, activeInvoiceId, setSection]);
 
   // --- Host, contact, manager ---------------------------------------------
 
@@ -652,14 +638,14 @@ export function useInvoiceDraft({
   }
 
   function buildPayload() {
-    return buildInvoicePayload(fields, buildLineItems(), groups, contacts);
+    return buildInvoicePayload(fields, buildLineItems(), groups, contacts, invoiceData?.invoice);
   }
 
   const draftSignature = useMemo(() => {
     const payload = buildPayload();
     return payload ? JSON.stringify(payload) : "";
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately not on the catalog lookups; see the hook doc
-  }, [fields, lines, groups, contacts]);
+  }, [fields, lines, groups, contacts, invoiceData?.invoice]);
 
   const isDraftDirty =
     editorBaselineReady && invoiceFieldsHydrated && draftSignature !== "" && draftSignature !== lastSavedSignature;
@@ -753,13 +739,18 @@ export function useInvoiceDraft({
     }
 
     const payload = buildPayload();
-    if (!payload) return;
+    const baseline = savedBaselineSignature({
+      storedLineCount: invoiceData?.lineItems.length ?? 0,
+      isVoid: invoiceData?.invoice?.status === "void",
+      payloadSignature: payload ? JSON.stringify(payload) : null,
+    });
+    if (baseline === null) return;
 
     // One-time baseline establishment once all async dependencies (linked
     // event/series, groups, contacts, crew bootstrap) have settled, guarded
     // by baselineSignaturePendingRef so it never re-fires after that.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLastSavedSignature(JSON.stringify(payload));
+    setLastSavedSignature(baseline);
     baselineSignaturePendingRef.current = false;
     setEditorBaselineReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- buildPayload is recreated each render; deps are its closed-over fields
@@ -1043,6 +1034,13 @@ export function useInvoiceDraft({
 
     // Saving
     isDraftDirty,
+    /** The link hasn't filled this quote's lines in yet: a send waits for it. */
+    linkFillPending: linkFillPending({
+      saved: Boolean(invoiceId),
+      storedLineCount: invoiceData?.lineItems.length,
+      isVoid: invoiceData?.invoice?.status === "void",
+      baselineReady: editorBaselineReady,
+    }),
     saving,
     saveStatus: saveState.status,
     saveError: saveState.error,

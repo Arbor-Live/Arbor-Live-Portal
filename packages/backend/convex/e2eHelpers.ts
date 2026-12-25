@@ -1470,6 +1470,102 @@ export const seedPastDueInvoice = mutation({
 });
 
 /**
+ * Test-only: one approved invoice per payment state, for the Payments tab, the
+ * invoice list and the Ops Center: waiting, past due (day 5 and day 29),
+ * overdue (day 31 and a year old, outside the 90-day event window), an
+ * estimate whose payment isn't open yet, an approved quote ready to finalize,
+ * and one received. Names carry `label` so a spec can find its own rows.
+ */
+export const seedPaymentTrackingSet = mutation({
+  args: { label: v.string() },
+  returns: v.array(
+    v.object({ name: v.string(), invoiceId: v.id("invoices"), invoiceNumber: v.string() }),
+  ),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const cases: {
+      name: string;
+      totalUsd: number;
+      dueInDays?: number;
+      open: boolean;
+      eventEndedDaysAgo: number;
+      paidDaysAgo?: number;
+    }[] = [
+      { name: "waiting", totalUsd: 1200, dueInDays: 14, open: true, eventEndedDaysAgo: 3 },
+      { name: "past-due-5", totalUsd: 800, dueInDays: -5, open: true, eventEndedDaysAgo: 30 },
+      { name: "past-due-29", totalUsd: 640, dueInDays: -29, open: true, eventEndedDaysAgo: 60 },
+      { name: "overdue-31", totalUsd: 500, dueInDays: -31, open: true, eventEndedDaysAgo: 70 },
+      { name: "overdue-year-old", totalUsd: 950, dueInDays: -380, open: true, eventEndedDaysAgo: 400 },
+      { name: "not-open-estimate", totalUsd: 2100, dueInDays: 20, open: false, eventEndedDaysAgo: -20 },
+      { name: "ready-to-finalize", totalUsd: 760, dueInDays: undefined, open: false, eventEndedDaysAgo: 2 },
+      { name: "received", totalUsd: 430, dueInDays: -10, open: true, eventEndedDaysAgo: 25, paidDaysAgo: 4 },
+    ];
+    const out: { name: string; invoiceId: Id<"invoices">; invoiceNumber: string }[] = [];
+    for (const c of cases) {
+      const invoiceNumber = `ALINV-${makeInvoiceSuffix()}`;
+      const eventEnd = now - c.eventEndedDaysAgo * day;
+      const invoiceId = await ctx.db.insert("invoices", {
+        invoiceNumber,
+        status: "finalized",
+        issueDate: pacificDateKey(addPacificCalendarDays(eventEnd, -14)),
+        ...(c.dueInDays !== undefined
+          ? { dueDate: pacificDateKey(addPacificCalendarDays(now, c.dueInDays)) }
+          : {}),
+        managerUserId: "e2e-manager",
+        managerName: "E2E Admin",
+        managerEmail: "e2e-admin@arborlive.test",
+        clientGroupName: `${args.label} ${c.name}`,
+        clientContactName: "E2E Contact",
+        clientEmail: "e2e-client@example.com",
+        equipmentPricingMode: "nonSubsidized",
+        crewRateMode: "normal",
+        discountType: "amount",
+        discountValue: 0,
+        discountAmountUsd: 0,
+        equipmentSubtotalUsd: c.totalUsd,
+        externalRentalsSubtotalUsd: 0,
+        artistsSubtotalUsd: 0,
+        crewSubtotalUsd: 0,
+        feesSubtotalUsd: 0,
+        subtotalUsd: c.totalUsd,
+        totalUsd: c.totalUsd,
+        clientApprovalStatus: "approved",
+        approvedAt: eventEnd - 30 * day,
+        clientApprovalSignedName: "E2E Signer",
+        clientIsPaymentSubmitter: true,
+        ...(c.open ? { billingFinalizedAt: eventEnd + day } : {}),
+        ...(c.paidDaysAgo !== undefined
+          ? { paymentReceivedAt: now - c.paidDaysAgo * day, paymentReceivedByUserId: "e2e-manager" }
+          : {}),
+        publicApprovalToken: makeToken(),
+        publicApprovalTokenExpiresAt: now + 14 * day,
+        createdAt: eventEnd - 30 * day,
+        updatedAt: now,
+      });
+      await ctx.db.insert("events", {
+        title: `${args.label} ${c.name} show`,
+        status: "ready",
+        visibility: "internal",
+        invoiceId,
+        startAt: eventEnd - 4 * 60 * 60 * 1000,
+        endAt: eventEnd,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: false,
+        createdAt: eventEnd - 30 * day,
+        updatedAt: now,
+      });
+      out.push({ name: c.name, invoiceId, invoiceNumber });
+    }
+    return out;
+  },
+});
+
+/**
  * Test-only: a client-approved quote with a discount and stamped crew lines
  * (crew names in the labels). Approved at $1,000 − $40 = $960, with its
  * approved version pinned, and still an estimate so the editor can change it.
@@ -2922,6 +3018,153 @@ export const seedOnShiftEvent = internalMutation({
   },
 });
 
+/**
+ * Test-only: a crewed event in a nested venue (address and maps link inherited
+ * from the parent). Setup 5 to 7 PM, Show 7 to 11 PM, Strike 12:15 AM the next
+ * day. The viewer works Setup and Strike (Strike's call time is 11:45 PM the
+ * night before), a teammate works the Show, and a day-of lead has a phone.
+ * `crowded` adds a second "Setup" the next morning and a long Show crew.
+ * Removed by `clearOnShiftEvent` (its venues stay).
+ */
+export const seedCrewShiftCardEvent = internalMutation({
+  args: {
+    userId: v.string(),
+    teammateUserId: v.string(),
+    leadUserId: v.string(),
+    title: v.string(),
+    /** Leaves the viewer off the crew, to prove they get no card. */
+    viewerOffCrew: v.optional(v.boolean()),
+    crowded: v.optional(v.boolean()),
+  },
+  returns: v.object({ eventId: v.id("events") }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const minute = 60 * 1000;
+    const dayKey = pacificDateKey(now + 3 * 24 * 60 * minute);
+    const at = (offsetDays: number, time: string) =>
+      pacificDateAndTimeToMs(addDaysToDateKey(dayKey, offsetDays), time)!;
+    const setupStart = at(0, "17:00");
+    const showStart = at(0, "19:00");
+    const showEnd = at(0, "23:00");
+    const strikeStart = at(1, "00:15");
+    const strikeEnd = at(1, "01:15");
+    const building = await ctx.db.insert("venues", {
+      name: "E2E Hall",
+      path: `E2E Hall ${now}`,
+      kind: "building",
+      venueType: "concert hall",
+      address: "327 Lasuen St, Stanford, CA",
+      googleMapsUrl: "https://maps.example/e2e-hall",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const venueId = await ctx.db.insert("venues", {
+      name: "Studio",
+      parentId: building,
+      path: `E2E Hall ${now} > Studio`,
+      kind: "indoor",
+      venueType: "studio",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const profile = await ctx.db
+      .query("userAdminProfiles")
+      .withIndex("by_userId", (q) => q.eq("userId", args.leadUserId))
+      .unique();
+    if (profile) await ctx.db.patch(profile._id, { phone: "650-555-0142" });
+    else {
+      await ctx.db.insert("userAdminProfiles", {
+        userId: args.leadUserId,
+        phone: "650-555-0142",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const eventId = await ctx.db.insert("events", {
+      title: args.title,
+      venueId,
+      venueName: `E2E Hall ${now} > Studio`,
+      status: "ready",
+      visibility: "internal",
+      startAt: setupStart,
+      endAt: strikeEnd,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: true,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: false,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      dayOfLeadUserId: args.leadUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const addBlock = (blockType: "setup" | "show" | "strike", label: string, startsAt: number, endsAt: number, dayIndex: number) =>
+      ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType,
+        label,
+        dayIndex,
+        startsAt,
+        endsAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+    const setup = await addBlock("setup", "Setup", setupStart, showStart, 0);
+    const show = await addBlock("show", "Show", showStart, showEnd, 0);
+    const strike = await addBlock("strike", "Strike", strikeStart, strikeEnd, 1);
+    const shifts: Array<{
+      userId: string;
+      personName?: string;
+      scheduleBlockId: Id<"eventScheduleBlocks">;
+      role: string;
+      startsAt: number;
+      endsAt: number;
+      callTime?: number;
+    }> = [
+      { userId: args.userId, scheduleBlockId: setup, role: "Stagehand", startsAt: setupStart, endsAt: showStart, callTime: setupStart - 30 * minute },
+      { userId: args.userId, scheduleBlockId: strike, role: "Load-out", startsAt: strikeStart, endsAt: strikeEnd, callTime: strikeStart - 30 * minute },
+      { userId: args.teammateUserId, scheduleBlockId: show, role: "Monitors", startsAt: showStart, endsAt: showEnd },
+    ];
+    if (args.crowded) {
+      const setupTwo = await addBlock("setup", "Setup", at(1, "10:00"), at(1, "12:00"), 1);
+      const names = ["Avery Chen", "Bo Alvarez", "Casey Morgan", "Dev Patel", "Eli Brooks", "Fern Okafor", "Gus Lindqvist", "Hana Kim", "Ines Duarte", "Jules Park"];
+      names.forEach((personName, index) => {
+        shifts.push({
+          userId: `e2e-crowd-${index}`,
+          personName,
+          scheduleBlockId: show,
+          role: ["FOH", "A2", "Lights", "Camera", "Stage"][index % 5]!,
+          startsAt: showStart,
+          endsAt: showEnd,
+        });
+      });
+      names.slice(0, 4).forEach((personName, index) => {
+        shifts.push({
+          userId: `e2e-crowd-${index}`,
+          personName,
+          scheduleBlockId: setupTwo,
+          role: "Stagehand",
+          startsAt: at(1, "10:00"),
+          endsAt: at(1, "12:00"),
+        });
+      });
+    }
+    for (const shift of shifts.filter((row) => !(args.viewerOffCrew && row.userId === args.userId))) {
+      await ctx.db.insert("eventCrewShifts", {
+        eventId,
+        hours: (shift.endsAt - shift.startsAt) / (60 * minute),
+        postedToExpense: false,
+        createdAt: now,
+        updatedAt: now,
+        ...shift,
+      });
+    }
+    return { eventId };
+  },
+});
+
 /** Test-only: removes a `seedOnShiftEvent` fixture so it stops showing on crew home. */
 export const clearOnShiftEvent = internalMutation({
   args: { eventId: v.id("events") },
@@ -2933,6 +3176,11 @@ export const clearOnShiftEvent = internalMutation({
       .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
       .take(50);
     for (const shift of shifts) await ctx.db.delete(shift._id);
+    const blocks = await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(50);
+    for (const block of blocks) await ctx.db.delete(block._id);
     await ctx.db.delete(args.eventId);
     return null;
   },
@@ -2987,6 +3235,171 @@ export const seedOrphanedOpenShifts = mutation({
     }
 
     return { shiftCount: blocks.length, deletedBlockCount: blocks.length };
+  },
+});
+
+/**
+ * Test-only: a weekly series with staffed days and a template that has moved
+ * on from them. The first occurrence is over, the next two are upcoming. Every
+ * day has Setup (first crew member), Show (second) and Strike (first, plus an
+ * open slot, or the second crew member with `fullyStaffed`). The template
+ * starts Setup an hour earlier, and the crew template has one slot per shift.
+ */
+export const seedStaffedSeries = mutation({
+  args: {
+    title: v.string(),
+    crew: v.array(v.object({ userId: v.string(), name: v.string() })),
+    fullyStaffed: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    seriesId: v.id("eventSeries"),
+    runOfShowTemplatePath: v.string(),
+    crewTemplatePath: v.string(),
+    days: v.array(v.object({ eventId: v.id("events"), schedulePath: v.string() })),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const [setupCrew, showCrew] = args.crew;
+    if (!setupCrew || !showCrew) throw new Error("seedStaffedSeries needs two crew members.");
+    const now = Date.now();
+    const HOUR = 3_600_000;
+    const windows = [-7, 7, 14].map((daysAhead) => futureEventWindow(daysAhead));
+    const showMs = windows[0]!.endAt - windows[0]!.startAt;
+    const sections = [
+      { blockType: "setup" as const, label: "Setup", offsetMs: -2 * HOUR, durationMs: 2 * HOUR },
+      { blockType: "show" as const, label: "Show", offsetMs: 0, durationMs: showMs },
+      { blockType: "strike" as const, label: "Strike", offsetMs: showMs, durationMs: HOUR },
+    ];
+    const templateSections = sections.map((section) =>
+      section.label === "Setup" ? { ...section, offsetMs: -3 * HOUR, durationMs: 3 * HOUR } : section,
+    );
+    const seriesId = await ctx.db.insert("eventSeries", {
+      kind: "recurring",
+      title: args.title,
+      status: "active",
+      anchorStartAt: windows[0]!.startAt,
+      anchorEndAt: windows[0]!.endAt,
+      intervalWeeks: 1,
+      occurrenceCount: windows.length,
+      timezone: "America/Los_Angeles",
+      requiresShowWindow: true,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      blockTemplates: templateSections.map((section) => ({
+        blockType: section.blockType,
+        label: section.label,
+        dayIndex: 0,
+        offsetMs: section.offsetMs,
+        durationMs: section.durationMs,
+      })),
+      shiftTemplates: templateSections.flatMap((section, blockTemplateIndex) =>
+        Array.from({ length: section.label === "Strike" ? 2 : 1 }, () => ({
+          role: section.label,
+          blockTemplateIndex,
+          offsetMs: section.offsetMs,
+          durationMs: section.durationMs,
+        })),
+      ),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const days: Array<{ eventId: Id<"events">; schedulePath: string }> = [];
+    for (const [occurrenceIndex, window] of windows.entries()) {
+      const eventId = await ctx.db.insert("events", {
+        title: args.title,
+        status: "tentative",
+        visibility: "public",
+        publicToken: makeToken(),
+        seriesId,
+        occurrenceIndex,
+        seriesDetached: false,
+        startAt: window.startAt,
+        endAt: window.endAt,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: true,
+        eventType: "Crewed Event",
+        teamsInterested: ["Sound"],
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const section of sections) {
+        const startsAt = window.startAt + section.offsetMs;
+        const endsAt = startsAt + section.durationMs;
+        const scheduleBlockId = await ctx.db.insert("eventScheduleBlocks", {
+          eventId,
+          blockType: section.blockType,
+          label: section.label,
+          dayIndex: 0,
+          startsAt,
+          endsAt,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const onSection = [
+          section.label === "Show" ? showCrew : setupCrew,
+          ...(section.label === "Strike" ? [args.fullyStaffed ? showCrew : undefined] : []),
+        ];
+        for (const person of onSection) {
+          await ctx.db.insert("eventCrewShifts", {
+            eventId,
+            scheduleBlockId,
+            role: section.label,
+            personName: person?.name,
+            userId: person?.userId,
+            startsAt,
+            endsAt,
+            hours: Number((section.durationMs / HOUR).toFixed(2)),
+            postedToExpense: false,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+      days.push({ eventId, schedulePath: `/dashboard/events/${eventId}/schedule` });
+    }
+    return {
+      seriesId,
+      runOfShowTemplatePath: `/dashboard/events/series/${seriesId}/run-of-show`,
+      crewTemplatePath: `/dashboard/events/series/${seriesId}/crew`,
+      days,
+    };
+  },
+});
+
+/**
+ * Test-only: an event's crew as the board shows it, in start order: who is on
+ * which section, and when.
+ */
+export const getEventCrewBySection = query({
+  args: { eventId: v.id("events") },
+  returns: v.array(
+    v.object({
+      userId: v.union(v.string(), v.null()),
+      section: v.union(v.string(), v.null()),
+      startsAt: v.number(),
+      endsAt: v.number(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const shifts = await ctx.db
+      .query("eventCrewShifts")
+      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", args.eventId))
+      .take(200);
+    const rows = [];
+    for (const shift of shifts) {
+      const block = shift.scheduleBlockId ? await ctx.db.get(shift.scheduleBlockId) : null;
+      rows.push({
+        userId: shift.userId?.trim() || null,
+        section: block?.label ?? null,
+        startsAt: shift.startsAt,
+        endsAt: shift.endsAt,
+      });
+    }
+    return rows;
   },
 });
 
@@ -4404,6 +4817,9 @@ export const getInvoiceEditorState = query({
       publicApprovalToken: v.union(v.string(), v.null()),
       publicPath: v.union(v.string(), v.null()),
       paymentReceivedAt: v.union(v.number(), v.null()),
+      paymentReceivedAmountUsd: v.union(v.number(), v.null()),
+      paymentReceivedReference: v.union(v.string(), v.null()),
+      paymentUndoneAt: v.union(v.number(), v.null()),
       clientApprovalStatus: v.union(v.string(), v.null()),
     }),
   ),
@@ -4419,6 +4835,9 @@ export const getInvoiceEditorState = query({
       publicApprovalToken: token,
       publicPath: token ? `/event/${token}` : null,
       paymentReceivedAt: invoice.paymentReceivedAt ?? null,
+      paymentReceivedAmountUsd: invoice.paymentReceivedAmountUsd ?? null,
+      paymentReceivedReference: invoice.paymentReceivedReference ?? null,
+      paymentUndoneAt: invoice.paymentUndoneAt ?? null,
       clientApprovalStatus: invoice.clientApprovalStatus ?? null,
     };
   },
@@ -8183,5 +8602,297 @@ export const generateRingThumbnailUploadUrl = mutation({
   handler: async (ctx) => {
     assertE2eHelpersEnabled();
     return { uploadUrl: await ctx.storage.generateUploadUrl() };
+  },
+});
+
+/**
+ * Test-only: an event staff have planned but not billed. It has a host with
+ * one billing contact, a staffed-open Run of Show (setup and show sections,
+ * one open crew slot on setup), one pull-list row, and, when a band is given,
+ * a priced headliner with a draft payout. `days: 2` makes a multi-day booking
+ * whose invoice is gone, so its Budget tab offers to create one.
+ */
+export const seedEventReadyToQuote = mutation({
+  args: {
+    title: v.string(),
+    days: v.optional(v.union(v.literal(1), v.literal(2))),
+    bandOrganizationId: v.optional(v.string()),
+    /** Shared by events seeded in the same test, so their quotes bill one host. */
+    hostName: v.optional(v.string()),
+    /** No crew, gear or lineup: a quote created from it has nothing to fill in. */
+    bare: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    eventIds: v.array(v.id("events")),
+    groupId: v.union(v.id("eventSeries"), v.null()),
+    hostName: v.string(),
+    contactEmail: v.string(),
+    gearName: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const hostName = args.hostName?.trim() || `${args.title} Host`;
+    const contactEmail = "e2e-quote-contact@example.com";
+    const normalizedName = hostName.toLowerCase().replace(/\s+/g, " ");
+    const existingHost = await ctx.db
+      .query("invoiceGroups")
+      .withIndex("by_normalizedName", (q) => q.eq("normalizedName", normalizedName))
+      .first();
+    const hostGroupId =
+      existingHost?._id ??
+      (await ctx.db.insert("invoiceGroups", {
+        name: hostName,
+        normalizedName,
+        type: "vso",
+        equipmentPricingMode: "subsidized",
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+        lastUsedAt: now,
+      }));
+    if (!existingHost) {
+      await ctx.db.insert("invoiceContacts", {
+        groupId: hostGroupId,
+        firstName: "Jordan",
+        lastName: "Rivera",
+        email: contactEmail,
+        phone: "650-555-0100",
+        active: true,
+        lastUsedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const gearName = `${args.title} Speaker`;
+    const typeId = await ctx.db.insert("inventoryTypes", {
+      name: gearName,
+      category: "speakers",
+      model: "E2E-12",
+      subsidizedRentalPriceUsd: 20,
+      nonSubsidizedRentalPriceUsd: 40,
+      manualUrls: [],
+      capabilities: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const dayCount = args.days ?? 1;
+    const windows = Array.from({ length: dayCount }, (_, index) => futureEventWindow(24 + index));
+    const groupId =
+      dayCount > 1
+        ? await ctx.db.insert("eventSeries", {
+            kind: "multi_day",
+            title: args.title,
+            status: "active",
+            anchorStartAt: windows[0]!.startAt,
+            anchorEndAt: windows[0]!.endAt,
+            timezone: "America/Los_Angeles",
+            requiresShowWindow: true,
+            venueName: "E2E Quote Venue",
+            eventType: "Crewed Event",
+            hostGroupId,
+            host: hostName,
+            createdAt: now,
+            updatedAt: now,
+          })
+        : null;
+
+    const eventIds: Id<"events">[] = [];
+    for (const [index, window] of windows.entries()) {
+      const eventId = await ctx.db.insert("events", {
+        title: dayCount > 1 ? `${args.title} — Day ${index + 1}` : args.title,
+        status: "tentative",
+        visibility: "internal",
+        publicToken: makeToken(),
+        startAt: window.startAt,
+        endAt: window.endAt,
+        timezone: "America/Los_Angeles",
+        spansMultipleDays: false,
+        setupOnly: false,
+        strikeOnly: false,
+        requiresShowWindow: true,
+        venueName: "E2E Quote Venue",
+        eventType: "Crewed Event",
+        hostGroupId,
+        host: hostName,
+        ...(groupId ? { seriesId: groupId, occurrenceIndex: index } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+      eventIds.push(eventId);
+      if (args.bare) continue;
+      const setupId = await ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType: "setup",
+        label: "Setup",
+        dayIndex: 0,
+        startsAt: window.startAt - 2 * hour,
+        endsAt: window.startAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventScheduleBlocks", {
+        eventId,
+        blockType: "show",
+        label: "Show",
+        dayIndex: 0,
+        startsAt: window.startAt,
+        endsAt: window.endAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventCrewShifts", {
+        eventId,
+        scheduleBlockId: setupId,
+        role: "Sound",
+        startsAt: window.startAt - 2 * hour,
+        endsAt: window.startAt,
+        hours: 2,
+        postedToExpense: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventPullListItems", {
+        eventId,
+        lineKind: "type",
+        typeId,
+        label: gearName,
+        quantityRequired: 2,
+        quantityPulled: 0,
+        quantityCheckedOut: 0,
+        source: "manual",
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (args.bandOrganizationId && index === 0) {
+        const needId = await ctx.db.insert("eventArtistNeeds", {
+          eventId,
+          sortOrder: 0,
+          label: "Headliner",
+          artistTypes: ["band"],
+          status: "open",
+          price: { pricingMode: "fixed_total", totalUsd: 500 },
+          createdAt: now,
+          updatedAt: now,
+        });
+        await ctx.db.insert("eventBandParticipations", {
+          eventId,
+          organizationId: args.bandOrganizationId,
+          role: "headliner",
+          needId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        // An explicitly priced act has its payout started, as the Lineup does.
+        await ctx.db.insert("eventBandPayments", {
+          eventId,
+          organizationId: args.bandOrganizationId,
+          pricingMode: "fixed_total",
+          totalUsd: 500,
+          status: "draft",
+          confirmationToken: await allocateBandPaymentConfirmationToken(ctx),
+          createdAt: now,
+          updatedAt: now,
+        });
+        await syncEventBandsCost(ctx, eventId);
+      }
+    }
+    return { eventIds, groupId, hostName, contactEmail, gearName };
+  },
+});
+
+/** Test-only: how an event is billed, and the lines its primary invoice has saved. */
+export const getEventBillingState = query({
+  args: { eventId: v.id("events") },
+  returns: v.object({
+    invoiceId: v.union(v.id("invoices"), v.null()),
+    groupId: v.union(v.id("eventSeries"), v.null()),
+    extraInvoiceIds: v.array(v.id("invoices")),
+    invoice: v.union(
+      v.null(),
+      v.object({
+        invoiceNumber: v.string(),
+        clientGroupName: v.union(v.string(), v.null()),
+        clientEmail: v.union(v.string(), v.null()),
+        dueDate: v.union(v.string(), v.null()),
+        totalUsd: v.number(),
+        linkedEventIds: v.array(v.id("events")),
+      }),
+    ),
+    lines: v.array(
+      v.object({
+        section: v.string(),
+        label: v.string(),
+        quantity: v.number(),
+        amountUsd: v.number(),
+        crewSource: v.union(v.string(), v.null()),
+      }),
+    ),
+    /** The event's own pull list and bill: linking a quote must leave both alone. */
+    pullRows: v.array(v.object({ label: v.string(), quantityRequired: v.number(), source: v.string() })),
+    bookedActs: v.array(v.string()),
+  }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const event = await ctx.db.get(args.eventId);
+    if (!event) throw new Error("Event not found.");
+    const pullRows = await ctx.db
+      .query("eventPullListItems")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(100);
+    const participations = await ctx.db
+      .query("eventBandParticipations")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(50);
+    const invoice = event.invoiceId ? await ctx.db.get(event.invoiceId) : null;
+    const extras = await ctx.db
+      .query("eventInvoiceLinks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(20);
+    const lines = invoice
+      ? await ctx.db
+          .query("invoiceLineItems")
+          .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
+          .take(200)
+      : [];
+    const linkedEvents = invoice
+      ? await ctx.db
+          .query("events")
+          .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoice._id))
+          .take(50)
+      : [];
+    return {
+      invoiceId: invoice?._id ?? null,
+      groupId: event.seriesId ?? null,
+      extraInvoiceIds: extras.map((link) => link.invoiceId),
+      invoice: invoice
+        ? {
+            invoiceNumber: invoice.invoiceNumber,
+            clientGroupName: invoice.clientGroupName ?? null,
+            clientEmail: invoice.clientEmail ?? null,
+            dueDate: invoice.dueDate ?? null,
+            totalUsd: invoice.totalUsd,
+            linkedEventIds: linkedEvents
+              .sort((a, b) => a.startAt - b.startAt)
+              .map((linked) => linked._id),
+          }
+        : null,
+      lines: lines.map((line) => ({
+        section: line.section,
+        label: line.label,
+        quantity: line.quantity,
+        amountUsd: line.amountUsd,
+        crewSource: line.crewSource ?? null,
+      })),
+      pullRows: pullRows.map((row) => ({
+        label: row.label,
+        quantityRequired: row.quantityRequired,
+        source: row.source,
+      })),
+      bookedActs: participations.map((row) => row.organizationId),
+    };
   },
 });

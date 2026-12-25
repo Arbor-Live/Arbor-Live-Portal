@@ -24,6 +24,7 @@ import {
   applyShiftTimesOverrideFlags,
   attachShiftsToPersistedBlocks,
   blockDraftFromRow,
+  applyEmptySlotCleanup,
   mergeServerActBlocks,
   mergeServerHashSchedule,
   mergeServerTraineeShifts,
@@ -43,7 +44,12 @@ import {
   getEventEditorTabPath,
   type EventEditorTabId,
 } from "@/lib/event-editor-tabs";
-import { eventGroupKind, groupDayNoun, type SeriesEditScope } from "@/lib/event-series";
+import {
+  eventGroupKind,
+  groupDayNoun,
+  setupApplyOutcome,
+  type SeriesEditScope,
+} from "@/lib/event-series";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 import type { SaveStatus } from "@/hooks/use-convex-form";
@@ -60,7 +66,7 @@ import {
   type EventDraft,
   type ShiftDraft,
 } from "@/components/events/workspace/event-draft";
-import { isTraineeShift } from "@/lib/crew-shift-kinds";
+import { isOpenSlot, isTraineeShift } from "@/lib/crew-shift-kinds";
 import { isSectionBlockType } from "@/lib/schedule-block-types";
 
 type SavedSchedule = { blocks: TimelineBlockDraft[]; shifts: ShiftDraft[] };
@@ -311,6 +317,11 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const seriesMeta = eventData?.series ?? null;
   const canEdit = eventData?.canEdit ?? false;
   const readOnly = eventData !== undefined && !canEdit;
+  // Crew who can't edit get their own shift first; a hash's crew work from its runner.
+  const askedForMyShift =
+    readOnly && !isHash && eventData !== null && eventData?.event.status !== "cancelled";
+  const myShift = useQuery(api.eventCrew.getMyShiftForEvent, askedForMyShift ? { eventId } : "skip");
+  const myShiftLoading = askedForMyShift && myShift === undefined;
 
   useBeforeUnload(
     dirty.size > 0 && canEdit,
@@ -527,8 +538,11 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     try {
       const result = await applyDaySetupMutation({ eventId, ...args });
       const count = result.updatedCount;
-      const noun = groupDayNoun(eventGroupKind(seriesMeta), count !== 1);
-      notify.success(`Applied this day's setup to ${count} other ${noun}.`);
+      const kind = eventGroupKind(seriesMeta);
+      const applied = `Applied this day's setup to ${count} other ${groupDayNoun(kind, count !== 1)}.`;
+      notify.success(
+        result.scheduleApplied ? `${applied} ${setupApplyOutcome(kind, result)}` : applied,
+      );
       return true;
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
@@ -579,35 +593,27 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
 
   async function removeUnlinkedShifts() {
     const shouldDelete = await confirm({
-      title: "Delete unlinked shifts?",
+      title: "Delete empty unlinked slots?",
       description:
-        "Deletes crew shifts that aren't on any section of the run of show. Trainees stay.",
+        "Deletes open crew slots that aren't on any section of the run of show. Shifts with someone assigned stay, and so do trainees.",
       destructive: true,
-      confirmLabel: "Delete shifts",
+      confirmLabel: "Delete empty slots",
     });
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      const remaining = shifts.filter((shift) => !isShiftUnlinked(shift));
-      setShifts(remaining);
-      // Server already dropped these rows; keep them out of the unsaved diff.
-      setScheduleBaseline((prev) => {
-        if (!prev) return prev;
-        const saved = JSON.parse(prev) as SavedSchedule;
-        return JSON.stringify({
-          blocks: saved.blocks,
-          shifts: saved.shifts.filter(
-            (shift) =>
-              isTraineeShift(shift) ||
-              saved.blocks.some(
-                (block) => isSectionBlockType(block.blockType) && shiftBelongsToBlock(shift, block),
-              ),
-          ),
-        });
+      const cleanup = applyEmptySlotCleanup({
+        shifts,
+        deletedShiftIds: result.deletedShiftIds,
+        savedRows: new Map(result.keptShifts.map((row) => [row._id, shiftDraftFromRow(row)])),
+        isUnlinked: isShiftUnlinked,
+        isEmpty: isOpenSlot,
       });
-      notify.success(
-        `Deleted ${result.deletedCount} unlinked shift${result.deletedCount === 1 ? "" : "s"}.`,
-      );
+      // An updater, not this render's `shifts`: a trainee the server merged in
+      // while the dialog was open must stay in the draft.
+      setShifts(cleanup.cleanDraft);
+      setScheduleBaseline((prev) => (prev ? cleanup.cleanSnapshot(prev) : prev));
+      notify.success(cleanup.message);
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }
@@ -622,6 +628,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     canSeeBilling,
     canEdit,
     readOnly,
+    myShift,
+    myShiftLoading,
     activeTab: resolvedActiveTab,
     visibleTabs,
     isHash,

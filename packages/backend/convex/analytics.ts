@@ -404,7 +404,8 @@ export const getQuoteCashCycle = query({
         paymentReceivedAt >= args.startMs &&
         paymentReceivedAt <= args.endMs
       ) {
-        approveToPaidDays.push(msToDays(paymentReceivedAt - approvedAt));
+        // A payment backdated to before approval would read as negative days.
+        approveToPaidDays.push(Math.max(0, msToDays(paymentReceivedAt - approvedAt)));
       }
     }
 

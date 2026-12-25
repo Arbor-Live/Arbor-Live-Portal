@@ -30,6 +30,7 @@ import { PublicPostEventSection } from "@/components/public/public-post-event-se
 import { PublicStaffDashboardLinks } from "@/components/public/public-staff-dashboard-links";
 import { PublicEventPosterSection } from "@/components/public/public-event-poster-section";
 import { PublicEventArtists } from "@/components/public/public-artist-card";
+import { ARBOR_CONTACT_EMAIL } from "@/lib/landing-content";
 import type { PublicQuoteApprovalFormValues } from "@/lib/validations/crew-availability";
 import type { PublicPaymentContactsFormValues } from "@/lib/validations/crew-availability";
 
@@ -51,6 +52,10 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
     token,
   });
   const poster = useQuery(api.publicEventPoster.getByQuoteToken, { token });
+  const voidedNotice = useQuery(
+    api.invoices.getVoidedQuoteNoticeByToken,
+    data === null ? { token } : "skip",
+  );
   const recordQuoteView = useMutation(api.invoices.recordPublicQuoteView);
   const recordedQuoteView = useRef(false);
   const approve = useMutation(api.invoices.approveByToken);
@@ -88,6 +93,33 @@ export function PublicEventLifecycleClient({ token }: { token: string }) {
     return (
       <PublicSiteChrome>
         <PublicPortalPageSkeleton titleWidth="w-48" />
+      </PublicSiteChrome>
+    );
+  }
+  if (!data && voidedNotice === undefined) {
+    return (
+      <PublicSiteChrome>
+        <PublicPortalPageSkeleton titleWidth="w-48" />
+      </PublicSiteChrome>
+    );
+  }
+  if (!data && voidedNotice) {
+    const contactEmail = voidedNotice.manager.email ?? ARBOR_CONTACT_EMAIL;
+    return (
+      <PublicSiteChrome>
+        <PublicPageHero title={`Quote ${voidedNotice.invoiceNumber}`} subtitle="This quote was cancelled." />
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
+          <p className="text-sm" data-testid="public-quote-voided">
+            This quote was cancelled. Contact {voidedNotice.manager.name} at{" "}
+            <a
+              href={`mailto:${contactEmail}`}
+              className="font-medium text-foreground underline underline-offset-2"
+            >
+              {contactEmail}
+            </a>{" "}
+            with any questions.
+          </p>
+        </div>
       </PublicSiteChrome>
     );
   }

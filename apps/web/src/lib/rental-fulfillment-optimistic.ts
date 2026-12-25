@@ -28,6 +28,14 @@ function recomputeNeeds(needs: NeedSummary[], units: OutboundUnit[]): NeedSummar
   });
 }
 
+/** The label the pull-list line gives a unit, which a substitute's name may have replaced. */
+function lineLabel(needs: NeedSummary[], unit: OutboundUnit) {
+  return (
+    needs.find((need) => need.pullListItemId === unit.pullListItemId && need.typeId === unit.typeId)
+      ?.label ?? unit.label
+  );
+}
+
 function patchOutboundWorkspace(
   localStore: OptimisticLocalStore,
   eventId: Id<"events">,
@@ -97,10 +105,11 @@ export function optimisticSetOutboundDisposition(
         outboundStatus: args.status,
         updatedAt: now,
       };
-      if (args.status === "no_tag" || args.status === "replace") {
+      if (args.status === "no_tag" || args.status === "replace" || unit.outboundStatus === "replace") {
         delete next.inventoryItemId;
         delete next.assetId;
       }
+      if (unit.outboundStatus === "replace") next.label = lineLabel(current.needs, unit);
       return next;
     });
     return {
@@ -153,6 +162,7 @@ export function optimisticUndoOutboundUnit(
   patchOutboundWorkspace(localStore, eventId, (current) => {
     const target = current.units.find((unit) => unit._id === args.unitId);
     if (!target || target.outboundStatus === "pending") return current;
+    if (current.status === "completed" && !target.addedAfterCompletion) return current;
 
     const now = Date.now();
     const units = !target.pullListItemId
@@ -161,6 +171,7 @@ export function optimisticUndoOutboundUnit(
           if (unit._id !== args.unitId) return unit;
           const next: OutboundUnit = {
             ...unit,
+            label: lineLabel(current.needs, unit),
             outboundStatus: "pending",
             updatedAt: now,
           };
@@ -255,6 +266,15 @@ export function optimisticCompleteReturn(
     ...current,
     status: "completed",
     pendingCount: 0,
+    missingUnits: current.units
+      .filter((unit) => unit.returnStatus === "missing")
+      .map((unit) => ({
+        unitId: unit._id,
+        label: unit.label,
+        assetId: unit.assetId,
+        inventoryItemId: unit.inventoryItemId,
+        retired: false,
+      })),
   }));
 
   const summary = localStore.getQuery(api.eventRentalFulfillment.getFulfillmentSummary, {

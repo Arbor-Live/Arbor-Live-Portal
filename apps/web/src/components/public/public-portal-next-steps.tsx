@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { BRAND_CREDIT_DISCOUNTED_URL } from "@/lib/brand-guidelines";
 import { Card } from "@/components/ui/card";
+import { derivePortalPhase, type PortalProgressInput } from "@/lib/portal-progress";
 import { cn } from "@/lib/utils";
 
 export type PortalStepTone = "action" | "waiting" | "done" | "info";
@@ -34,23 +35,7 @@ export type PortalStep = {
   icon?: Icon;
 };
 
-export type PortalNextStepInput = {
-  declined: boolean;
-  finalized: boolean;
-  quoteReady: boolean;
-  approvalStatus: "pending" | "approved" | "changes_requested";
-  /** Staff are changing the quote: approving waits for the version they send next. */
-  updatePending?: boolean;
-  payment: {
-    canSubmit: boolean;
-    submitted: boolean;
-    received: boolean;
-    /** Approved estimate: payment waits for the final invoice after the event. */
-    awaitingFinal?: boolean;
-    /** Staff settled the final invoice. */
-    final?: boolean;
-  };
-  eventEnded: boolean;
+export type PortalNextStepInput = PortalProgressInput & {
   eventTitle?: string;
   feedbackSubmitted: boolean;
   albumShareUrl?: string;
@@ -74,104 +59,114 @@ const STEP_TONE_ORDER: Record<PortalStepTone, number> = {
 export function derivePortalNextSteps(input: PortalNextStepInput): PortalStep[] {
   const steps: PortalStep[] = [];
 
-  if (input.declined) {
-    steps.push({
-      key: "declined",
-      tone: "info",
-      icon: InfoIcon,
-      title: "This request was declined",
-      body: "Reach out if you have any questions.",
-    });
-    return steps;
-  }
-  if (input.finalized) {
-    steps.push({
-      key: "finalized",
-      tone: "info",
-      icon: InfoIcon,
-      title: "This request is finalized",
-    });
-    return steps;
-  }
-
+  const phase = derivePortalPhase(input);
   const eventTitle = input.eventTitle ?? "your event";
 
-  if (!input.quoteReady) {
-    steps.push({
-      key: "quote-prep",
-      tone: "waiting",
-      icon: ClockIcon,
-      title: "We're preparing your quote",
-      body: "We'll email you as soon as it's ready to review.",
-    });
-  } else if (input.approvalStatus === "pending" && input.updatePending) {
-    steps.push({
-      key: "quote-updating",
-      tone: "waiting",
-      icon: ClockIcon,
-      title: "An updated quote is on its way",
-      body: "We're making changes to your quote. We'll email you the new version to approve.",
-    });
-  } else if (input.approvalStatus === "pending") {
-    steps.push({
-      key: "quote-approve",
-      tone: "action",
-      icon: SealCheckIcon,
-      title: "Your quote is ready to review",
-      body: "Review the details and approve when everything looks right.",
-      ctaLabel: "Review & approve",
-      targetTab: "quote",
-    });
-  } else if (input.approvalStatus === "changes_requested") {
-    steps.push({
-      key: "quote-changes",
-      tone: "waiting",
-      icon: ClockIcon,
-      title: "We're updating your quote",
-      body: "We received your requested changes and will send an updated quote.",
-    });
-  } else if (input.payment.received) {
-    steps.push({
-      key: "paid",
-      tone: "done",
-      icon: CheckCircleIcon,
-      title: "Payment received",
-      body: "You're all set on billing.",
-    });
-  } else if (input.payment.submitted) {
-    steps.push({
-      key: "verifying",
-      tone: "waiting",
-      icon: ClockIcon,
-      title: "Payment submitted — verifying",
-      body: "We'll confirm once we've reviewed it.",
-    });
-  } else if (input.payment.awaitingFinal) {
-    steps.push({
-      key: "payment-after-event",
-      tone: "info",
-      icon: ReceiptIcon,
-      title: "Please don't send payment yet",
-      body: `Your approved quote is an estimate. After ${eventTitle}, once hours are final, we'll send your final invoice and open payment here.`,
-    });
-  } else if (input.payment.canSubmit) {
-    steps.push({
-      key: "payment",
-      tone: "action",
-      icon: ReceiptIcon,
-      title: input.payment.final ? "Your final invoice is ready" : "Payment is open",
-      body: "Submit your payment details so we can close out your invoice.",
-      ctaLabel: "Submit payment",
-      targetTab: "quote",
-    });
-  } else {
-    steps.push({
-      key: "payment",
-      tone: "waiting",
-      icon: ClockIcon,
-      title: "Payment pending",
-      body: "Payment opens once your quote is approved.",
-    });
+  switch (phase) {
+    case "declined":
+      return [
+        {
+          key: "declined",
+          tone: "info",
+          icon: InfoIcon,
+          title: "This request was declined",
+          body: "Reach out if you have any questions.",
+        },
+      ];
+    case "finalized":
+      return [
+        {
+          key: "finalized",
+          tone: "info",
+          icon: InfoIcon,
+          title: "This request is finalized",
+        },
+      ];
+    case "quote_prep":
+      steps.push({
+        key: "quote-prep",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "We're preparing your quote",
+        body: "We'll email you as soon as it's ready to review.",
+      });
+      break;
+    case "quote_review":
+      steps.push({
+        key: "quote-approve",
+        tone: "action",
+        icon: SealCheckIcon,
+        title: "Your quote is ready to review",
+        body: "Review the details and approve when everything looks right.",
+        ctaLabel: "Review & approve",
+        targetTab: "quote",
+      });
+      break;
+    case "quote_updating":
+      steps.push({
+        key: "quote-updating",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "An updated quote is on its way",
+        body: "We're making changes to your quote. We'll email you the new version to approve.",
+      });
+      break;
+    case "changes_requested":
+      steps.push({
+        key: "quote-changes",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "We're updating your quote",
+        body: "We received your requested changes and will send an updated quote.",
+      });
+      break;
+    case "paid":
+      steps.push({
+        key: "paid",
+        tone: "done",
+        icon: CheckCircleIcon,
+        title: "Payment received",
+        body: "You're all set on billing.",
+      });
+      break;
+    case "payment_verifying":
+      steps.push({
+        key: "verifying",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "Payment submitted — verifying",
+        body: "We'll confirm once we've reviewed it.",
+      });
+      break;
+    case "payment_after_event":
+      steps.push({
+        key: "payment-after-event",
+        tone: "info",
+        icon: ReceiptIcon,
+        title: "Please don't send payment yet",
+        body: `Your approved quote is an estimate. After ${eventTitle}, once hours are final, we'll send your final invoice and open payment here.`,
+      });
+      break;
+    case "payment_open":
+      steps.push({
+        key: "payment",
+        tone: "action",
+        icon: ReceiptIcon,
+        title: input.payment.final ? "Your final invoice is ready" : "Payment is open",
+        body: "Submit your payment details so we can close out your invoice.",
+        ctaLabel: "Submit payment",
+        targetTab: "quote",
+      });
+      break;
+    case "payment_pending":
+      steps.push({
+        key: "payment",
+        tone: "waiting",
+        icon: ClockIcon,
+        title: "Payment pending",
+        body: "Payment opens once your quote is approved.",
+      });
+      break;
   }
 
   if (input.sponsorCredit && input.quoteReady && !input.eventEnded) {

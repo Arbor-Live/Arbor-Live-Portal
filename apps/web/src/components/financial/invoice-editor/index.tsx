@@ -13,6 +13,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatUsd } from "@/lib/format";
 import { notify } from "@/lib/notify";
 import { InvoiceEditorHeader } from "./invoice-editor-header";
+import { InvoiceEventsCard } from "./invoice-events-card";
 import { InvoiceLineItems } from "./invoice-line-items";
 import { InvoiceRequestSummary } from "./invoice-request-summary";
 import { InvoiceSummaryRail } from "./invoice-summary-rail";
@@ -53,6 +54,7 @@ export function InvoiceEditor({
       <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
         <div className="min-w-0 space-y-4">
           {sourceRequest ? <InvoiceRequestSummary request={sourceRequest} /> : null}
+          <InvoiceEventsCard draft={draft} />
           <InvoiceLineItems draft={draft} />
           <InvoiceTermsCard draft={draft} />
           <InvoiceVersionsCard draft={draft} />

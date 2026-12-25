@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -61,6 +61,15 @@ type SourceRequest = {
 
 const LINK_PILL =
   "inline-flex min-h-7 items-center gap-1.5 border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground";
+
+/**
+ * A send goes out with what the editor shows: it waits for a new quote's link
+ * to fill its lines in, then saves anything unsaved.
+ */
+async function saveBeforeSend(draft: InvoiceDraft) {
+  if (draft.linkFillPending) throw new Error("This quote is still loading its lines. Try again in a moment.");
+  if (draft.isDraftDirty && !(await draft.persistDraft())) throw new Error("Save the quote before sending.");
+}
 
 async function copyToClipboard(text: string, message: string) {
   try {
@@ -225,10 +234,7 @@ export function InvoiceEditorHeader({
     if (!activeInvoiceId) return;
     setSendingQuote(true);
     try {
-      if (draft.isDraftDirty) {
-        const saved = await draft.persistDraft();
-        if (!saved) throw new Error("Save the quote before sending.");
-      }
+      await saveBeforeSend(draft);
       // A quote with no line to bill can't be saved, so what the sheet showed
       // (the ticked terms, the recipient) goes with the send.
       const result = await markReadyForClientReview({
@@ -268,7 +274,7 @@ export function InvoiceEditorHeader({
       invoiceId: activeInvoiceId,
       token: draft.approvalToken,
       alreadySent: stage !== "not_sent",
-      beforeShare: async () => !draft.isDraftDirty || (await draft.persistDraft()),
+      beforeShare: async () => !draft.linkFillPending && (!draft.isDraftDirty || (await draft.persistDraft())),
     });
   }
 
@@ -298,7 +304,7 @@ export function InvoiceEditorHeader({
         type="button"
         size="sm"
         variant="outline"
-        disabled={!quoteUrl}
+        disabled={!quoteUrl || draft.linkFillPending}
         onClick={() => void copyQuoteLink()}
       >
         <CopyIcon />
@@ -313,7 +319,7 @@ export function InvoiceEditorHeader({
           data-testid="invoice-send-quote-to-client"
           type="button"
           size="sm"
-          disabled={Boolean(sendBlocker)}
+          disabled={Boolean(sendBlocker) || draft.linkFillPending}
           onClick={openSendSheet}
         >
           <EnvelopeSimpleIcon />
@@ -554,13 +560,17 @@ function InvoiceWorkflowStrip({
   const regeneratePublicApprovalToken = useMutation(api.invoices.regeneratePublicApprovalToken);
   const resetApprovalToPending = useMutation(api.invoices.resetApprovalToPending);
   const sendRevisedQuote = useMutation(api.invoices.sendRevisedQuote);
-  const [replySheet, setReplySheet] = useState({ open: false, key: 0 });
-  const [sendingReply, setSendingReply] = useState(false);
+  const wantsReply = useSearchParams().get("reply") === "1";
   const invoice = draft.invoice!;
   const invoiceId = draft.activeInvoiceId!;
   const approval = invoice.clientApprovalStatus ?? "pending";
   const isSent = stage === "sent";
   const canSendRevised = isSent && approval !== "approved";
+  const [replySheet, setReplySheet] = useState({
+    open: wantsReply && canSendRevised && approval === "changes_requested",
+    key: 0,
+  });
+  const [sendingReply, setSendingReply] = useState(false);
   const offerRevision = approval === "pending" && canSendRevised;
   const hasUnsentChanges = canSendRevised && Boolean(draft.send?.hasUnsentChanges);
   const openRevisedSheet = () => setReplySheet((current) => ({ open: true, key: current.key + 1 }));
@@ -568,10 +578,7 @@ function InvoiceWorkflowStrip({
   async function sendReply(message: string, sendAs: SendAsArgs) {
     setSendingReply(true);
     try {
-      if (draft.isDraftDirty) {
-        const saved = await draft.persistDraft();
-        if (!saved) throw new Error("Save the quote before sending.");
-      }
+      await saveBeforeSend(draft);
       // The sheet shows the editor's client email, so that is the one used, even if the form couldn't be saved.
       const { number } = await sendRevisedQuote({
         id: invoiceId,

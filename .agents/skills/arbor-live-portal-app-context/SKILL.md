@@ -118,6 +118,10 @@ Human-readable docs live in `docs/` (`getting-started.md`, `architecture.md`, `d
   (status, pull list, host, payment reminders). Further links are
   `eventInvoiceLinks` (max 12). Event margin and pipeline booked revenue sum
   them. Extra invoices are per occurrence; a series still shares one primary.
+  An event may carry extras with no primary (a separate event on someone
+  else's quote). Quotes are created and linked from the event's Billing tab
+  ("Create quote", `invoices.createDraftForEvent`), which asks before two
+  events become one booking; see `docs/domain-guide.md`.
 - Send state: `quoteSentAt` (`convex/lib/quoteSendState.ts`), not the status
   field. One first send for every quote (`markReadyForClientReview`, or
   `markSharedByLink` when staff copy the link). Before approval the client
@@ -137,7 +141,16 @@ Human-readable docs live in `docs/` (`getting-started.md`, `architecture.md`, `d
   follow the invoice.
 - Template applies go through `lib/eventGroupTemplates.ts` with one scope rule
   (`lib/eventGroupDays.ts` `selectDaysInScope`: all · this and later · this one).
-  Never hand-roll a scope loop.
+  Never hand-roll a scope loop. An apply that rewrites a day's setup (templates,
+  "apply this day's setup", pull-list template) uses `selectDaysForSetupApply`,
+  where "all" leaves out days that are over.
+- Replacing a day's sections keeps its crew: shifts move to the matching new
+  section (`matchSections`, `@arbor/format`) and follow its times; one with no
+  match stays, unlinked. "Delete empty slots" never deletes a shift with someone on it.
+- Crew template slots name their section by number (`blockTemplateIndex`, in
+  offset order). Anything that writes `blockTemplates` must move the slots with
+  `remapCrewSlots`; anything that reads the numbers repairs them first
+  (`repairCrewSlotSections`).
 - Invoice "series" logic (`findSeriesByInvoiceId`, billable counts, series pull
   list, the event Billing tab's series costs) is **recurring-only**; multi-day
   days bill as ordinary linked days.

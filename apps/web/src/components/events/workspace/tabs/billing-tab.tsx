@@ -17,6 +17,7 @@ import {
   WarningIcon,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/convex-api";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RowCell } from "@/components/list-page";
@@ -25,6 +26,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import type { SearchableSelectOption } from "@/components/inventory/searchable-select";
+import { CreateQuoteButton } from "@/components/events/create-quote-button";
+import { bookingQuoteStart } from "@/lib/event-linked-invoices";
 import { EventLinkedInvoicesField } from "@/components/events/event-linked-invoices-field";
 import { formatDateTime, formatHours, formatUsd } from "@/lib/format";
 import {
@@ -111,6 +114,7 @@ export function BillingTab() {
     readOnly,
     canEdit,
     isAdmin,
+    dirty,
     seriesMeta: groupMeta,
     linkedInvoice,
     effectivePrimaryHostGroupId,
@@ -201,6 +205,19 @@ export function BillingTab() {
       }
     : null;
   const hasInvoice = Boolean(draft.invoiceId) || draft.additionalInvoiceIds.length > 0;
+  // A void invoice bills nothing, so a new quote can take its place.
+  const primaryIsVoid =
+    Boolean(draft.invoiceId) &&
+    draft.invoiceId === eventData?.event.invoiceId &&
+    linkedInvoice?._id === draft.invoiceId &&
+    linkedInvoice.status === "void";
+  const hasNoLiveInvoice = (!draft.invoiceId && !eventData?.event.invoiceId) || primaryIsVoid;
+  // A recurring series shares one invoice, created from the series page.
+  const quoteStart =
+    eventData && canEdit && !readOnly && !seriesMeta && hasNoLiveInvoice
+      ? bookingQuoteStart([eventData.event], primaryIsVoid ? eventData.event.invoiceId : undefined)
+      : null;
+  const hasUnsavedEdits = dirty.size > 0;
   const costLabel = seriesMeta ? "Total series cost (projected)" : "Total event cost";
 
   function costField(key: keyof Pick<EventDraft, "externalRentalsCostUsd" | "otherCostUsd">) {
@@ -236,8 +253,8 @@ export function BillingTab() {
               </p>
             ) : (
               <p data-testid="event-linked-invoice-missing">
-                No invoice linked. That&apos;s expected for internal events; link one below to track
-                billed vs. cost margin.
+                No invoice linked. That&apos;s expected for internal events; create or link one below
+                to track billed vs. cost margin.
               </p>
             )}
           </div>
@@ -253,12 +270,46 @@ export function BillingTab() {
         </CardHeader>
         <CardContent className="space-y-4">
           <Field label="Linked invoices" icon={ReceiptIcon}>
+            {quoteStart?.kind === "link" ? (
+              <p className="text-sm text-muted-foreground" data-testid="event-quote-void-request">
+                {linkedInvoice?.invoiceNumber ?? "The linked invoice"} is void. Create a new invoice in Ops
+                Center and link it here.
+              </p>
+            ) : quoteStart ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {quoteStart.kind === "request" ? (
+                  <Button asChild type="button" size="sm" data-testid="create-quote-from-request">
+                    <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
+                      <ReceiptIcon />
+                      Create quote from the booking request
+                    </Link>
+                  </Button>
+                ) : (
+                  <CreateQuoteButton eventId={eventId} disabled={hasUnsavedEdits} />
+                )}
+                {primaryIsVoid ? (
+                  <span className="text-xs text-muted-foreground">The linked invoice is void.</span>
+                ) : null}
+                {hasUnsavedEdits && quoteStart.kind === "create" ? (
+                  <span className="text-xs text-muted-foreground">Save your changes first.</span>
+                ) : null}
+              </div>
+            ) : null}
             <EventLinkedInvoicesField
+              eventId={eventId}
+              eventTitle={draft.title}
               primaryInvoiceId={draft.invoiceId}
               additionalInvoiceIds={draft.additionalInvoiceIds}
               options={invoiceOptions}
-              onChange={({ primaryInvoiceId, additionalInvoiceIds }) =>
-                updateDraft({ invoiceId: primaryInvoiceId, additionalInvoiceIds })
+              onChange={({ primaryInvoiceId, additionalInvoiceIds }, bookingInvoiceId) =>
+                updateDraft({
+                  invoiceId: primaryInvoiceId,
+                  additionalInvoiceIds,
+                  // The choice stays with its invoice while that invoice is the primary.
+                  bookingInvoiceId:
+                    bookingInvoiceId ??
+                    (primaryInvoiceId === draft.bookingInvoiceId ? draft.bookingInvoiceId : ""),
+                })
               }
             />
           </Field>

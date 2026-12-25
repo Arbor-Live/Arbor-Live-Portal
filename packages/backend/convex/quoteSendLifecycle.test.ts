@@ -1246,3 +1246,135 @@ test("a booking-request quote with no terms isn't offered a revised send", async
 
   expect((await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId }))?.blocked).toMatch(/terms template/);
 });
+
+test("a quote created from an event stays closed to the client while its draft autosaves", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const defaultTerms = await seedTerms(t, "Standard", { isDefault: true });
+  const eventId = await seedEvent(t);
+  const created = await staff.mutation(api.invoices.createDraftForEvent, {
+    eventId,
+    managerUserId: "manager",
+    managerName: "Alex Manager",
+  });
+  const invoiceId = created.id;
+  const token = (await invoiceOf(t, invoiceId)).publicApprovalToken!;
+  // It starts with the default terms, like every new draft.
+  expect((await invoiceOf(t, invoiceId)).termsIds).toEqual([defaultTerms]);
+
+  // The editor saves what the link fills in, twice, without anyone clicking Send.
+  await saveRate(staff, invoiceId, 500, [defaultTerms]);
+  await saveRate(staff, invoiceId, 650, [defaultTerms]);
+
+  const draft = await invoiceOf(t, invoiceId);
+  expect([draft.status, draft.clientReviewReadyAt, quoteSentAt(draft)]).toEqual(["draft", undefined, null]);
+  expect(await revisionsOf(t, invoiceId)).toEqual([]);
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token })).toBeNull();
+  await expect(
+    t.mutation(api.invoices.approveByToken, { token, signedName: "Jordan Client", clientIsPaymentSubmitter: true }),
+  ).rejects.toThrow(/Quote not found/);
+  // A quote nobody was sent has no "unsent changes".
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.send).toEqual({
+    sentAt: null,
+    sentNumber: null,
+    hasUnsentChanges: false,
+    unsentIfReset: false,
+  });
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token }))?.invoice.totalUsd).toBe(650);
+});
+
+test("a client's change request on the request portal is answered by one revised send", async () => {
+  const t = makeTest();
+  const termsId = await seedTerms(t, "Standard");
+  const { requestId, invoiceId } = await seedUnsentRequestQuote(t, [termsId]);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+
+  await t.mutation(api.eventRequests.requestQuoteChangesByRequestToken, {
+    token: REQUEST_TOKEN,
+    note: "Move load-in earlier",
+  });
+  // Staff see the request on the booking, and the answer is a revised send, never a second first send.
+  expect((await staff.query(api.eventRequests.get, { id: requestId }))?.changeRequest).toMatchObject({
+    note: "Move load-in earlier",
+  });
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Again" }),
+  ).rejects.toThrow(/already has this quote/);
+
+  expect(await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Moved it to 4pm." })).toEqual({
+    number: 3,
+  });
+
+  expect((await staff.query(api.eventRequests.get, { id: requestId }))?.changeRequest).toBeUndefined();
+  const answered = await invoiceOf(t, invoiceId);
+  expect([answered.status, answered.clientApprovalStatus]).toEqual(["finalized", "pending"]);
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind, r.note])).toEqual([
+    [1, "sent", "Here's your quote."],
+    [2, "changes_requested", "Move load-in earlier"],
+    [3, "sent", "Moved it to 4pm."],
+  ]);
+  expect(await emailsOf(t, "booking_quote_ready")).toHaveLength(2);
+});
+
+test("the version a client was sent keeps hand-added crew hours marked as hand-added", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  const handAddedLineId = await t.run(async (ctx) => {
+    const now = Date.now();
+    const crewLine = (order: number, label: string, crewSource: "manual" | "event" | "typed") =>
+      ctx.db.insert("invoiceLineItems", {
+        invoiceId,
+        section: "crew",
+        order,
+        label,
+        quantity: 3,
+        rateUsd: 25,
+        amountUsd: 75,
+        memberCount: 2,
+        performanceHours: 1.5,
+        crewSource,
+        createdAt: now,
+        updatedAt: now,
+      });
+    const handAdded = await crewLine(1, "Extra hands", "manual");
+    await crewLine(2, "Setup — Sound (Open slot)", "event");
+    await crewLine(3, "Stage manager", "typed");
+    return handAdded;
+  });
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  const crewSources = async () =>
+    (await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.lineItems
+      .filter((line) => line.section === "crew")
+      .map((line) => [line.crewSource, line.amountUsd]);
+
+  // Only a hand-added line is marked for the client, as on the live quote.
+  expect(await crewSources()).toEqual([
+    ["manual", 75],
+    [undefined, 75],
+    [undefined, 75],
+  ]);
+  const [sent] = await revisionsOf(t, invoiceId);
+  expect(sent!.lines.filter((line) => line.section === "crew").map((line) => line.crewSource)).toEqual([
+    "manual",
+    undefined,
+    undefined,
+  ]);
+
+  // Staff reprice the hand-added line: the client keeps the copy they were sent, still marked.
+  await t.run(async (ctx) => ctx.db.patch(handAddedLineId, { rateUsd: 30, amountUsd: 90 }));
+  expect(await crewSources()).toEqual([
+    ["manual", 75],
+    [undefined, 75],
+    [undefined, 75],
+  ]);
+  const pdf = await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true });
+  expect(pdf?.lineItems.filter((line) => line.section === "crew").map((line) => line.crewSource)).toEqual([
+    "manual",
+    undefined,
+    undefined,
+  ]);
+});

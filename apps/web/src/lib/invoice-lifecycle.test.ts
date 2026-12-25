@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INVOICE_GROUPS, invoiceLifecycle, lifecycleLabel } from "./invoice-lifecycle";
+import { INVOICE_GROUPS, invoiceLifecycle, lifecycleLabel, lifecycleStatusText } from "./invoice-lifecycle";
 
 const SENT_AT = 1_700_000_000_000;
 
@@ -43,10 +43,23 @@ describe("invoiceLifecycle", () => {
     ).toBe("void");
   });
 
+  it("shows the payment stage of a sent, approved quote, past due and overdue included", () => {
+    const approved = { status: "finalized", sentAt: SENT_AT, clientApprovalStatus: "approved" };
+    // The current stage is read before the one kept for the previous page.
+    expect(invoiceLifecycle({ ...approved, paymentStage: "past_due", paymentStatus: "overdue" })).toBe("past_due");
+    expect(invoiceLifecycle({ ...approved, paymentStage: "overdue" })).toBe("overdue");
+    expect(lifecycleStatusText("past_due", 12)).toBe("Past due · 12 days");
+    expect(lifecycleStatusText("overdue", 31)).toBe("Overdue · 31 days");
+    // Shared before sends were recorded, still `draft` in the database: the payment stage still shows.
+    expect(invoiceLifecycle({ ...approved, status: "draft", paymentStage: "payment_pending" })).toBe("payment_pending");
+  });
+
   it("puts unsent quotes and change requests under Needs you, sent ones under Waiting", () => {
     const groupOf = (stage: string) => INVOICE_GROUPS.find((group) => (group.stages as string[]).includes(stage))?.id;
     expect(groupOf("draft")).toBe("needs_you");
     expect(groupOf("changes_requested")).toBe("needs_you");
     expect(groupOf("awaiting_approval")).toBe("waiting");
+    expect(groupOf("past_due")).toBe("needs_you");
+    expect(groupOf("overdue")).toBe("needs_you");
   });
 });
