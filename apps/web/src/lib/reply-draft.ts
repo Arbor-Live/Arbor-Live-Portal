@@ -7,9 +7,17 @@ import type { ParsedRecipient } from "./email-recipients";
 /**
  * `requestId` is the send attempt this draft belongs to. It is kept with the
  * draft so a send still in flight when the composer closes is retried under the
- * same id, and the backend queues it once.
+ * same id, and the backend queues it once. The sender (`sendAs`) and
+ * `attachQuote` are kept too, so that retry is the same email in every field.
  */
-export type SavedDraft = { body: string; cc: ParsedRecipient[]; typing: string; requestId?: string };
+export type SavedDraft = {
+  body: string;
+  cc: ParsedRecipient[];
+  typing: string;
+  requestId?: string;
+  sendAs?: "self" | "manager";
+  attachQuote?: boolean;
+};
 
 function isRecipient(value: unknown): value is ParsedRecipient {
   if (!value || typeof value !== "object") return false;
@@ -32,6 +40,8 @@ export function loadDraft(key: string): SavedDraft | null {
       cc: Array.isArray(parsed.cc) ? parsed.cc.filter(isRecipient) : [],
       typing: typeof parsed.typing === "string" ? parsed.typing : "",
       requestId: typeof parsed.requestId === "string" && parsed.requestId ? parsed.requestId : undefined,
+      sendAs: parsed.sendAs === "manager" ? "manager" : undefined,
+      attachQuote: parsed.attachQuote === true ? true : undefined,
     };
   } catch {
     return null;
@@ -73,14 +83,16 @@ function sameContent(a: SavedDraft, b: SavedDraft) {
   return (
     a.body === b.body &&
     a.typing === b.typing &&
+    (a.sendAs ?? "self") === (b.sendAs ?? "self") &&
+    Boolean(a.attachQuote) === Boolean(b.attachQuote) &&
     JSON.stringify(a.cc.map((r) => r.raw)) === JSON.stringify(b.cc.map((r) => r.raw))
   );
 }
 
 /**
  * Clear the saved draft once `sent` went out, unless it has changed since in
- * any field: another composer on the same booking may have saved newer text or
- * CCs under the same key and the same pending send id.
+ * any field: another composer on the same booking may have saved newer text,
+ * CCs or options under the same key and the same pending send id.
  */
 export function clearSentDraft(key: string, sent: SavedDraft) {
   const stored = loadDraft(key);

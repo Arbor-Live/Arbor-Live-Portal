@@ -240,7 +240,8 @@ export async function mergeThreadsInto(
  * survives only where the person had read both threads: one that covers both
  * if they had seen everything in each, else the earlier one, which leaves the
  * merged thread unread. Someone who never opened one of them has mail they
- * have not seen, so the merged thread reads as new for them.
+ * have not seen, so the merged thread reads as new for them. "Mark unread" on
+ * either thread stays on the merged one.
  */
 function covers(readAt: number, thread: Doc<"emailThreads">) {
   return thread.messageCount === 0 || readAt >= Math.max(thread.lastMessageAt, thread.lateInboundAt ?? 0);
@@ -271,14 +272,18 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
       }
       await ctx.db.delete(read._id);
     } else if (into.messageCount > 0) {
-      await ctx.db.delete(read._id);
+      // Read only this half: the merged thread is new to them, and a "Mark unread" stays.
+      if (read.markedUnread) await ctx.db.patch(read._id, { threadId: into._id, readAt: 0 });
+      else await ctx.db.delete(read._id);
     } else {
       await ctx.db.patch(read._id, { threadId: into._id });
     }
   }
   if (from.messageCount > 0) {
     for (const read of intoReads) {
-      if (!fromUsers.has(read.userId)) await ctx.db.delete(read._id);
+      if (fromUsers.has(read.userId)) continue;
+      if (read.markedUnread) await ctx.db.patch(read._id, { readAt: 0 });
+      else await ctx.db.delete(read._id);
     }
   }
 }

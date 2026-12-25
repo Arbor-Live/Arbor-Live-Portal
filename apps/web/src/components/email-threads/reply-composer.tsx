@@ -84,7 +84,6 @@ export function ReplyComposer(props: {
   manager: { userId: string; name: string } | null;
 }) {
   const sendReply = useMutation(api.emailThreads.sendReply);
-  const { choice, picked, setPicked, sendAs } = useSendAs(props.manager);
   const key = draftKey(props.record);
   // The composer only renders once the thread has loaded in the browser, so storage is readable here.
   const [initial] = useState(() => {
@@ -94,10 +93,12 @@ export function ReplyComposer(props: {
     const always = new Set([props.client.email, ...props.standingCc.map((copy) => copy.email)]);
     return { ...saved, cc: dedupe(saved.cc.filter((r) => !r.valid || !always.has(r.email))) };
   });
+  // A reopened pending send comes back as it was sent: same sender and attachment, same id.
+  const { choice, picked, setPicked, sendAs } = useSendAs(props.manager, initial?.sendAs ?? "self");
   const [body, setBody] = useState(initial?.body ?? "");
   const [cc, setCc] = useState<DraftRecipient[]>(initial?.cc ?? []);
   const [typing, setTyping] = useState(initial?.typing ?? "");
-  const [attachQuote, setAttachQuote] = useState(false);
+  const [attachQuote, setAttachQuote] = useState(initial?.attachQuote ?? false);
   const [sending, setSending] = useState(false);
   // One id per attempt: a double click or a retry after a dropped connection queues one email.
   const [clientRequestId, setClientRequestId] = useState(() => initial?.requestId ?? crypto.randomUUID());
@@ -118,18 +119,30 @@ export function ReplyComposer(props: {
 
   // The send ids this composer saved its draft under (a restored draft's is its own too).
   const [owned] = useState(() => new Set(initial?.requestId ? [initial.requestId] : []));
-  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId });
+  // Sender and attachment travel with the draft, so a retried send is the same email.
+  const options: Pick<SavedDraft, "sendAs" | "attachQuote"> = {
+    sendAs: picked === "manager" ? "manager" : undefined,
+    attachQuote: attachQuote || undefined,
+  };
+  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId, ...options });
   const dirty = useRef(false);
 
   useEffect(() => {
-    latest.current = { body, cc, typing, requestId: clientRequestId };
+    latest.current = {
+      body,
+      cc,
+      typing,
+      requestId: clientRequestId,
+      sendAs: picked === "manager" ? "manager" : undefined,
+      attachQuote: attachQuote || undefined,
+    };
     dirty.current = true;
     const timer = window.setTimeout(() => {
       dirty.current = false;
       autosaveDraft(key, latest.current, owned);
     }, DRAFT_SAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, body, cc, typing, clientRequestId, owned]);
+  }, [key, body, cc, typing, clientRequestId, picked, attachQuote, owned]);
 
   // Switching conversations unmounts the composer: keep what was typed in the last moment.
   useEffect(
@@ -180,7 +193,7 @@ export function ReplyComposer(props: {
       return;
     }
     // Saved as sent, so a composer reopened mid-send restores exactly this, under the same id.
-    const sent: SavedDraft = { body, cc: all, typing: "", requestId: clientRequestId };
+    const sent: SavedDraft = { body, cc: all, typing: "", requestId: clientRequestId, ...options };
     autosaveDraft(key, sent, owned);
     setSending(true);
     try {
@@ -236,11 +249,14 @@ export function ReplyComposer(props: {
               id={ccId}
               value={cc}
               onChange={(next) => {
+                // Pills aren't form controls, so the locked fieldset doesn't stop editing one.
+                if (sending) return;
                 edited();
                 setCc(next);
               }}
               draft={typing}
               onDraftChange={(next) => {
+                if (sending) return;
                 edited();
                 setTyping(next);
               }}

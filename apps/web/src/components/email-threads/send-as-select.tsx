@@ -16,9 +16,9 @@ type BookingManager = { userId: string; name: string };
  * for the booking's manager, so `choice` is null (and `sendAs` stays "self")
  * for the manager themselves and for a booking with no manager yet.
  */
-export function useSendAs(manager: BookingManager | null | undefined) {
+export function useSendAs(manager: BookingManager | null | undefined, initial: SendAs = "self") {
   const viewerId = useSessionViewer()?.userId;
-  const [picked, setPicked] = useState<SendAs>("self");
+  const [picked, setPicked] = useState<SendAs>(initial);
   const choice = manager?.name.trim() && viewerId && manager.userId !== viewerId ? manager : null;
   const sendAs: SendAsArgs =
     choice && picked === "manager" ? { sendAs: "manager", asManagerUserId: choice.userId } : { sendAs: "self" };

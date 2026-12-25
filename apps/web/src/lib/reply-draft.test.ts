@@ -72,3 +72,38 @@ describe("two composers on one booking (two tabs)", () => {
     expect(loadDraft(KEY)).toBeNull();
   });
 });
+
+describe("a pending send's options", () => {
+  const pending: SavedDraft = {
+    body: "Quote attached, sent for Alex",
+    cc: [],
+    typing: "",
+    requestId: "attempt-1",
+    sendAs: "manager",
+    attachQuote: true,
+  };
+
+  it("comes back with its sender, attachment and send id, so a retry is the same email", () => {
+    saveDraft(KEY, pending);
+    expect(loadDraft(KEY)).toEqual(pending);
+  });
+
+  it("reads an older draft without them as sent by you with nothing attached", () => {
+    saveDraft(KEY, { body: "Hi", cc: [], typing: "", requestId: "attempt-1" });
+    expect(loadDraft(KEY)).toMatchObject({ sendAs: undefined, attachQuote: undefined });
+  });
+
+  it("keeps a draft whose sender or attachment changed after the send started", () => {
+    saveDraft(KEY, { ...pending, attachQuote: undefined });
+    clearSentDraft(KEY, pending);
+    expect(loadDraft(KEY)?.body).toBe(pending.body);
+
+    saveDraft(KEY, { ...pending, sendAs: undefined });
+    clearSentDraft(KEY, pending);
+    expect(loadDraft(KEY)?.body).toBe(pending.body);
+
+    saveDraft(KEY, pending);
+    clearSentDraft(KEY, pending);
+    expect(loadDraft(KEY)).toBeNull();
+  });
+});

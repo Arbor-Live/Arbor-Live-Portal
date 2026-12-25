@@ -403,6 +403,51 @@ describe("emailInbox unread state", () => {
     expect(await unreadOf(threadId)).toBe(false);
   });
 
+  it("keeps the late-mail mark on a thread longer than one read when another late email remains", async () => {
+    const t = makeTest();
+    const { threadId } = await seedAnswered(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    // 200 newer client emails, stored in date order (none of them late), and read.
+    const newest = Date.UTC(2026, 10, 7, 18) + 199 * 60_000;
+    await t.run(async (ctx) => {
+      const thread = (await ctx.db.get(threadId))!;
+      for (let index = 0; index < 200; index += 1) {
+        await ctx.db.insert("emailMessages", {
+          threadId,
+          direction: "inbound",
+          resendEmailId: `re_old_${index}`,
+          references: [],
+          fromEmail: "maya@client.test",
+          to: ["alreq-aaaaaaa@arbor.st"],
+          cc: [],
+          subject: "Re: Your quote",
+          bodyText: `Old ${index}`,
+          attachments: [],
+          receivedAt: Date.UTC(2026, 10, 7, 18) + index * 60_000,
+        });
+      }
+      await ctx.db.patch(threadId, { messageCount: thread.messageCount + 200, lastMessageAt: newest });
+    });
+    const { as } = await opsViewer(t);
+    await as.mutation(api.emailInbox.markRead, { threadId });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Two late emails, dated before all of those, so past the newest 200: one stays, one moves away.
+    for (const [index, day] of [1, 2].entries()) {
+      await t.mutation(
+        internal.emailInbound.recordInboundEmail,
+        inbound({ resendEmailId: `re_late_${index}`, messageId: `late${index}@client.test`, receivedAt: Date.UTC(2026, 10, day, 18) }),
+      );
+    }
+    const moved = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
+      (message) => message.resendEmailId === "re_late_1",
+    )!;
+
+    await as.mutation(api.emailInbox.fileEmail, { messageId: moved._id, reference: "ALREQ-CCCCCCC" });
+    expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toEqual(expect.any(Number));
+    const row = (await as.query(api.emailInbox.listThreads, {})).threads.find((thread) => thread.threadId === threadId);
+    expect(row?.unread).toBe(true);
+  });
+
   it("shows an older email filed under our newer reply as new to staff who had read the thread", async () => {
     const t = makeTest();
     const { threadId } = await seedAnswered(t);

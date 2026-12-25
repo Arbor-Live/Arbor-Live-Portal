@@ -518,6 +518,47 @@ describe("merging a booking's email threads", () => {
     expect(row).toMatchObject({ threadId: ids.quoteThreadId, messageCount: 3, unread: false });
   });
 
+  it("keeps Mark unread from either half, though only that half had been opened", async () => {
+    for (const marked of ["event", "quote"] as const) {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      // Our reply is the newest email, so only the mark can make it unread.
+      await t.run(async (ctx) => {
+        const quoteThread = (await ctx.db.get(ids.quoteThreadId))!;
+        await ctx.db.insert("emailMessages", {
+          threadId: ids.quoteThreadId,
+          direction: "outbound",
+          resendEmailId: `re_ours_${marked}`,
+          references: [],
+          fromEmail: "bookings@arbor.st",
+          to: ["maya@client.test"],
+          cc: [],
+          subject: "Re: About our booking",
+          bodyText: "Here's the plan.",
+          attachments: [],
+          receivedAt: Date.UTC(2026, 10, 20, 18),
+        });
+        await ctx.db.patch(ids.quoteThreadId, {
+          messageCount: quoteThread.messageCount + 1,
+          lastMessageAt: Date.UTC(2026, 10, 20, 18),
+        });
+      });
+      const { as } = await opsViewer(t);
+      await as.mutation(api.emailInbox.markUnread, {
+        threadId: marked === "event" ? ids.eventThreadId : ids.quoteThreadId,
+      });
+
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+
+      expect(await t.run((ctx) => ctx.db.query("emailThreadReads").collect())).toEqual([
+        expect.objectContaining({ threadId: ids.quoteThreadId, markedUnread: true }),
+      ]);
+      const [row] = (await as.query(api.emailInbox.listThreads, {})).threads;
+      expect(row).toMatchObject({ threadId: ids.quoteThreadId, needsReply: false, unread: true });
+    }
+  });
+
   it("sends someone opening a thread mid-merge to the one it is emptying into", async () => {
     vi.useFakeTimers();
     try {

@@ -11,7 +11,7 @@ import { inboundEmailDomain } from "./emailAddresses";
  */
 
 /** Messages read to work out a thread's late-mail mark again after one leaves it. */
-const LATE_SCAN_LIMIT = 200;
+export const LATE_SCAN_LIMIT = 200;
 
 export type ThreadDocs = {
   request: Doc<"eventRequests"> | null;
@@ -95,7 +95,10 @@ export async function lateMarkOnArrival(
 /**
  * The late-mail mark from the client mail still on the thread, after one
  * email left it: the latest arrival of client mail that arrived after a
- * newer-dated email was already there. Undefined when none is left.
+ * newer-dated email was already there. Undefined when none is left. A thread
+ * longer than one read keeps its mark: late mail is older-dated, so it may be
+ * in the part not read, and a mark left a little long beats unseen mail
+ * shown as read.
  */
 export async function lateMarkFromMessages(ctx: MutationCtx, thread: Doc<"emailThreads">) {
   const { invoice } = await loadThreadDocs(ctx, thread);
@@ -103,7 +106,8 @@ export async function lateMarkFromMessages(ctx: MutationCtx, thread: Doc<"emailT
     .query("emailMessages")
     .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
     .order("desc")
-    .take(LATE_SCAN_LIMIT);
+    .take(LATE_SCAN_LIMIT + 1);
+  if (newestFirst.length > LATE_SCAN_LIMIT) return thread.lateInboundAt;
   let earliestNewer = Number.POSITIVE_INFINITY;
   let mark: number | undefined;
   for (const message of newestFirst) {
