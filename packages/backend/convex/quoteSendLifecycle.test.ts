@@ -1423,3 +1423,52 @@ test("no link is offered for a withdrawn quote with a change request open, or a 
   });
   expect(await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN })).toBeNull();
 });
+
+test("a quote created from an event can't be shared by its link until its lines are saved", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const eventId = await seedEvent(t);
+  const { id: invoiceId } = await staff.mutation(api.invoices.createDraftForEvent, {
+    eventId,
+    managerUserId: "manager",
+    managerName: "Alex Manager",
+  });
+  const token = (await invoiceOf(t, invoiceId)).publicApprovalToken!;
+
+  // Copied from the list or the side panel before the editor has saved anything:
+  // refused before the confirm, and by the mutation itself.
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toMatch(/no lines yet/);
+  await expect(staff.mutation(api.invoices.markSharedByLink, { id: invoiceId })).rejects.toThrow(/no lines yet/);
+  const refused = await invoiceOf(t, invoiceId);
+  expect([refused.status, refused.clientReviewReadyAt, quoteSentAt(refused)]).toEqual(["draft", undefined, null]);
+  expect(await revisionsOf(t, invoiceId)).toEqual([]);
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token })).toBeNull();
+  // The editor asks before it saves the lines it has typed, so it isn't refused for the stored ones.
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId, savesLinesFirst: true })).toBeNull();
+
+  await saveRate(staff, invoiceId, 500);
+
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toBeNull();
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind, r.totalUsd])).toEqual([[1, "sent", 500]]);
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token }))?.invoice.totalUsd).toBe(500);
+});
+
+test("copying the link of a quote the client already has is never refused for its lines", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  // Staff clear every line afterwards: the client still has the version sent, and the link is just copied.
+  await t.run(async (ctx) => {
+    const lines = await ctx.db
+      .query("invoiceLineItems")
+      .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+      .take(10);
+    for (const line of lines) await ctx.db.delete(line._id);
+  });
+
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toBeNull();
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+});

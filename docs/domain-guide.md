@@ -870,6 +870,10 @@ Update `YEARS` there when the Registrar publishes new dates.
     is offered to staff for this, but opens nothing until the copy has marked
     the quote sent, and emails never carry it. It is refused, and not offered,
     while a client change request is open, since a bare link can't answer it.
+    It is also refused, before the confirm, for a never-sent quote with no
+    lines stored (`QUOTE_NO_LINES`): a quote just created from an event has
+    none until the editor saves them, and the client would keep the empty
+    version. The editor saves its typed lines first, then shares.
   - Read the state with `quoteSentAt` (`lib/quoteSendState.ts`), never the
     status field alone. Standalone quotes shared before sends were recorded
     have no `clientReviewReadyAt`; they count as sent when `finalized`,

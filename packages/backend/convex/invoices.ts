@@ -3077,7 +3077,7 @@ export const markSharedByLink = mutation({
     return await withReportableErrors("invoices.markSharedByLink", async () => {
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-      const blocker = linkShareBlocker(invoice);
+      const blocker = linkShareBlocker(invoice) ?? (await emptyQuoteShareBlocker(ctx, invoice));
       if (blocker) appError(blocker.code, blocker.message);
       if (isQuoteSent(invoice)) return null;
       const now = Date.now();
@@ -3131,14 +3131,44 @@ function linkShareBlocker(invoice: Doc<"invoices">) {
   return null;
 }
 
+/**
+ * A never-sent quote with no lines stored can't be shared by its link: the
+ * client would be shown an empty quote, and keep it, since what they see is
+ * the version sent. A quote created from an event starts this way until the
+ * editor has saved the lines its link fills in.
+ */
+async function emptyQuoteShareBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+  if (isQuoteSent(invoice)) return null;
+  const firstLine = await ctx.db
+    .query("invoiceLineItems")
+    .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
+    .first();
+  if (firstLine) return null;
+  return {
+    code: "QUOTE_NO_LINES",
+    message: "This quote has no lines yet. Open it to add them, then share it.",
+  };
+}
+
 export const shareByLinkBlocker = query({
-  args: { id: v.id("invoices") },
+  args: {
+    id: v.id("invoices"),
+    /**
+     * The quote editor asks before it saves, and its lines may only be typed
+     * so far. It says so here and the stored lines aren't checked yet;
+     * `markSharedByLink` checks them once the save is in.
+     */
+    savesLinesFirst: v.optional(v.boolean()),
+  },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
-    return invoice ? (linkShareBlocker(invoice)?.message ?? null) : "Invoice not found.";
+    if (!invoice) return "Invoice not found.";
+    const blocker =
+      linkShareBlocker(invoice) ?? (args.savesLinesFirst ? null : await emptyQuoteShareBlocker(ctx, invoice));
+    return blocker?.message ?? null;
   },
 });
 

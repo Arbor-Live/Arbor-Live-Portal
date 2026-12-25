@@ -28,6 +28,8 @@ export function useCopyClientLink() {
     alreadySent: boolean;
     /** Runs before the quote is marked sent, e.g. saving the editor. Return false to stop. */
     beforeShare?: () => Promise<boolean>;
+    /** `beforeShare` will save lines the server doesn't have yet, so an empty stored quote is no reason to refuse. */
+    savesLinesFirst?: boolean;
   }) {
     const url = `${window.location.origin}${args.clientPortal.path}`;
     if (args.alreadySent || args.clientPortal.portal === "request") {
@@ -42,7 +44,10 @@ export function useCopyClientLink() {
     // Ask first whether the link can be shared at all, before saving or copying anything.
     let blocked: string | null = null;
     try {
-      blocked = await convex.query(api.invoices.shareByLinkBlocker, { id: args.invoiceId });
+      blocked = await convex.query(api.invoices.shareByLinkBlocker, {
+        id: args.invoiceId,
+        ...(args.savesLinesFirst ? { savesLinesFirst: true } : {}),
+      });
     } catch (error) {
       blocked = getConvexErrorMessage(error, "Could not check whether this quote can be shared.");
     }

@@ -275,6 +275,8 @@ export function InvoiceEditorHeader({
       clientPortal: { portal: "quote", path: `/event/${draft.approvalToken}` },
       alreadySent: stage !== "not_sent",
       beforeShare: async () => !draft.linkFillPending && (!draft.isDraftDirty || (await draft.persistDraft())),
+      // Lines typed here but not saved yet are saved by `beforeShare`.
+      savesLinesFirst: draft.isDraftDirty && draft.buildPayload() !== null,
     });
   }
 
