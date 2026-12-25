@@ -25,7 +25,6 @@ import {
   attachShiftsToPersistedBlocks,
   blockDraftFromRow,
   applyEmptySlotCleanup,
-  cleanedScheduleSnapshot,
   mergeServerActBlocks,
   mergeServerHashSchedule,
   mergeServerTraineeShifts,
@@ -607,10 +606,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
       });
       // An updater, not this render's `shifts`: a trainee the server merged in
       // while the dialog was open must stay in the draft.
-      setShifts(cleanup.clean);
-      setScheduleBaseline((prev) =>
-        prev ? cleanedScheduleSnapshot(prev, result.deletedShiftIds, cleanup.refreshed) : prev,
-      );
+      setShifts(cleanup.cleanDraft);
+      setScheduleBaseline((prev) => (prev ? cleanup.cleanSnapshot(prev) : prev));
       notify.success(cleanup.message);
     } catch (error) {
       notify.error(getConvexErrorMessage(error));

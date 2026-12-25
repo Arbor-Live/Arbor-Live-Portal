@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyEmptySlotCleanup,
-  cleanedScheduleSnapshot,
-  dropDeletedEmptySlots,
-  emptySlotCleanupMessage,
-} from "./event-schedule-draft";
+import { applyEmptySlotCleanup, dropDeletedEmptySlots } from "./event-schedule-draft";
 import { groupSetupScopeLabels, removedCrewSlotsNote, setupApplyOutcome } from "./event-series";
 import {
   carryShiftDraftsToSections,
@@ -33,7 +28,7 @@ describe("dropDeletedEmptySlots", () => {
     ]);
   });
 
-  it("takes the saved row for a slot the server kept, so the person on it is not cleared", () => {
+  it("takes the saved row for a slot someone was put on elsewhere", () => {
     const shifts: DraftShift[] = [{ id: "filled-in-another-tab" }, { id: "deleted" }, {}];
     const saved: DraftShift = { id: "filled-in-another-tab", userId: "kay" };
     expect(
@@ -66,52 +61,54 @@ describe("applyEmptySlotCleanup", () => {
       isUnlinked: (shift) => !shift.section,
       isEmpty: (shift) => !shift.userId,
     });
+  const snapshot = (shifts: DraftShift[]) => JSON.stringify({ blocks: [], shifts });
 
   it("reports what came off the board and what was kept", () => {
     const sam: DraftShift = { id: "unlinked-sam", userId: "sam" };
-    const result = cleanup([sam, { id: "unlinked-open" }], ["unlinked-open"], [sam]);
-    expect(result.clean([sam, { id: "unlinked-open" }])).toEqual([sam]);
-    expect(result.refreshed).toEqual([]);
+    const draft = [sam, { id: "unlinked-open" }];
+    const result = cleanup(draft, ["unlinked-open"], [sam]);
+    expect(result.cleanDraft(draft)).toEqual([sam]);
+    expect(result.cleanSnapshot(snapshot(draft))).toBe(snapshot([sam]));
     expect(result.message).toBe(
       "Deleted 1 empty slot. Kept 1 unlinked shift with someone assigned.",
     );
   });
 
-  it("refreshes a slot filled elsewhere and tells the manager to reload", () => {
-    const saved: DraftShift = { id: "filled-elsewhere", userId: "kay" };
-    const result = cleanup([{ id: "filled-elsewhere" }, { id: "open" }], ["open"], [saved]);
-    expect(result.refreshed).toEqual([saved]);
+  it("drops a slot whose section is removed but not saved, and leaves it as an unsaved change", () => {
+    const savedOnStrike: DraftShift = { id: "on-removed-strike", section: "strike" };
+    const draft: DraftShift[] = [{ id: "on-removed-strike" }];
+    const result = cleanup(draft, [], [savedOnStrike]);
+    expect(result.cleanDraft(draft)).toEqual([]);
+    expect(result.cleanSnapshot(snapshot([savedOnStrike]))).toBe(snapshot([savedOnStrike]));
+    expect(result.message).toBe("Deleted 1 empty slot. It goes when you save.");
+  });
+
+  it("in one click, drops the slot on a removed section and keeps the one taken elsewhere", () => {
+    const savedOnStrike: DraftShift = { id: "on-removed-strike", section: "strike" };
+    const takenByKay: DraftShift = { id: "taken-elsewhere", userId: "kay" };
+    const draft: DraftShift[] = [
+      { id: "on-removed-strike" },
+      { id: "taken-elsewhere" },
+      { id: "deleted" },
+    ];
+    const result = cleanup(draft, ["deleted"], [savedOnStrike, takenByKay]);
+    expect(result.cleanDraft(draft)).toEqual([takenByKay]);
+    expect(
+      result.cleanSnapshot(snapshot([savedOnStrike, { id: "taken-elsewhere" }, { id: "deleted" }])),
+    ).toBe(snapshot([savedOnStrike, takenByKay]));
     expect(result.message).toBe(
-      "Deleted 1 empty slot. 1 slot was changed elsewhere and kept. Reload to see the latest.",
+      "Deleted 2 empty slots. 1 of them goes when you save. 1 slot was given to someone elsewhere and kept. Reload to see the latest.",
     );
   });
 
-  it("never suggests saving when nothing was deleted", () => {
-    const saved: DraftShift = { id: "still-on-show", section: "show" };
-    expect(cleanup([{ id: "still-on-show" }], [], [saved]).message).toBe(
-      "No empty slots were deleted. The saved schedule differs from this page. Reload to see the latest.",
-    );
-  });
-});
-
-describe("cleanedScheduleSnapshot", () => {
-  it("drops deleted shifts and takes refreshed rows as saved", () => {
-    const saved = {
-      blocks: [{ id: "show" }],
-      shifts: [{ id: "kept", userId: "maya" }, { id: "deleted" }, { id: "stale" }],
-    };
-    const refreshed = [{ id: "stale", userId: "kay" }];
-    expect(cleanedScheduleSnapshot(JSON.stringify(saved), ["deleted"], refreshed)).toBe(
-      JSON.stringify({ blocks: saved.blocks, shifts: [saved.shifts[0], refreshed[0]] }),
-    );
-  });
-});
-
-describe("emptySlotCleanupMessage", () => {
-  it("says only what was deleted when nothing else happened", () => {
-    expect(emptySlotCleanupMessage({ deleted: 1, keptAssigned: 0, outOfDate: 0 })).toBe(
-      "Deleted 1 empty slot.",
-    );
+  it("takes a slot saved in this session, which has no id here, out of the snapshot too", () => {
+    const savedThisSession: DraftShift = {};
+    const maya: DraftShift = { id: "on-show", userId: "maya", section: "show" };
+    const draft = [maya, savedThisSession];
+    const result = cleanup(draft, ["id-the-page-never-saw"], [maya]);
+    expect(result.cleanDraft(draft)).toEqual([maya]);
+    expect(result.cleanSnapshot(snapshot(draft))).toBe(snapshot([maya]));
+    expect(result.message).toBe("Deleted 1 empty slot.");
   });
 });
 

@@ -23,7 +23,6 @@ import {
   rebaseActBlocks,
   buildQuickAddScheduleBlocks,
   applyEmptySlotCleanup,
-  cleanedScheduleSnapshot,
   eventTypeHasCrewAssignment,
   getBlockRef,
   reconcileShiftsForReplacedBlocks,
@@ -381,10 +380,8 @@ export function InvoiceLinkedEventCrewSection({
           !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block)),
         isEmpty: isOpenSlot,
       });
-      setShifts(cleanup.clean);
-      setLastSavedSignature((prev) =>
-        prev ? cleanedScheduleSnapshot(prev, result.deletedShiftIds, cleanup.refreshed) : prev,
-      );
+      setShifts(cleanup.cleanDraft);
+      setLastSavedSignature((prev) => (prev ? cleanup.cleanSnapshot(prev) : prev));
       onMessage?.(cleanup.message);
     } catch (error) {
       notify.error(getConvexErrorMessage(error));

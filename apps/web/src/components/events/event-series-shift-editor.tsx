@@ -125,7 +125,10 @@ export function EventSeriesShiftEditor({
   const importShifts = useMutation(api.eventSeries.importShiftsFromOccurrence);
   const localShiftCounterRef = useRef(0);
   const [shiftsOverride, setShiftsOverride] = useState<SeriesShiftTemplateDraft[] | null>(null);
-  const [shiftsDirty, setShiftsDirty] = useState(false);
+  // The draft that was last saved. A draft is unsaved unless it is that one, so
+  // an edit made while a save is running stays unsaved.
+  const [savedOverride, setSavedOverride] = useState<SeriesShiftTemplateDraft[] | null>(null);
+  const shiftsDirty = shiftsOverride !== null && shiftsOverride !== savedOverride;
 
   const form = useConvexForm<SeriesShiftEditorFormValues>({
     schema: seriesShiftEditorSchema,
@@ -177,7 +180,7 @@ export function EventSeriesShiftEditor({
   const [draftSectionsSignature, setDraftSectionsSignature] = useState(blockTemplatesSignature);
   if (blockTemplatesSignature !== draftSectionsSignature) {
     setDraftSectionsSignature(blockTemplatesSignature);
-    if (shiftsOverride) {
+    if (shiftsDirty && shiftsOverride) {
       setShiftsOverride(
         carryShiftDraftsToSections(
           shiftsOverride,
@@ -237,12 +240,10 @@ export function EventSeriesShiftEditor({
   }, [isDirty, onDirtyChange]);
 
   function updateShift(clientId: string, patch: Partial<SeriesShiftTemplateDraft>) {
-    setShiftsDirty(true);
     setShiftsOverride(shifts.map((row) => (row.clientId === clientId ? { ...row, ...patch } : row)));
   }
 
   function removeShift(clientId: string) {
-    setShiftsDirty(true);
     setShiftsOverride(shifts.filter((row) => row.clientId !== clientId));
   }
 
@@ -257,7 +258,6 @@ export function EventSeriesShiftEditor({
         clientId: `local-shift-${(localShiftCounterRef.current += 1)}`,
       }),
     ]);
-    setShiftsDirty(true);
   }
 
   async function applyTemplate(values: SeriesShiftEditorFormValues) {
@@ -275,6 +275,7 @@ export function EventSeriesShiftEditor({
     if (!Number.isFinite(parsedFromIndex) || parsedFromIndex < 0) {
       throw new Error(`Pick a ${groupDayNoun(kind)} to apply from.`);
     }
+    const sentOverride = shiftsOverride;
     const result = await regenerateShifts({
       id: seriesId,
       scope: values.applyScope,
@@ -287,7 +288,7 @@ export function EventSeriesShiftEditor({
         ? `Saved crew template. ${setupApplyOutcome(kind, result)}`
         : `Saved crew template and applied open slots on ${result.updatedCount} ${groupDayNoun(kind, result.updatedCount !== 1)}. ${setupApplyOutcome(kind, result)}`,
     );
-    setShiftsDirty(false);
+    setSavedOverride(sentOverride);
     form.reset(values);
   }
 
@@ -305,7 +306,6 @@ export function EventSeriesShiftEditor({
         eventId: importOccurrenceId as Id<"events">,
       });
       setShiftsOverride(null);
-      setShiftsDirty(false);
       const skipped =
         result.skippedCount > 0
           ? ` Skipped ${result.skippedCount} that ${result.skippedCount === 1 ? "is" : "are"} not on a section of the template.`
@@ -318,7 +318,6 @@ export function EventSeriesShiftEditor({
 
   function handleDiscard() {
     setShiftsOverride(null);
-    setShiftsDirty(false);
     form.reset({
       applyScope: "all",
       fromOccurrenceIndex: "0",
