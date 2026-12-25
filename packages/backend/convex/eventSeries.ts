@@ -1016,8 +1016,9 @@ export const reattachOccurrence = mutation({
           refreshed.status,
         );
       }
-      // Back on the series quote: what it was emailed while detached joins the series' conversation.
-      if (!isMultiDayGroup(series)) await mergeBookingThreads(ctx, { invoiceId: series.invoiceId });
+      // Back on the series quote: what it was emailed while detached joins the series'
+      // conversation. Merged by the event, which is scanned however many occurrences there are.
+      if (!isMultiDayGroup(series)) await mergeBookingThreads(ctx, { eventId: args.eventId });
     }
 
     return args.eventId;

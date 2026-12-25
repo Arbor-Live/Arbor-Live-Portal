@@ -7,6 +7,7 @@ import {
   type BookingRefs,
   bookingDocCache,
   getOrCreateThreadForRefs,
+  replacesVoidQuote,
   requestOfQuote,
   resolveBookingRefs,
   threadBookingRef,
@@ -59,6 +60,26 @@ function sameBooking(a: ThreadOwner, b: ThreadOwner) {
   return true;
 }
 
+/**
+ * A thread on this event and a quote of no request that no event is on any
+ * more: the event was taken off its own quote, and the conversation stays the
+ * event's.
+ */
+async function isOnlyEventsQuote(
+  ctx: QueryCtx | MutationCtx,
+  thread: Doc<"emailThreads">,
+  owner: ThreadOwner,
+  refs: BookingRefs,
+) {
+  const invoiceId = owner.invoiceId;
+  if (!invoiceId || owner.requestId || !refs.eventId || thread.eventId !== refs.eventId) return false;
+  const onQuote = await ctx.db
+    .query("events")
+    .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+    .first();
+  return onQuote === null;
+}
+
 /** The threads among `candidates` that are this booking's, not one that only shares an event. */
 export async function threadsOfBooking(
   ctx: QueryCtx | MutationCtx,
@@ -67,13 +88,21 @@ export async function threadsOfBooking(
   cache: BookingDocCache,
 ): Promise<Doc<"emailThreads">[]> {
   const kept: Doc<"emailThreads">[] = [];
+  const current = refs.invoiceId ? await cache.get(refs.invoiceId) : null;
   for (const thread of candidates) {
     const owner = await threadOwner(ctx, thread, cache);
+    // A thread on a voided quote belongs to the quote that replaced it.
+    const stored = owner.invoiceId ? await cache.get(owner.invoiceId) : null;
+    if (stored && current && replacesVoidQuote(stored, current)) owner.invoiceId = current._id;
     const sameQuote = owner.invoiceId !== undefined && owner.invoiceId === refs.invoiceId;
     const sameRequest = owner.requestId !== undefined && owner.requestId === refs.requestId;
     // A live request or quote the booking doesn't have, with nothing else in common: someone else's.
     const foreignRequest = owner.requestId !== undefined && !refs.requestId && !sameQuote;
-    const foreignQuote = owner.invoiceId !== undefined && !refs.invoiceId && !sameRequest;
+    const foreignQuote =
+      owner.invoiceId !== undefined &&
+      !refs.invoiceId &&
+      !sameRequest &&
+      !(await isOnlyEventsQuote(ctx, thread, owner, refs));
     if (!foreignRequest && !foreignQuote && sameBooking(owner, refs)) kept.push(thread);
   }
   return kept;

@@ -165,8 +165,11 @@ from there (see [Staff replies](#staff-replies)).
   An event moved onto another booking's quote stops tying that quote to its
   original request (`resolveBookingRefs`): a quote made for another request is
   that booking's even for the same client, and a quote of no request is the
-  request's only if it names the same client. So each client keeps their own
-  conversation and replies. Merging can't be undone, so when in doubt the
+  request's only if it names the same client or billing contact. A live quote
+  for the same client (billing contact, else email) takes over from a voided
+  one, so re-issuing a quote keeps the conversation. An event taken off a quote
+  that no event is on any more keeps its conversation. So each client keeps
+  their own conversation and replies. Merging can't be undone, so when in doubt the
   threads stay apart. A read mark survives
   only for someone who had read both threads (the earlier one wins), so mail
   they never saw shows as new. A send that finishes after its thread merged is

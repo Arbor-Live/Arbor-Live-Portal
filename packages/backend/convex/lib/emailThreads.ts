@@ -73,13 +73,30 @@ export async function requestOfQuote(
   return request?._id;
 }
 
+function sameEmail(a: string | undefined, b: string | undefined) {
+  const left = a?.trim().toLowerCase();
+  return Boolean(left) && left === b?.trim().toLowerCase();
+}
+
+/**
+ * Whether `next` is a live quote that takes the place of the voided `previous`:
+ * one for the same client (the same billing contact, else the same email). A
+ * quote re-issued after a void is the same booking, even billed to someone new.
+ */
+export function replacesVoidQuote(previous: Doc<"invoices">, next: Doc<"invoices">) {
+  if (previous._id === next._id || previous.status !== "void" || next.status === "void") return false;
+  if (previous.contactId && next.contactId) return previous.contactId === next.contactId;
+  return sameEmail(previous.clientEmail, next.clientEmail);
+}
+
 /**
  * Whether `invoiceId` is another booking's quote than `requestId`'s. An event
  * keeps naming the request it came from after staff move it onto another
  * quote, so the event alone doesn't join the two. A quote made for another
- * (live) request is that booking's, even for the same client; a quote of no
- * request is this booking's only if it names the request's client. Merging is
- * permanent, so when in doubt the two stay apart.
+ * (live) request is that booking's, even for the same client. A quote of no
+ * request is this booking's if it names the request's client or billing
+ * contact, or replaces the request's voided quote. Merging is permanent, so
+ * when in doubt the two stay apart.
  */
 async function isAnotherClientsQuote(
   ctx: QueryCtx | MutationCtx,
@@ -92,7 +109,15 @@ async function isAnotherClientsQuote(
   const quoteRequest = await requestOfQuote(ctx, invoice);
   if (quoteRequest === requestId) return false;
   if (quoteRequest && (await cache.get(quoteRequest))) return true;
-  return request.email.trim().toLowerCase() !== invoice.clientEmail?.trim().toLowerCase();
+  if (sameEmail(request.email, invoice.clientEmail)) return false;
+  if (request.invoiceContactId && request.invoiceContactId === invoice.contactId) return false;
+  const ownQuote = request.linkedInvoiceId
+    ? await cache.get(request.linkedInvoiceId)
+    : await ctx.db
+        .query("invoices")
+        .withIndex("by_sourceEventRequestId", (q) => q.eq("sourceEventRequestId", requestId))
+        .first();
+  return !(ownQuote && replacesVoidQuote(ownQuote, invoice));
 }
 
 /**
@@ -235,9 +260,14 @@ async function currentThreadRefs(
     if (!stored || !resolved || stored === resolved) return stored ?? resolved;
     return (await cache.get(stored)) ? stored : resolved;
   }
+  // A voided quote also gives way to the one that replaced it.
+  async function pickQuote(stored?: Id<"invoices">, resolved?: Id<"invoices">) {
+    const [previous, next] = [stored && (await cache.get(stored)), resolved && (await cache.get(resolved))];
+    return previous && next && replacesVoidQuote(previous, next) ? resolved : await pick(stored, resolved);
+  }
   return {
     requestId: await pick(thread?.requestId, refs.requestId),
-    invoiceId: await pick(thread?.invoiceId, refs.invoiceId),
+    invoiceId: await pickQuote(thread?.invoiceId, refs.invoiceId),
     eventId: await pick(thread?.eventId, refs.eventId),
   };
 }
