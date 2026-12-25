@@ -948,12 +948,13 @@ export default defineSchema({
     /** Artist and crew lines: hours each person performs or works. */
     performanceHours: v.optional(v.number()),
     /**
-     * Crew lines: "manual" marks hours added by hand on the quote, as opposed
-     * to lines generated from the linked Run of Show / series template. The
-     * editor restores manual lines on load; schedule lines are rebuilt from the
-     * schedule. Absent on older lines and on unlinked quotes.
+     * Crew lines: "manual" marks hours added by hand on a linked quote, and
+     * "event" marks lines generated from the linked Run of Show / series
+     * template. The editor restores manual lines on load and rebuilds event
+     * lines from the schedule. Absent on older lines and on lines typed into
+     * an unlinked quote, which become "manual" when the quote gains an event.
      */
-    crewSource: v.optional(v.literal("manual")),
+    crewSource: v.optional(v.union(v.literal("manual"), v.literal("event"))),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

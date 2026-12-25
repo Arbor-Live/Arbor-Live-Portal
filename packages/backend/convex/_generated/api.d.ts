@@ -265,6 +265,7 @@ import type * as lib_publicEvents from "../lib/publicEvents.js";
 import type * as lib_publicQuoteView from "../lib/publicQuoteView.js";
 import type * as lib_publicReferenceIds from "../lib/publicReferenceIds.js";
 import type * as lib_publicSlug from "../lib/publicSlug.js";
+import type * as lib_quoteFromEvent from "../lib/quoteFromEvent.js";
 import type * as lib_r2Lifecycle from "../lib/r2Lifecycle.js";
 import type * as lib_rainAlerts from "../lib/rainAlerts.js";
 import type * as lib_rentalFulfillment from "../lib/rentalFulfillment.js";
@@ -612,6 +613,7 @@ declare const fullApi: ApiFromModules<{
   "lib/publicQuoteView": typeof lib_publicQuoteView;
   "lib/publicReferenceIds": typeof lib_publicReferenceIds;
   "lib/publicSlug": typeof lib_publicSlug;
+  "lib/quoteFromEvent": typeof lib_quoteFromEvent;
   "lib/r2Lifecycle": typeof lib_r2Lifecycle;
   "lib/rainAlerts": typeof lib_rainAlerts;
   "lib/rentalFulfillment": typeof lib_rentalFulfillment;

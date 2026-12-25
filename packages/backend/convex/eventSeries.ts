@@ -44,6 +44,7 @@ import {
 } from "./lib/eventGroupTemplates";
 import { isMultiDayGroup } from "./lib/eventGroupKind";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
+import { invoiceHasPrimaryEvent, keepTypedCrewLinesOnFirstLink } from "./lib/quoteFromEvent";
 import { requireEventEditAccess } from "./lib/eventAccess";
 import { syncCrewCostAfterStatusChange, syncEventCrewCostUsd } from "./lib/crewCost";
 import {
@@ -334,6 +335,9 @@ export const linkInvoice = mutation({
     const invoice = await ctx.db.get(args.invoiceId);
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     const now = Date.now();
+    if (!(await invoiceHasPrimaryEvent(ctx, args.invoiceId))) {
+      await keepTypedCrewLinesOnFirstLink(ctx, args.invoiceId, now);
+    }
     await ctx.db.patch(args.id, { invoiceId: args.invoiceId, updatedAt: now });
 
     const occurrences = await listOccurrencesForSeries(ctx, args.id);

@@ -23,9 +23,11 @@ import {
   detachInvoiceFromAdditionalLinks,
   listAdditionalInvoiceIds,
   loadLinkedInvoiceSummaries,
+  normalizeAdditionalInvoiceIds,
   replaceAdditionalInvoiceLinks,
   splitPrimaryAndAdditional,
 } from "./lib/eventInvoiceLinks";
+import { invoiceHasPrimaryEvent, keepTypedCrewLinesOnFirstLink } from "./lib/quoteFromEvent";
 import { listSiblingDayEvents } from "./lib/siblingDays";
 import { RENTAL_EVENT_TYPES, enrichPullListItems, summarizePullList } from "./eventPullLists";
 import { deleteEventRecord } from "./lib/bookingChainDelete";
@@ -120,6 +122,8 @@ export const list = query({
       venueName: v.optional(v.string()),
       status: eventStatusValue,
       eventType: v.optional(v.string()),
+      /** The event's primary invoice, so a picker can tell billed events apart. */
+      invoiceId: v.optional(v.id("invoices")),
     }),
   ),
   handler: async (ctx, args) => {
@@ -156,6 +160,7 @@ export const list = query({
       venueName: row.venueName,
       status: row.status,
       eventType: row.eventType,
+      invoiceId: row.invoiceId,
     }));
   },
 });
@@ -671,6 +676,9 @@ export const create = mutation({
       hostLink.hostGroupId,
       args.additionalHostGroupIds,
     );
+    if (invoiceSplit.primary && !(await invoiceHasPrimaryEvent(ctx, invoiceSplit.primary))) {
+      await keepTypedCrewLinesOnFirstLink(ctx, invoiceSplit.primary, now);
+    }
     const eventId = await ctx.db.insert("events", {
       title: args.title.trim(),
       status: initialStatus,
@@ -798,7 +806,11 @@ export const update = mutation({
         : resolveRentalFulfillmentMode(nextEventType, existing.rentalFulfillmentMode);
     let nextInvoiceId = args.invoiceId === undefined ? existing.invoiceId : (args.invoiceId ?? undefined);
     let nextAdditionalInvoiceIds: Id<"invoices">[] | undefined;
-    if (args.additionalInvoiceIds !== undefined) {
+    if (args.additionalInvoiceIds !== undefined && args.invoiceId === null) {
+      // Cleared on purpose with extras kept: the event bills on those invoices
+      // without being a day of any of their bookings, so none is promoted.
+      nextAdditionalInvoiceIds = normalizeAdditionalInvoiceIds(args.additionalInvoiceIds, undefined);
+    } else if (args.additionalInvoiceIds !== undefined) {
       const split = splitPrimaryAndAdditional(nextInvoiceId, args.additionalInvoiceIds);
       nextInvoiceId = split.primary;
       nextAdditionalInvoiceIds = split.additional;
@@ -811,6 +823,13 @@ export const update = mutation({
     const nextStatus = normalizeEventStatus(args.status ?? existing.status);
     const prevStatus = normalizeEventStatus(existing.status);
     const now = Date.now();
+    if (
+      nextInvoiceId &&
+      nextInvoiceId !== existing.invoiceId &&
+      !(await invoiceHasPrimaryEvent(ctx, nextInvoiceId))
+    ) {
+      await keepTypedCrewLinesOnFirstLink(ctx, nextInvoiceId, now);
+    }
     const nextOpenMicEnabled =
       args.openMicEnabled !== undefined ? args.openMicEnabled === true : existing.openMicEnabled === true;
     // Enforce the runner overlap rule whenever Open Mic ends up enabled and
