@@ -1792,7 +1792,8 @@ export default defineSchema({
     .index("by_eventId", ["eventId"])
     .index("by_fulfillmentId", ["fulfillmentId"])
     .index("by_inventoryItemId", ["inventoryItemId"])
-    .index("by_assetId", ["assetId"]),
+    .index("by_assetId", ["assetId"])
+    .index("by_outboundStatus_and_returnStatus", ["outboundStatus", "returnStatus"]),
 
   damageReports: defineTable({
     inventoryItemId: v.id("inventoryItems"),

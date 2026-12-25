@@ -1128,6 +1128,30 @@ Update `YEARS` there when the Registrar publishes new dates.
   (`rental_outbound_packed`, `rental_return_processed`); series-linked invoices
   count. Completing without a client email still succeeds but surfaces a warning
   and a resend action once an invoice email exists.
+- **Where is it, and is there enough?** Scanning stays optional, so these read
+  what's recorded and warn rather than block.
+  - A unit is **out on a rental** once a Dry Rental / Rental with Crew delivery
+    that scanned it is completed and its return isn't processed
+    (`lib/rentalOut.ts`; the delivery that completed last decides). A
+    unit follows its own rental rows only (packing a case already creates a row
+    for each unit inside it); a unit with no open rental of its own whose case
+    is out keeps its shelf, and its panel says "inside CASE-1, which is out on
+    <event>". Retired units are never out. One staff-only query lists every unit
+    out, with a read budget written in `lib/rentalOut.ts`; past its cap the
+    page says some gear that's out may still show as in. The item
+    panel says "Out on <event> since <date>" instead of its shelf location, the
+    items list has an **Out** filter, and Crewed Events never mark gear out.
+  - `inventoryAvailability.check` compares what lines ask for with owned
+    **active** units (not retired, not in repair) minus the most other events'
+    pull lists hold at once over the dates (any event type except cancelled;
+    shows that run back to back share the same units; a
+    borrow request is claimed through the Dry Rental event approval books).
+    Touching ends don't overlap. The pull list and the borrow-request review
+    panel show "8 needed · 6 free on these dates" with the conflicting
+    events; nothing is blocked.
+  - Arbor staff who open a tag's QR page (`/e/<assetId>`) get an action bar
+    (open in inventory, report damage, home location, the rental it's out on).
+    Anonymous and artist viewers get the unchanged finder page.
 - **Item lifecycle** (`inventoryLifecycle.ts`, `lib/inventoryLifecycle.ts`):
   `inventoryItems.lifecycle` is `active` (absent on the row means active),
   `in_repair` (owned but can't go out) or `retired` (left service, details on
@@ -1173,6 +1197,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   list from the request lines, so the normal scan-based checkout/return flow
   handles the actual tags. Rejection/cancellation are terminal; requester is
   emailed on the decision. No invoice, billing profile, or public portal.
+  An approved request then follows the linked rental: **Picked up** once the
+  pickup is processed, **Returned** once the return is, **Overdue** when it's
+  picked up and still out past the return date (`lib/borrow-loan-stage.ts`);
+  without scans it stays **Approved**. Only Arbor staff see "View event".
 
 ## Media (Immich)
 
