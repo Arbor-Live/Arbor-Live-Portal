@@ -4,10 +4,13 @@ import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
 import type { Id } from "@/lib/convex-api";
 import {
   adoptServerArtistChanges,
+  artistRowsForLinkedDays,
   buildInvoiceLineItems,
   crewLineRateUsd,
   emptyDraftLines,
   layoutArtistBill,
+  mergeLineupIntoArtistRows,
+  pinArtistRowsToDay,
   type ArtistRow,
   type ServerArtistLines,
 } from "./invoice-draft-model";
@@ -161,5 +164,56 @@ describe("buildInvoiceLineItems", () => {
       ["The Foos", friday, "n1"],
       ["The Bars", undefined, undefined],
     ]);
+  });
+});
+
+describe("artist rows when an event joins or leaves the quote", () => {
+  const lineupAct = (fields: Partial<ArtistRow>) =>
+    row({ label: "The Foos", organizationId: "org-a", eventId: "friday", needId: "n1", rateUsd: "500", ...fields });
+
+  it("gives a typed act the position it is already booked on, keeping the typed price", () => {
+    const typed = row({ label: "The Foos", organizationId: "org-a", rateUsd: "350", opensPosition: true });
+    expect(mergeLineupIntoArtistRows([typed], [lineupAct({})])).toEqual([
+      { ...typed, needId: "n1", eventId: "friday", opensPosition: undefined },
+    ]);
+  });
+
+  it("keeps a typed act the lineup doesn't know and adds the acts the quote doesn't bill", () => {
+    const guest = row({ label: "Guest DJ", organizationId: "org-guest", rateUsd: "100" });
+    expect(mergeLineupIntoArtistRows([guest], [lineupAct({})])).toEqual([guest, lineupAct({})]);
+  });
+
+  it("adds nothing for an act whose position already has a line", () => {
+    const billed = [lineupAct({ rateUsd: "450" })];
+    expect(mergeLineupIntoArtistRows(billed, [lineupAct({})])).toBe(billed);
+  });
+
+  it("adds the same act again for a second day it plays", () => {
+    const friday = lineupAct({});
+    const saturday = lineupAct({ eventId: "saturday", needId: "n2" });
+    expect(mergeLineupIntoArtistRows([friday], [friday, saturday])).toEqual([friday, saturday]);
+  });
+
+  it("pins rows with no day to the quote's only day before a second day joins", () => {
+    const unpinned = row({ label: "The Foos", organizationId: "org-a", needId: "n1" });
+    const pinned = row({ label: "The Bars", organizationId: "org-b", eventId: "friday" });
+    expect(pinArtistRowsToDay([unpinned, pinned], "friday")).toEqual([{ ...unpinned, eventId: "friday" }, pinned]);
+  });
+
+  it("drops a row whose day left while other days remain, and never moves it to one of them", () => {
+    const friday = lineupAct({});
+    const saturday = lineupAct({ eventId: "saturday", needId: "n2" });
+    expect(artistRowsForLinkedDays([friday, saturday], new Set(["friday"]))).toEqual([friday]);
+  });
+
+  it("keeps a row as a plain line when the quote's last day left", () => {
+    expect(artistRowsForLinkedDays([lineupAct({})], new Set())).toEqual([
+      lineupAct({ eventId: undefined, needId: undefined, opensPosition: undefined }),
+    ]);
+  });
+
+  it("leaves rows alone while every row's day is on the quote", () => {
+    const rows = [lineupAct({}), row({ label: "Guest DJ", organizationId: "org-guest" })];
+    expect(artistRowsForLinkedDays(rows, new Set(["friday"]))).toBe(rows);
   });
 });

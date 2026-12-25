@@ -807,33 +807,48 @@ Update `YEARS` there when the Registrar publishes new dates.
   own their pull list. Extra invoices stay on the occurrence you edit; a series
   still shares one primary invoice. An event can carry extra invoices with no
   primary: it bills on them without being a day of their booking.
-- **Create quote from an event.** The event Billing tab (no primary invoice
-  yet) and a multi-day booking's Budget tab create the quote in one click
-  (`invoices.createDraftForEvent`): a draft that is already the primary invoice
-  of the event, or of every day of the booking that has none. It takes the
-  event's host, the billing contact (the booking request's, else the host's
-  only active contact), a due date of Day 1 + 30 days, and one equipment line
-  per pull-list package or type. Those pull-list rows then follow the quote
-  like rows scaffolded from an invoice. On a multi-day booking the gear is
-  billed only when every day's pull list matches (the line is split evenly
-  across days); otherwise the lists stay as they are and the quote starts
-  without equipment lines. Crew and lineup lines come from the
-  link, as on any linked quote, and the editor saves them on first open. A
-  recurring series still gets its quote from the series page.
+- **Create quote from an event.** The event Billing tab (no primary invoice,
+  or a void one) and a multi-day booking's Budget tab create the quote in one
+  click (`invoices.createDraftForEvent`): a draft that is already the primary
+  invoice of the event, or of every day of the booking that has none. It takes
+  the event's host, the host's billing contact when it has exactly one, a due
+  date of Day 1 + 30 days, and one equipment line per pull-list package or
+  type. Those pull-list rows then follow the quote like rows scaffolded from
+  an invoice. On a multi-day booking the gear is billed only when every day's
+  pull list matches (the line is split evenly across days); otherwise the
+  lists stay as they are and the quote starts without equipment lines. Crew
+  and lineup lines come from the link, as on any linked quote, and the editor
+  saves them on first open. Not offered on a cancelled event, an occurrence
+  of a recurring series (the series page creates its quote), or an event from
+  a booking request (the request creates its quote, so the client tracks one).
 - **Linking events from the quote editor.** The editor's Events card links and
   unlinks events (`invoices.linkEvent` / `unlinkEvent`). An event with no
   invoice joins as a day; the second day forms a multi-day booking
-  (`syncMultiDayGroupForInvoice`), so both the editor and the event Billing
-  tab ask first: bill the events as days of one booking, or keep the event
-  separate and add the quote as an extra invoice. "Make primary" asks too, and
-  removing a primary promotes the next invoice only when that forms no
-  booking. An event that already has a primary invoice only joins as an extra.
-  Taking a day off removes its schedule crew lines, and its artist lines while
-  other days remain; on an unsent draft the last day's schedule crew lines are
-  removed on the server as well. A final invoice keeps its days until it is
-  reopened, and an approved quote that bills equipment per day keeps them
-  until it goes back for approval, since the day count changes what the
-  client page bills. A hash is never linked to a quote.
+  (`syncMultiDayGroupForInvoice`), so the editor, the event Billing tab and
+  "Make primary" all ask first: bill the events as days of one booking, or
+  keep the event separate and add the quote as an extra invoice. The server
+  refuses to form a booking without that choice (`joinBooking`). Removing a
+  primary promotes the next invoice only when that forms no booking. An event
+  that already has a primary invoice only joins as an extra.
+  - Linking never changes gear: the quote's equipment lines and each day's
+    pull list stay as they are, and the card says so. When a quote that took
+    over a day's hand-entered pull rows gains another day, those rows become
+    hand-entered again, because an equipment line is split evenly across days
+    and a sync would otherwise shrink them.
+  - Linking or unlinking never books, moves or unbooks an act. A line's
+    position keeps its own day, a line whose day left the quote goes with it
+    (or stays as a plain line when no day is left), and saving never re-homes
+    it to another day.
+  - Taking a day off removes its schedule crew lines, and its artist lines
+    while other days remain; an unsent draft is updated on the server at once
+    and a quote the client can see when staff save. After any link or unlink
+    the editor treats what it shows as unsaved until it is saved.
+  - A void quote takes no events. A final invoice keeps its days until it is
+    reopened, and an approved quote that bills equipment per day keeps them
+    until it goes back for approval, since the day count changes what the
+    client page bills. A hash is never linked to a quote.
+  - A due date still at its default (Day 1 + 30) follows an earlier day that
+    joins; one staff set by hand stays.
 - **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
   lines are rebuilt from the Run of Show or series template each time the
   editor loads; `manual` lines are hand-added hours on a linked quote; `typed`

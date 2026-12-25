@@ -120,8 +120,15 @@ export function EventGroupBudgetTab({
   const noun = groupDayNoun(kind);
   const invoiceLinkId = invoiceLinkOverride ?? series.invoiceId ?? "";
   const linkedInvoiceNumber = data.invoiceNumber ?? "Linked invoice";
-  // Any day stands for the booking: the quote links every day that has no invoice.
-  const firstUnbilledDayId = data.occurrences.find((day) => !day.invoiceId)?._id;
+  // A void invoice bills nothing, so the booking can get a new quote.
+  const hasLiveInvoice = Boolean(series.invoiceId) && !(multiDay && data.invoiceIsVoid);
+  // Any day that isn't cancelled stands for the booking: the quote links every
+  // day the old invoice left unbilled.
+  const quoteDayId = data.occurrences.find(
+    (day) => day.status !== "cancelled" && (!day.invoiceId || day.invoiceId === series.invoiceId),
+  )?._id;
+  // Admins and Operations edit every event; a booking's quote covers all its days.
+  const canCreateQuote = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
 
   const onSaveCosts = costsForm.submitMutation(async (values) => {
     await updateSeriesCosts({
@@ -162,7 +169,7 @@ export function EventGroupBudgetTab({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {series.invoiceId ? (
+          {hasLiveInvoice ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm">
                 Linked invoice: <span className="font-medium">{linkedInvoiceNumber}</span>
@@ -209,8 +216,17 @@ export function EventGroupBudgetTab({
             </div>
           ) : multiDay ? (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm text-muted-foreground">No invoice is linked to these days.</p>
-              {firstUnbilledDayId ? <CreateQuoteButton eventId={firstUnbilledDayId} /> : null}
+              <p className="text-sm text-muted-foreground">
+                {series.invoiceId ? `${linkedInvoiceNumber} is void.` : "No invoice is linked to these days."}
+              </p>
+              {canCreateQuote && quoteDayId ? (
+                <>
+                  <CreateQuoteButton eventId={quoteDayId} disabled={costsDirty} />
+                  {costsDirty ? (
+                    <span className="text-xs text-muted-foreground">Save your changes first.</span>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : (
             <div className="flex flex-wrap items-end gap-2">

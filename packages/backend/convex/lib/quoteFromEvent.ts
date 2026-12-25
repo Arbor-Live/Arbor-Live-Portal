@@ -26,9 +26,9 @@ export type QuoteClientFields = {
 /**
  * The host and billing contact a new quote takes from its event. The host is
  * the event's primary host, priced the way picking that host in the editor
- * prices it. The contact is the person who made the booking request behind
- * the event, else the host's only active contact. Several contacts and no
- * request means staff pick one, so a quote never goes to a guessed person.
+ * prices it. The contact is the host's only active contact. With several,
+ * staff pick one, so a quote never goes to a guessed person. (An event from a
+ * booking request gets its quote from the request, with the requester.)
  */
 export async function quoteClientFieldsFromEvent(
   ctx: QueryCtx | MutationCtx,
@@ -44,10 +44,7 @@ export async function quoteClientFieldsFromEvent(
       .withIndex("by_groupId", (q) => q.eq("groupId", group._id))
       .take(MAX_HOST_CONTACTS + 1)
   ).filter((contact) => contact.active);
-  const request = event.sourceEventRequestId ? await ctx.db.get(event.sourceEventRequestId) : null;
-  const contact =
-    contacts.find((row) => row._id === request?.invoiceContactId) ??
-    (contacts.length === 1 ? contacts[0] : undefined);
+  const contact = contacts.length === 1 ? contacts[0] : undefined;
   const name = contact ? resolveContactNameParts(contact) : null;
 
   return {
@@ -151,10 +148,54 @@ export async function attachPullListRowsToQuote(
     await ctx.db.patch(row._id, {
       source: kind === "package" ? "invoice_package" : "invoice_type",
       sourcePackageId: kind === "package" ? row.packageId : undefined,
-      sourceInvoiceLineKey,
+      sourceInvoiceLineKey: `${ADOPTED_PULL_ROW_PREFIX}${sourceInvoiceLineKey}`,
       updatedAt: now,
     });
   }
+}
+
+/**
+ * Marks a pull-list row staff typed that a quote then took over, as opposed
+ * to one scaffolded from an invoice. Scaffolding replaces every invoice row,
+ * so the mark is gone once staff accept a sync.
+ */
+const ADOPTED_PULL_ROW_PREFIX = "adopted:";
+
+/**
+ * Call after a quote gains a day. From two days on, an equipment line is
+ * split evenly across the days, which would shrink or delete the rows a quote
+ * took over from staff on the next sync. Those rows go back to being
+ * hand-entered, so nothing typed on a pull list changes; the quote's
+ * equipment lines stay as they are. Returns how many rows were given back.
+ */
+export async function releaseAdoptedPullRows(
+  ctx: MutationCtx,
+  invoiceId: Id<"invoices">,
+  now: number,
+): Promise<number> {
+  const days = await ctx.db
+    .query("events")
+    .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
+    .take(200);
+  if (days.length < 2) return 0;
+  let released = 0;
+  for (const day of days) {
+    const rows = await ctx.db
+      .query("eventPullListItems")
+      .withIndex("by_eventId", (q) => q.eq("eventId", day._id))
+      .take(500);
+    for (const row of rows) {
+      if (!row.sourceInvoiceLineKey?.startsWith(ADOPTED_PULL_ROW_PREFIX)) continue;
+      await ctx.db.patch(row._id, {
+        source: "manual",
+        sourcePackageId: undefined,
+        sourceInvoiceLineKey: undefined,
+        updatedAt: now,
+      });
+      released += 1;
+    }
+  }
+  return released;
 }
 
 /** Whether any event bills through this invoice as its primary. */

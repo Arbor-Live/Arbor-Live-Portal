@@ -574,7 +574,12 @@ test("billing a second event as a day of the booking groups the two days", async
     endAt: now + 11 * DAY + 4 * HOUR,
   });
 
-  await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: second, as: "day" });
+  // Forming a booking takes the caller's explicit choice.
+  await expect(
+    staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: second, as: "day" }),
+  ).rejects.toThrow(/already bills another event/);
+  expect((await eventOf(t, second)).invoiceId).toBeUndefined();
+  await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: second, as: "day", joinBooking: true });
 
   const [dayOne, dayTwo] = [await eventOf(t, first), await eventOf(t, second)];
   expect(dayTwo.invoiceId).toBe(invoiceId);
@@ -646,7 +651,7 @@ test("taking a day off a quote in the editor reshapes the booking", async () => 
     endAt: now + 11 * DAY + 4 * HOUR,
   });
   await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: first, as: "day" });
-  await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: second, as: "day" });
+  await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: second, as: "day", joinBooking: true });
   expect((await eventOf(t, first)).seriesId).toBeDefined();
 
   await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId: second });
@@ -680,7 +685,7 @@ test("an approved quote that bills equipment per day, or a final invoice, keeps 
   const newDay = await seedEvent(t, { title: "Second day" });
 
   await expect(
-    staff.mutation(api.invoices.linkEvent, { id: approved, eventId: newDay, as: "day" }),
+    staff.mutation(api.invoices.linkEvent, { id: approved, eventId: newDay, as: "day", joinBooking: true }),
   ).rejects.toThrow(/would change the approved total/);
   await expect(
     staff.mutation(api.invoices.unlinkEvent, { id: approved, eventId: billedDay }),
@@ -728,11 +733,327 @@ test("a quote with no host takes the linked event's, and every day on it follows
     endAt: now + 11 * DAY + 4 * HOUR,
   });
 
-  const result = await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: hosted, as: "day" });
+  const result = await staff.mutation(api.invoices.linkEvent, {
+    id: invoiceId,
+    eventId: hosted,
+    as: "day",
+    joinBooking: true,
+  });
 
   expect(result.eventHostGroupId).toBe(groupId);
   expect(await invoiceOf(t, invoiceId)).toMatchObject({ groupId, clientGroupName: "Stanford Jazz Society" });
   for (const eventId of [hostless, hosted]) {
     expect((await eventOf(t, eventId)).hostGroupId).toBe(groupId);
   }
+});
+
+const pullRowsOf = (t: Test, eventId: Id<"events">) =>
+  t.run(async (ctx) =>
+    (
+      await ctx.db
+        .query("eventPullListItems")
+        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+        .take(20)
+    ).map((row) => ({ label: row.label, quantityRequired: row.quantityRequired, source: row.source })),
+  );
+
+async function seedGear(t: Test, eventId: Id<"events">, name: string, quantityRequired: number) {
+  const now = Date.now();
+  return await t.run(async (ctx) => {
+    const typeId = await ctx.db.insert("inventoryTypes", {
+      name,
+      category: "consoles",
+      model: "M32",
+      nonSubsidizedRentalPriceUsd: 50,
+      manualUrls: [],
+      capabilities: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("eventPullListItems", {
+      eventId,
+      lineKind: "type",
+      typeId,
+      label: name,
+      quantityRequired,
+      quantityPulled: 0,
+      quantityCheckedOut: 0,
+      source: "manual",
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return typeId;
+  });
+}
+
+for (const route of ["the quote editor", "the event Billing tab"] as const) {
+  test(`a quote made on day 1 keeps both days' pull lists as typed when day 2 joins from ${route}`, async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const now = Date.now();
+    const dayOne = await seedEvent(t, { title: "Gala — Friday" });
+    const dayTwo = await seedEvent(t, {
+      title: "Gala — Saturday",
+      startAt: now + 11 * DAY,
+      endAt: now + 11 * DAY + 4 * HOUR,
+    });
+    const consoleId = await seedGear(t, dayOne, "Console", 1);
+    await seedGear(t, dayTwo, "Wedge", 4);
+
+    const { id } = await staff.mutation(api.invoices.createDraftForEvent, { eventId: dayOne, ...MANAGER });
+    expect(await pullRowsOf(t, dayOne)).toEqual([
+      { label: "Console", quantityRequired: 1, source: "invoice_type" },
+    ]);
+
+    if (route === "the quote editor") {
+      const result = await staff.mutation(api.invoices.linkEvent, {
+        id,
+        eventId: dayTwo,
+        as: "day",
+        joinBooking: true,
+      });
+      expect(result.gearLeftAlone).toBe(true);
+    } else {
+      await staff.mutation(api.events.update, { id: dayTwo, invoiceId: id, additionalInvoiceIds: [] });
+    }
+
+    // Split across two days, the console would round down to none and the next
+    // sync would delete its row. It is a hand-entered row again instead.
+    expect(await pullRowsOf(t, dayOne)).toEqual([{ label: "Console", quantityRequired: 1, source: "manual" }]);
+    expect(await pullRowsOf(t, dayTwo)).toEqual([{ label: "Wedge", quantityRequired: 4, source: "manual" }]);
+    expect(await linesOf(t, id)).toMatchObject([
+      { section: "equipment_type", typeId: consoleId, quantity: 1, amountUsd: 50 },
+    ]);
+    expect((await invoiceOf(t, id)).totalUsd).toBe(50);
+  });
+}
+
+/** A two-day booking on one unsent draft, with a booked act and its line on each day. */
+async function seedBookedBooking(t: Test) {
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const invoiceId = await seedInvoice(t);
+  const days: Array<{ eventId: Id<"events">; needId: Id<"eventArtistNeeds">; organizationId: string }> = [];
+  for (const [index, title] of ["Gala — Friday", "Gala — Saturday"].entries()) {
+    const eventId = await seedEvent(t, {
+      title,
+      invoiceId,
+      startAt: now + (10 + index) * DAY,
+      endAt: now + (10 + index) * DAY + 4 * HOUR,
+    });
+    const needId = await t.run(async (ctx) =>
+      ctx.db.insert("eventArtistNeeds", {
+        eventId,
+        label: "Headliner",
+        status: "open",
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const band = await createOrg(t, { type: "band" });
+    await staff.mutation(api.eventBands.addParticipation, {
+      eventId,
+      organizationId: band.organizationId,
+      role: "headliner",
+      needId,
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("invoiceLineItems", {
+        invoiceId,
+        section: "artist",
+        order: index,
+        label: `Act ${index + 1}`,
+        quantity: 1,
+        rateUsd: 200,
+        amountUsd: 200,
+        organizationId: band.organizationId,
+        eventId,
+        needId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("invoiceLineItems", {
+        invoiceId,
+        section: "crew",
+        order: 10 + index,
+        label: `Day ${index + 1} — Setup — Sound (Open slot)`,
+        quantity: 2,
+        rateUsd: 25,
+        amountUsd: 50,
+        crewSource: "event",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    days.push({ eventId, needId, organizationId: band.organizationId });
+  }
+  await t.run(async (ctx) => ctx.db.patch(invoiceId, { artistsSubtotalUsd: 400, crewSubtotalUsd: 100, subtotalUsd: 500, totalUsd: 500 }));
+  return { staff, invoiceId, days };
+}
+
+const bookedOn = (t: Test, eventId: Id<"events">) =>
+  t.run(async (ctx) => ({
+    acts: (
+      await ctx.db
+        .query("eventBandParticipations")
+        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+        .take(10)
+    ).map((row) => row.organizationId),
+    positions: (
+      await ctx.db
+        .query("eventArtistNeeds")
+        .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+        .take(10)
+    ).length,
+  }));
+
+test("a save that names an act's position without its day leaves the act booked", async () => {
+  const t = makeTest();
+  const { staff, invoiceId, days } = await seedBookedBooking(t);
+  const [friday, saturday] = days;
+  const invoice = await invoiceOf(t, invoiceId);
+
+  // What an editor posts when it held Friday's line from before Saturday was
+  // linked: the position, and no day.
+  await staff.mutation(api.invoices.updateDraft, {
+    id: invoiceId,
+    issueDate: invoice.issueDate,
+    managerUserId: invoice.managerUserId,
+    managerName: invoice.managerName,
+    equipmentPricingMode: invoice.equipmentPricingMode,
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    lineItems: [
+      {
+        section: "artist",
+        order: 0,
+        label: "Act 1",
+        quantity: 1,
+        rateUsd: 200,
+        organizationId: friday!.organizationId,
+        needId: friday!.needId,
+      },
+      {
+        section: "artist",
+        order: 1,
+        label: "Act 2",
+        quantity: 1,
+        rateUsd: 200,
+        organizationId: saturday!.organizationId,
+        eventId: saturday!.eventId,
+        needId: saturday!.needId,
+      },
+    ],
+  });
+
+  expect(await bookedOn(t, friday!.eventId)).toEqual({ acts: [friday!.organizationId], positions: 1 });
+  expect(await bookedOn(t, saturday!.eventId)).toEqual({ acts: [saturday!.organizationId], positions: 1 });
+  const saved = (await linesOf(t, invoiceId)).find((line) => line.label === "Act 1");
+  expect(saved).toMatchObject({ eventId: friday!.eventId, needId: friday!.needId });
+});
+
+test("taking one day off an unsent booking removes that day's crew and artist lines, and nobody is unbooked", async () => {
+  const t = makeTest();
+  const { staff, invoiceId, days } = await seedBookedBooking(t);
+  const [friday, saturday] = days;
+
+  await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId: saturday!.eventId });
+
+  expect((await linesOf(t, invoiceId)).map((line) => line.label)).toEqual([
+    "Act 1",
+    "Day 1 — Setup — Sound (Open slot)",
+  ]);
+  expect(await invoiceOf(t, invoiceId)).toMatchObject({ artistsSubtotalUsd: 200, crewSubtotalUsd: 50, totalUsd: 250 });
+  // The line left the quote; the act stays on the day's bill.
+  expect(await bookedOn(t, saturday!.eventId)).toEqual({ acts: [saturday!.organizationId], positions: 1 });
+  expect(await bookedOn(t, friday!.eventId)).toEqual({ acts: [friday!.organizationId], positions: 1 });
+
+  // The last day: its crew lines go, its artist line stays as a plain line.
+  await staff.mutation(api.invoices.unlinkEvent, { id: invoiceId, eventId: friday!.eventId });
+  const left = await linesOf(t, invoiceId);
+  expect(left.map((line) => [line.label, line.eventId, line.needId])).toEqual([["Act 1", undefined, undefined]]);
+  expect((await invoiceOf(t, invoiceId)).totalUsd).toBe(200);
+  expect(await bookedOn(t, friday!.eventId)).toEqual({ acts: [friday!.organizationId], positions: 1 });
+});
+
+test("a void quote takes no events, and Create quote replaces a void invoice", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const voided = await seedInvoice(t, { status: "void" });
+  const eventId = await seedEvent(t, { invoiceId: voided });
+
+  await expect(
+    staff.mutation(api.invoices.linkEvent, { id: voided, eventId: await seedEvent(t), as: "day" }),
+  ).rejects.toThrow(/quote is void/);
+
+  const { id } = await staff.mutation(api.invoices.createDraftForEvent, { eventId, ...MANAGER });
+  expect(id).not.toBe(voided);
+  expect((await eventOf(t, eventId)).invoiceId).toBe(id);
+});
+
+test("a cancelled event, or one from a booking request, gets no quote from the event", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const cancelled = await seedEvent(t, { status: "cancelled" });
+  await expect(
+    staff.mutation(api.invoices.createDraftForEvent, { eventId: cancelled, ...MANAGER }),
+  ).rejects.toThrow(/event is cancelled/);
+
+  const now = Date.now();
+  const requestId = await t.run(async (ctx) =>
+    ctx.db.insert("eventRequests", {
+      status: "action_required",
+      firstName: "Riley",
+      lastName: "Requester",
+      email: "riley@client.test",
+      phone: "6505550100",
+      sponsorType: "Large Voluntary Student Organization",
+      eventDateText: "2027-01-17",
+      eventStartTimeText: "18:00",
+      eventEndTimeText: "22:00",
+      earliestSetupText: "2 hours before",
+      eventCategory: "Concert / Showcase",
+      servicesNeeded: ["Sound"],
+      expectedTurnout: 80,
+      submittedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  const fromRequest = await seedEvent(t, { sourceEventRequestId: requestId });
+  await expect(
+    staff.mutation(api.invoices.createDraftForEvent, { eventId: fromRequest, ...MANAGER }),
+  ).rejects.toThrow(/Create its quote from the request/);
+});
+
+test("the default due date follows an earlier day that joins; one staff set stays", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const later = await seedEvent(t, { title: "Gala — Saturday", startAt: now + 11 * DAY, endAt: now + 11 * DAY + 4 * HOUR });
+  const earlierStart = now + 10 * DAY;
+  const dueFor = (startAt: number) => pacificDateKey(addPacificCalendarDays(startAt, 30));
+
+  const { id } = await staff.mutation(api.invoices.createDraftForEvent, { eventId: later, ...MANAGER });
+  expect((await invoiceOf(t, id)).dueDate).toBe(dueFor(now + 11 * DAY));
+  const earlier = await seedEvent(t, { title: "Gala — Friday", startAt: earlierStart, endAt: earlierStart + 4 * HOUR });
+  const moved = await staff.mutation(api.invoices.linkEvent, { id, eventId: earlier, as: "day", joinBooking: true });
+  expect(moved.dueDate).toBe(dueFor(earlierStart));
+  expect((await invoiceOf(t, id)).dueDate).toBe(dueFor(earlierStart));
+
+  const custom = await staff.mutation(api.invoices.createDraftForEvent, {
+    eventId: await seedEvent(t, { startAt: now + 21 * DAY, endAt: now + 21 * DAY + HOUR }),
+    ...MANAGER,
+  });
+  await t.run(async (ctx) => ctx.db.patch(custom.id, { dueDate: "2030-01-15" }));
+  const kept = await staff.mutation(api.invoices.linkEvent, {
+    id: custom.id,
+    eventId: await seedEvent(t, { startAt: now + 20 * DAY, endAt: now + 20 * DAY + HOUR }),
+    as: "day",
+    joinBooking: true,
+  });
+  expect(kept.dueDate).toBeNull();
+  expect((await invoiceOf(t, custom.id)).dueDate).toBe("2030-01-15");
 });

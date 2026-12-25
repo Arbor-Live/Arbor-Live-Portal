@@ -197,6 +197,63 @@ export function isTbdArtist(row: Pick<ArtistRow, "organizationId">) {
   return !row.organizationId || row.organizationId === ARTIST_TBD_VALUE;
 }
 
+/**
+ * The artist rows after an event's lineup joins the quote. A row staff typed
+ * for an act the lineup already books takes that act's position (and keeps its
+ * typed price) instead of opening a second one; acts the quote doesn't bill
+ * yet are added. Rows that already stand for a position are left alone.
+ */
+export function mergeLineupIntoArtistRows(current: ArtistRow[], lineup: ArtistRow[]): ArtistRow[] {
+  const taken = new Set(current.flatMap((row) => (row.needId ? [row.needId] : [])));
+  let changed = false;
+  const rows = current.map((row) => {
+    if (row.needId || isTbdArtist(row)) return row;
+    const position = lineup.find(
+      (act) =>
+        act.needId !== undefined &&
+        !taken.has(act.needId) &&
+        act.organizationId === row.organizationId &&
+        (!row.eventId || row.eventId === act.eventId),
+    );
+    if (!position?.needId) return row;
+    taken.add(position.needId);
+    changed = true;
+    return { ...row, needId: position.needId, eventId: position.eventId, opensPosition: undefined };
+  });
+  const added = lineup.filter((act) =>
+    act.needId !== undefined
+      ? !taken.has(act.needId)
+      : !rows.some(
+          (row) => row.organizationId === act.organizationId && (!row.eventId || row.eventId === act.eventId),
+        ),
+  );
+  return changed || added.length > 0 ? [...rows, ...added] : current;
+}
+
+/**
+ * The artist rows once the quote's days are known. A row belongs to its day:
+ * when that day is no longer on the quote, the row goes with it while other
+ * days remain, and stays as a plain line when none do. It is never moved to
+ * another day, which would book its act there on the next save.
+ */
+export function artistRowsForLinkedDays(rows: ArtistRow[], linkedDayIds: ReadonlySet<string>): ArtistRow[] {
+  const dayLeft = (row: ArtistRow) => Boolean(row.eventId) && !linkedDayIds.has(row.eventId!);
+  if (!rows.some(dayLeft)) return rows;
+  if (linkedDayIds.size > 0) return rows.filter((row) => !dayLeft(row));
+  return rows.map((row) =>
+    dayLeft(row) ? { ...row, eventId: undefined, needId: undefined, opensPosition: undefined } : row,
+  );
+}
+
+/**
+ * Before a second day joins a quote that bills one: rows with no day of their
+ * own belong to that one day and say so, since "the only day" stops meaning
+ * anything once there are two.
+ */
+export function pinArtistRowsToDay(rows: ArtistRow[], eventId: string): ArtistRow[] {
+  return rows.some((row) => !row.eventId) ? rows.map((row) => (row.eventId ? row : { ...row, eventId })) : rows;
+}
+
 export function artistPersonHours(row: Pick<ArtistRow, "hours" | "people">) {
   const hours = Math.max(0, Number(row.hours || "0"));
   const people = Math.max(0, Number(row.people || "0"));

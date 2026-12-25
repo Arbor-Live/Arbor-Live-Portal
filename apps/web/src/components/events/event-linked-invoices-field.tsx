@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useConvex } from "convex/react";
 import { TrashIcon } from "@phosphor-icons/react";
 import { api, type Id } from "@/lib/convex-api";
@@ -50,6 +50,12 @@ export function EventLinkedInvoicesField({
   const addOptions = options.filter((option) => option.value && !linkedIds.includes(option.value));
   const atAdditionalLimit = additionalInvoiceIds.length >= MAX_ADDITIONAL_INVOICES;
   const current = { primaryInvoiceId, additionalInvoiceIds };
+  // The booking check awaits a query and sometimes a question. What it then
+  // changes is the links as they are by then, not as they were when it began.
+  const latestLinks = useRef<LinkedInvoiceIds>(current);
+  useEffect(() => {
+    latestLinks.current = { primaryInvoiceId, additionalInvoiceIds };
+  }, [primaryInvoiceId, additionalInvoiceIds]);
 
   /**
    * How an invoice joins as this event's primary. Leading the event groups it
@@ -89,7 +95,9 @@ export function EventLinkedInvoicesField({
     }
     void withBookingCheck(async () => {
       const choice = await askHowToLead(invoiceId);
-      if (choice) onChange(addLinkedInvoice(current, invoiceId, choice));
+      const links = latestLinks.current;
+      const alreadyLinked = links.primaryInvoiceId === invoiceId || links.additionalInvoiceIds.includes(invoiceId);
+      if (choice && !alreadyLinked) onChange(addLinkedInvoice(links, invoiceId, choice));
     });
   }
 
@@ -104,13 +112,15 @@ export function EventLinkedInvoicesField({
       const billed = (
         await convex.query(api.invoices.listPrimaryEvents, { id: next as Id<"invoices"> })
       ).filter((event) => event._id !== eventId);
-      onChange(removeLinkedInvoice(current, invoiceId, billed.length === 0));
+      onChange(removeLinkedInvoice(latestLinks.current, invoiceId, billed.length === 0));
     });
   }
 
   function makePrimary(invoiceId: string) {
     void withBookingCheck(async () => {
-      if ((await askHowToLead(invoiceId)) === "day") onChange(makePrimaryInvoice(current, invoiceId));
+      if ((await askHowToLead(invoiceId)) === "day") {
+        onChange(makePrimaryInvoice(latestLinks.current, invoiceId));
+      }
     });
   }
 
@@ -153,6 +163,7 @@ export function EventLinkedInvoicesField({
                       variant="link"
                       size="sm"
                       className="h-auto px-1"
+                      disabled={checking}
                       onClick={() => makePrimary(invoiceId)}
                     >
                       Make primary
@@ -166,6 +177,7 @@ export function EventLinkedInvoicesField({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Remove ${label}`}
+                    disabled={checking}
                     onClick={() => removeInvoice(invoiceId)}
                   >
                     <TrashIcon className="size-4" />

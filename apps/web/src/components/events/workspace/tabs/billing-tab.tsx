@@ -17,6 +17,7 @@ import {
   WarningIcon,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/convex-api";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RowCell } from "@/components/list-page";
@@ -203,9 +204,19 @@ export function BillingTab() {
       }
     : null;
   const hasInvoice = Boolean(draft.invoiceId) || draft.additionalInvoiceIds.length > 0;
-  // A recurring series shares one invoice, created from the series page.
+  // A void invoice bills nothing, so a new quote can take its place.
+  const primaryIsVoid =
+    Boolean(draft.invoiceId) &&
+    draft.invoiceId === eventData?.event.invoiceId &&
+    linkedInvoice?._id === draft.invoiceId &&
+    linkedInvoice.status === "void";
+  const hasNoLiveInvoice = (!draft.invoiceId && !eventData?.event.invoiceId) || primaryIsVoid;
+  // A recurring series shares one invoice, created from the series page, and
+  // a cancelled event isn't billed.
   const canCreateQuote =
-    canEdit && !readOnly && !seriesMeta && !draft.invoiceId && !eventData?.event.invoiceId;
+    canEdit && !readOnly && !seriesMeta && hasNoLiveInvoice && eventData?.event.status !== "cancelled";
+  // A booking request tracks one quote, so its events get theirs from the request.
+  const sourceRequestId = eventData?.event.sourceEventRequestId;
   const hasUnsavedEdits = dirty.size > 0;
   const costLabel = seriesMeta ? "Total series cost (projected)" : "Total event cost";
 
@@ -261,8 +272,20 @@ export function BillingTab() {
           <Field label="Linked invoices" icon={ReceiptIcon}>
             {canCreateQuote ? (
               <div className="flex flex-wrap items-center gap-2">
-                <CreateQuoteButton eventId={eventId} disabled={hasUnsavedEdits} />
-                {hasUnsavedEdits ? (
+                {sourceRequestId ? (
+                  <Button asChild type="button" size="sm" data-testid="create-quote-from-request">
+                    <Link href={`/dashboard/ops-center/requests/${sourceRequestId}`}>
+                      <ReceiptIcon />
+                      Create quote from the booking request
+                    </Link>
+                  </Button>
+                ) : (
+                  <CreateQuoteButton eventId={eventId} disabled={hasUnsavedEdits} />
+                )}
+                {primaryIsVoid ? (
+                  <span className="text-xs text-muted-foreground">The linked invoice is void.</span>
+                ) : null}
+                {hasUnsavedEdits && !sourceRequestId ? (
                   <span className="text-xs text-muted-foreground">Save your changes first.</span>
                 ) : null}
               </div>

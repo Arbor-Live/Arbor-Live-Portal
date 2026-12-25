@@ -31,6 +31,8 @@ type BillingState = {
     linkedEventIds: string[];
   } | null;
   lines: Array<{ section: string; label: string; quantity: number; amountUsd: number; crewSource: string | null }>;
+  pullRows: Array<{ label: string; quantityRequired: number; source: string }>;
+  bookedActs: string[];
 };
 
 function seedEvent(args: { title: string; days?: 1 | 2; bandOrganizationId?: string; hostName?: string }) {
@@ -169,6 +171,67 @@ test.describe("quote from an event", () => {
     expect((await billingState(billed.eventIds[0]!, (value) => value?.groupId != null)).groupId).toBe(
       day.groupId,
     );
+  });
+
+  test("a quote made on day 1 takes day 2 in the editor without touching either pull list or the lineup", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const band = runConvex("e2eHelpers:ensureBandPayeeUser", {
+      email: e2eEnv.bandEmail,
+      password: e2eEnv.bandPassword,
+      name: e2eEnv.bandName,
+      bandName: e2eEnv.bandOrgName,
+    }) as { organizationId: string };
+    const stamp = Date.now();
+    const hostName = `E2E Quote Two Day Host ${stamp}`;
+    const dayOne = seedEvent({ title: `E2E Two Day Friday ${stamp}`, hostName, bandOrganizationId: band.organizationId });
+    const dayTwo = seedEvent({ title: `E2E Two Day Saturday ${stamp}`, hostName });
+    const [dayOneId, dayTwoId] = [dayOne.eventIds[0]!, dayTwo.eventIds[0]!];
+
+    const invoiceId = await createQuoteFrom(page, `/dashboard/events/${dayOneId}/billing`);
+    // Day 1's gear is billed, and its pull-list row follows the quote.
+    const created = await billingState(dayOneId, (value) =>
+      Boolean(value?.lines.some((line) => line.section === "artist")),
+    );
+    expect(created.pullRows).toEqual([{ label: dayOne.gearName, quantityRequired: 2, source: "invoice_type" }]);
+
+    const card = page.getByRole("main").getByTestId("invoice-events-card");
+    await pickFromAddPicker(page, card.getByTestId("searchable-select-trigger"), `E2E Two Day Saturday ${stamp}`);
+    const prompt = page.getByTestId("booking-link-prompt");
+    await expect(prompt).toBeVisible({ timeout: 30_000 });
+    await prompt.getByTestId("booking-link-as-day").click();
+    await expect(card.getByTestId("invoice-linked-event-day")).toHaveCount(2, { timeout: 30_000 });
+    // Day 2 has different gear, so the page says it isn't billed yet.
+    await expect(card.getByTestId("invoice-events-gear-notice")).toContainText("pull list wasn't added");
+
+    const joined = await billingState(dayTwoId, (value) =>
+      Boolean(value?.invoiceId === invoiceId && value.lines.some((line) => line.label.startsWith("Day 2"))),
+    );
+    // Both pull lists are exactly as staff typed them.
+    expect(joined.pullRows).toEqual([{ label: dayTwo.gearName, quantityRequired: 2, source: "manual" }]);
+    const first = await billingState(dayOneId, (value) => value?.groupId != null);
+    expect(first.groupId).toBe(joined.groupId);
+    expect(first.pullRows).toEqual([{ label: dayOne.gearName, quantityRequired: 2, source: "manual" }]);
+    // The quote still bills day 1's gear, and day 1's act is still booked and billed.
+    expect(first.lines.filter((line) => line.section === "equipment_type")).toMatchObject([
+      { quantity: 2, amountUsd: 40 },
+    ]);
+    expect(first.bookedActs).toEqual([band.organizationId]);
+    expect(first.lines.filter((line) => line.section === "artist")).toMatchObject([{ amountUsd: 500 }]);
+    expect(joined.bookedActs).toEqual([]);
+
+    // Taking day 2 off says what leaves, and leaves day 1's act booked.
+    await card.getByRole("button", { name: `Take E2E Two Day Saturday ${stamp} off this quote` }).click();
+    await expect(page.getByTestId("app-dialog")).toContainText("Equipment lines stay billed");
+    await acceptAppDialog(page, "Take off");
+    await expect(card.getByTestId("invoice-linked-event-day")).toHaveCount(1, { timeout: 30_000 });
+    await billingState(dayTwoId, (value) => value?.invoiceId === null);
+    const after = await billingState(dayOneId, (value) =>
+      Boolean(value?.groupId === null && !value.lines.some((line) => line.label.startsWith("Day 2"))),
+    );
+    expect(after.bookedActs).toEqual([band.organizationId]);
+    expect(after.lines.filter((line) => line.section === "artist")).toMatchObject([{ amountUsd: 500 }]);
   });
 
   test("the quote editor links and unlinks an event, and typed crew lines survive both", async ({ page }) => {

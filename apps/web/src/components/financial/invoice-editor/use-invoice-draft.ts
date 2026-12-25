@@ -39,6 +39,9 @@ import {
   adoptServerArtistChanges,
   artistRowFromLineItem,
   artistRowPriceFields,
+  artistRowsForLinkedDays,
+  mergeLineupIntoArtistRows,
+  pinArtistRowsToDay,
   buildInvoiceLineItems,
   buildInvoicePayload,
   emptyDraftFields,
@@ -118,6 +121,7 @@ export function useInvoiceDraft({
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
   const prefillSavedRef = useRef(false);
+  const serverChangedOutsideSaveRef = useRef(false);
 
   const {
     managerList,
@@ -574,37 +578,52 @@ export function useInvoiceDraft({
   }, [invoiceId, invoiceFieldsHydrated, linkedEvent, linkedSeries, seriesCostData, activeInvoiceId, setCrewRows]);
 
   /**
+   * The server changed what this quote bills outside a save (an event was
+   * linked or taken off). Whatever the editor shows next is unsaved until it
+   * is saved, even when it matches an earlier save.
+   */
+  const markUnsaved = useCallback(() => {
+    serverChangedOutsideSaveRef.current = true;
+    setLastSavedSignature("");
+  }, []);
+
+  /**
    * An event is about to join the quote in the editor: its lineup adds the
    * acts the quote doesn't bill yet, once, as it does when a quote first
    * loads. Call before linking, so the lineup that then loads is read.
    */
-  const expectLinkedLineup = useCallback(() => {
+  const prepareForLinkedDay = useCallback(() => {
     artistsHydratedFromInvoiceRef.current = false;
     artistsBootstrappedFromEventRef.current = false;
-  }, []);
+    const onlyDayId = linkedDayEvents.length === 1 ? linkedDayEvents[0]!._id : undefined;
+    if (onlyDayId) setSection("artists", (rows) => pinArtistRowsToDay(rows, onlyDayId));
+  }, [linkedDayEvents, setSection]);
 
   /**
    * An event came off the quote in the editor. Schedule crew lines follow the
-   * linked days, so the last day takes them with it. Its artist lines go too
-   * while other days remain (they'd otherwise bill on a remaining day); with
-   * no day left they stay on the quote as plain lines.
+   * linked days, so the last day takes them with it. (Its artist lines follow
+   * the linked days below.)
    */
   const forgetLinkedDay = useCallback(
     (eventId: Id<"events">, isLastDay: boolean) => {
       crewRowsByEventRef.current.delete(eventId);
       crewBucketsHydratedInvoiceRef.current = null;
       if (isLastDay) setCrewRows(withoutScheduleCrewRows);
-      setSection("artists", (rows) => {
-        if (!rows.some((row) => row.eventId === eventId)) return rows;
-        return isLastDay
-          ? rows.map((row) =>
-              row.eventId === eventId ? { ...row, eventId: undefined, needId: undefined } : row,
-            )
-          : rows.filter((row) => row.eventId !== eventId);
-      });
     },
-    [setCrewRows, setSection],
+    [setCrewRows],
   );
+
+  const { artists: artistRows } = lines;
+  useEffect(() => {
+    if (!invoiceFieldsHydrated || !linkedDayIds) return;
+    const next = artistRowsForLinkedDays(artistRows, linkedDayIds);
+    if (next === artistRows) return;
+    // The saved quote still has these lines on a day it no longer bills.
+    /* eslint-disable react-hooks/set-state-in-effect -- the draft follows the quote's days */
+    markUnsaved();
+    setSection("artists", next);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [artistRows, invoiceFieldsHydrated, linkedDayIds, markUnsaved, setSection]);
 
   useEffect(() => {
     if (!invoiceFieldsHydrated) return;
@@ -639,16 +658,7 @@ export function useInvoiceDraft({
     // Artist lines typed before the event was linked stay; the lineup adds the
     // acts the quote doesn't bill yet.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
-    setSection("artists", (current) => {
-      const billed = (act: (typeof lineupRows)[number]) =>
-        current.some(
-          (row) =>
-            (act.needId !== undefined && row.needId === act.needId) ||
-            (row.organizationId === act.organizationId && (!row.eventId || row.eventId === act.eventId)),
-        );
-      const added = lineupRows.filter((act) => !billed(act));
-      return added.length > 0 ? [...current, ...added] : current;
-    });
+    setSection("artists", (current) => mergeLineupIntoArtistRows(current, lineupRows));
   }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, setSection]);
 
   // --- Host, contact, manager ---------------------------------------------
@@ -784,7 +794,9 @@ export function useInvoiceDraft({
       if (index < 0) return row;
       const [need] = free.splice(index, 1);
       adopted = true;
-      return { ...row, needId: need!.needId, opensPosition: undefined };
+      // The day goes with the position: "the only day" stops meaning this one
+      // as soon as a second day is linked.
+      return { ...row, needId: need!.needId, eventId: row.eventId ?? singleDayEventId, opensPosition: undefined };
     });
     if (!adopted) return;
     // The id came from the save that made the draft clean, so it stays clean.
@@ -811,8 +823,9 @@ export function useInvoiceDraft({
     // One-time baseline establishment once all async dependencies (linked
     // event/series, groups, contacts, crew bootstrap) have settled, guarded
     // by baselineSignaturePendingRef so it never re-fires after that.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLastSavedSignature(JSON.stringify(payload));
+    // After a link or unlink changed the stored quote, nothing shown counts as saved.
+    const savedSignature = serverChangedOutsideSaveRef.current ? "" : JSON.stringify(payload);
+    setLastSavedSignature(savedSignature);
     baselineSignaturePendingRef.current = false;
     setEditorBaselineReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- buildPayload is recreated each render; deps are its closed-over fields
@@ -971,6 +984,7 @@ export function useInvoiceDraft({
         setApprovalToken(result.publicApprovalToken ?? "");
         router.replace(`/dashboard/ops-center/invoices/${result.id}`);
       }
+      serverChangedOutsideSaveRef.current = false;
       setLastSavedSignature(signature);
       if (requestId === saveRequestIdRef.current) {
         setSaveState({ status: "saved", error: null });
@@ -1023,28 +1037,43 @@ export function useInvoiceDraft({
   }
 
   // The prefill save writes what the editor shows, so it waits for everything
-  // that fills a line in: the catalog names equipment lines are saved under,
-  // and the lineup that adds the artist lines.
+  // that fills a line in or prices one: the catalog names equipment lines are
+  // saved under, the lineup that adds the artist lines, and the crew rates.
   const catalogLoaded =
     (packages !== undefined || lines.equipmentPackages.every((row) => !row.refId)) &&
     (types !== undefined || lines.equipmentTypes.every((row) => !row.refId));
   const lineupLoaded =
     !linkedEvent || Boolean(linkedSeries) || (eventPerformers !== undefined && bandsForArtists !== undefined);
+  const linkLoaded = linkedSeries ? seriesCostData !== undefined : linkedEvent !== undefined;
+  const prefillInputsLoaded =
+    invoiceFieldsHydrated &&
+    linkLoaded &&
+    catalogLoaded &&
+    lineupLoaded &&
+    managerList !== undefined &&
+    settings !== undefined;
   useEffect(() => {
     if (!savePrefill || prefillSavedRef.current) return;
-    if (!activeInvoiceId || !invoiceFieldsHydrated || !editorBaselineReady || saving) return;
-    if (!catalogLoaded || !lineupLoaded) return;
-    // Re-armed on every line change, so it saves the lines as they settle.
+    if (!activeInvoiceId || !prefillInputsLoaded || saving) return;
+    // Re-armed on every line change, so it acts once the lines have settled.
     const timer = window.setTimeout(() => {
+      const spendFlag = () => router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
+      if (!buildPayload()) {
+        // Nothing was prefilled. The flag is spent, so the first line staff
+        // type saves like any other instead of at the first keystroke.
+        prefillSavedRef.current = true;
+        spendFlag();
+        return;
+      }
+      if (!editorBaselineReady) return;
       prefillSavedRef.current = true;
       void persistDraft().then((saved) => {
-        // The flag has done its job: a reload shouldn't save again.
-        if (saved) router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
+        if (saved) spendFlag();
       });
-    }, 0);
+    }, 300);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft is recreated each render; `lines` re-arms the save with the current rows
-  }, [savePrefill, activeInvoiceId, invoiceFieldsHydrated, editorBaselineReady, saving, catalogLoaded, lineupLoaded, lines]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft and buildPayload are recreated each render; `lines` re-arms the timer with the current rows
+  }, [savePrefill, activeInvoiceId, prefillInputsLoaded, editorBaselineReady, saving, lines]);
 
   const { autosaveEnabled } = useInvoiceDraftAutosave({
     invoiceData,
@@ -1097,7 +1126,8 @@ export function useInvoiceDraft({
     handleSeriesShiftDraftsChange,
     invalidateCrewBuckets,
     forgetLinkedDay,
-    expectLinkedLineup,
+    prepareForLinkedDay,
+    markUnsaved,
     dueDateTouched,
     setDueDateTouched,
     adoptSavedDueDate,

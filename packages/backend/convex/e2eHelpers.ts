@@ -8336,11 +8336,22 @@ export const getEventBillingState = query({
         crewSource: v.union(v.string(), v.null()),
       }),
     ),
+    /** The event's own pull list and bill: linking a quote must leave both alone. */
+    pullRows: v.array(v.object({ label: v.string(), quantityRequired: v.number(), source: v.string() })),
+    bookedActs: v.array(v.string()),
   }),
   handler: async (ctx, args) => {
     assertE2eHelpersEnabled();
     const event = await ctx.db.get(args.eventId);
     if (!event) throw new Error("Event not found.");
+    const pullRows = await ctx.db
+      .query("eventPullListItems")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(100);
+    const participations = await ctx.db
+      .query("eventBandParticipations")
+      .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
+      .take(50);
     const invoice = event.invoiceId ? await ctx.db.get(event.invoiceId) : null;
     const extras = await ctx.db
       .query("eventInvoiceLinks")
@@ -8381,6 +8392,12 @@ export const getEventBillingState = query({
         amountUsd: line.amountUsd,
         crewSource: line.crewSource ?? null,
       })),
+      pullRows: pullRows.map((row) => ({
+        label: row.label,
+        quantityRequired: row.quantityRequired,
+        source: row.source,
+      })),
+      bookedActs: participations.map((row) => row.organizationId),
     };
   },
 });
