@@ -102,3 +102,11 @@ export function planVocalFx(
 
   return { assignments, additions };
 }
+
+/**
+ * An engine already sitting on a bus or the mains. It still holds its slot, but
+ * no longer answers to its model name, so no vocal is given it.
+ */
+export function inUse(engine: BlueprintEngine): BlueprintEngine {
+  return { ...engine, model: `${engine.model} (in use)` };
+}

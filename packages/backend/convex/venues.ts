@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import { requireArborInternalContext, requireAuth, requireOperationsAccess } from "./lib/auth";
+import { deleteShowTemplateFile } from "./lib/showTemplateFile";
 import {
   assertValidVenueType,
   DEFAULT_CIRCUIT_AMPERAGE,
@@ -487,6 +488,7 @@ export const remove = mutation({
     const keysToRelease = collectKeysFromVenue(existing);
     await ctx.db.delete(args.id);
     await releaseR2KeysIfUnreferenced(ctx, keysToRelease);
+    if (existing.showTemplate) await deleteShowTemplateFile(ctx, existing.showTemplate.storageId);
   },
 });
 

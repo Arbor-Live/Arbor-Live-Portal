@@ -44,6 +44,7 @@ import { ChannelList } from "@/components/events/show-file-studio/channel-list";
 import { DeskImportDialog, type DeskFileText } from "@/components/events/show-file-studio/desk-import-dialog";
 import { DeskLayersPreview, NightPanel } from "@/components/events/show-file-studio/night-panel";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
+import { StartingFileCard } from "@/components/events/show-file-studio/starting-file-card";
 import {
   useShowFileStudio,
   type SaveStatus,
@@ -342,13 +343,16 @@ export function ShowFileStudio({
               onClose={() => setSelectedKey(null)}
             />
           ) : (
-            <NightPanel
-              allocation={allocation}
-              plan={plan}
-              deskWarnings={deskWarnings}
-              apply={apply}
-              canEdit={canEdit}
-            />
+            <div className="space-y-4">
+              <NightPanel
+                allocation={allocation}
+                plan={plan}
+                deskWarnings={deskWarnings}
+                apply={apply}
+                canEdit={canEdit}
+              />
+              <StartingFileCard eventId={eventId} canEdit={canEdit} />
+            </div>
           )}
         </aside>
       </div>
@@ -448,6 +452,7 @@ function DownloadButton({
             if (!(await flush())) return;
             const result = await download({ eventId, target });
             downloadBytes(result.bytes, result.fileName, "application/zip");
+            if (result.startingFileWarning) notify.warning(result.startingFileWarning);
           } catch (error) {
             notify.error(getConvexErrorMessage(error, "Could not build the show file."));
           } finally {

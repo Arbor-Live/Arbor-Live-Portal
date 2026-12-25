@@ -8917,12 +8917,40 @@ const SHOW_FILE_NIGHT: Array<{
  */
 export const seedShowFileNight = mutation({
   args: { eventTitle: v.optional(v.string()) },
-  returns: v.object({ eventId: v.id("events"), eventPath: v.string(), eventTitle: v.string() }),
+  returns: v.object({
+    eventId: v.id("events"),
+    eventPath: v.string(),
+    eventTitle: v.string(),
+    /** The building; the event sits in a room inside it. */
+    venueId: v.id("venues"),
+    roomId: v.id("venues"),
+    venueName: v.string(),
+  }),
   handler: async (ctx, args) => {
     assertE2eHelpersEnabled();
     const now = Date.now();
     const eventTitle = args.eventTitle?.trim() || `Show File Night ${now}`;
     const startAt = now + 3 * 24 * 60 * 60 * 1000;
+    // A building with a room in it, so a house file set on the building is
+    // inherited by the room the show is in.
+    const buildingName = `E2E Cellar ${now}`;
+    const venueId = await ctx.db.insert("venues", {
+      name: buildingName,
+      path: buildingName,
+      kind: "building",
+      venueType: "Club",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const roomId = await ctx.db.insert("venues", {
+      name: "Main room",
+      parentId: venueId,
+      path: `${buildingName} > Main room`,
+      kind: "indoor",
+      venueType: "Club",
+      createdAt: now,
+      updatedAt: now,
+    });
     const eventId = await ctx.db.insert("events", {
       title: eventTitle,
       status: "ready",
@@ -8937,7 +8965,8 @@ export const seedShowFileNight = mutation({
       requiresShowWindow: true,
       eventType: "Crewed Event",
       teamsInterested: ["Sound"],
-      venueName: "E2E Stage",
+      venueId: roomId,
+      venueName: `${buildingName} > Main room`,
       createdAt: now,
       updatedAt: now,
     });
@@ -8992,6 +9021,13 @@ export const seedShowFileNight = mutation({
       });
     }
 
-    return { eventId, eventPath: `/dashboard/events/${eventId}`, eventTitle };
+    return {
+      eventId,
+      eventPath: `/dashboard/events/${eventId}`,
+      eventTitle,
+      venueId,
+      roomId,
+      venueName: buildingName,
+    };
   },
 });

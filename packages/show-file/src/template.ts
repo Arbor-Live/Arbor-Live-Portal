@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { blueprintFromStartingFile } from "./starting-file";
 import type { WingSnap } from "./types";
 import DEFAULT_SNAP from "./default-snap-data";
 
@@ -13,6 +14,11 @@ export function loadDefaultTemplate(): WingSnap {
     cached = DEFAULT_SNAP;
   }
   return structuredClone(cached);
+}
+
+/** The blueprint a crew's own snapshot becomes: its rig, on Arbor's clean channels. */
+export function loadStartingBlueprint(house: WingSnap): WingSnap {
+  return blueprintFromStartingFile(house, loadDefaultTemplate());
 }
 
 /** On-disk JSON path for tooling/tests that want the raw Wing file. */

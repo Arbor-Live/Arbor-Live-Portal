@@ -4,13 +4,17 @@ import { v } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import {
   buildShowPackage,
+  checkStartingFile,
   fileStem,
+  loadStartingBlueprint,
   type PatchPlan,
   type ShowBandInput,
   type ShowTarget,
+  type WingSnap,
 } from "@arbor/show-file/node";
-import { api } from "./_generated/api";
-import { action } from "./_generated/server";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { action, type ActionCtx } from "./_generated/server";
 
 type EventRiderRow = FunctionReturnType<typeof api.bandRiders.listForEvent>[number];
 
@@ -32,6 +36,25 @@ const previewRowValidator = v.object({
   phantom: v.boolean(),
   bands: v.array(v.string()),
 });
+
+/**
+ * The starting file this event builds from (its own, else its venue's), or
+ * undefined for Arbor's built-in Default.snap. A stored file that no longer
+ * reads as a snapshot falls back to the built-in one, with a warning.
+ */
+async function startingTemplate(
+  ctx: ActionCtx,
+  eventId: Id<"events">,
+): Promise<{ template?: WingSnap; warnings: string[] }> {
+  const storageId = await ctx.runQuery(internal.showTemplates.effectiveStorageId, { eventId });
+  if (!storageId) return { warnings: [] };
+  const blob = await ctx.storage.get(storageId);
+  const check = blob ? checkStartingFile(await blob.text()) : null;
+  if (!check?.ok) {
+    return { warnings: ["The starting file couldn't be read, so Arbor's default was used."] };
+  }
+  return { template: loadStartingBlueprint(check.snap), warnings: [] };
+}
 
 /** Riders with inputs, in show order, as the show-file builders consume them. */
 function bandsFromRows(rows: EventRiderRow[]): ShowBandInput[] {
@@ -62,11 +85,18 @@ export const downloadByEventId = action({
     bytes: v.bytes(),
     fileName: v.string(),
     warnings: v.array(v.string()),
+    /** Set when the saved starting file could not be used. Always worth showing. */
+    startingFileWarning: v.union(v.null(), v.string()),
   }),
   handler: async (
     ctx,
     args,
-  ): Promise<{ bytes: ArrayBuffer; fileName: string; warnings: string[] }> => {
+  ): Promise<{
+    bytes: ArrayBuffer;
+    fileName: string;
+    warnings: string[];
+    startingFileWarning: string | null;
+  }> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("You must be signed in.");
 
@@ -85,10 +115,12 @@ export const downloadByEventId = action({
       eventId: args.eventId,
     });
 
+    const starting = await startingTemplate(ctx, args.eventId);
     const result = buildShowPackage({
       eventName: detail.event.title,
       bands,
       plan: plan ?? undefined,
+      template: starting.template,
       target: args.target as ShowTarget | undefined,
     });
 
@@ -98,7 +130,8 @@ export const downloadByEventId = action({
     return {
       bytes,
       fileName: result.fileName,
-      warnings: result.warnings,
+      startingFileWarning: starting.warnings[0] ?? null,
+      warnings: [...starting.warnings, ...result.warnings],
     };
   },
 });
@@ -143,17 +176,19 @@ export const previewByEventId = action({
       eventId: args.eventId,
     });
 
+    const starting = await startingTemplate(ctx, args.eventId);
     const result = buildShowPackage({
       eventName: detail.event.title,
       bands,
       plan: plan ?? undefined,
+      template: starting.template,
       target: args.target as ShowTarget | undefined,
       archive: false,
     });
 
     return {
       target: result.target,
-      warnings: result.warnings,
+      warnings: [...starting.warnings, ...result.warnings],
       scenes: result.sceneNames,
       preview: result.preview,
     };

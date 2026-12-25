@@ -174,6 +174,50 @@ Desk files uploaded to the event's Files (`.snap`, `.scn`) are listed in the
 same dialog; `eventDeskFiles.read` fetches them server-side from R2 (only the
 event's own uploads, never an arbitrary URL).
 
+### Starting file (per venue, per event)
+
+Every download starts from a blueprint `.snap`. By default that is Arbor's
+built-in `templates/Default.snap`; a crew can swap in their own WING snapshot
+from the Studio's **Starting file** card:
+
+- **Per event** — this show only. Wins over the venue's.
+- **Per venue** — the house desk's setup. Nested spaces inherit it: a file on
+  the building applies to every room in it unless a room has its own.
+  Operations or an admin sets it, since it changes every show there.
+
+What the file brings: its FX engines and their settings, desk setup (`cfg`,
+solo, talkback, meters, GPIO/MIDI/OSC) and bus, main and matrix processing. An
+engine the house runs on a bus or the mains stays there and is never lent to a
+vocal (`reservedFxSlots`).
+
+What it must **not** bring: anything that could make a sound. A house file is
+usually a console save from a real show, so `blueprintFromStartingFile` swaps
+channels 1–32, preamps A.1–32, the DCAs and AUX 1 (walk-in music) for Arbor's
+clean defaults, opens the mute groups, and clears channel safes and recall
+scopes before the riders are patched on. Channels 33–40 and AUX 2–8 keep their
+name, input and processing (a host mic on a desk input), but start muted with
+the fader down and no sends. Gain and 48V reset on every input but the talkback
+mic's. Buses keep their processing, not their levels or routing. Mains and
+matrices stay the file's, levels included: that is the PA's setup, and nothing
+reaches it until a channel comes up.
+
+Talkback keeps the house's own channel, unless the riders patch over it (1–32,
+or a strip fed from a stage-box socket): then it moves to channel 40 on local
+input 24, so pressing Talk never opens a band mic.
+
+`checkStartingFile` (`starting-file.ts`) accepts only a full console snapshot
+(input sockets, all 40 channels, buses, DCAs, FX engines) and refuses a `.show`
+index or an X32 scene with a message saying what to upload instead. It runs in
+the browser before upload and again in `showTemplates.attach`; a file that
+fails is deleted, never stored, and only an upload from the last hour that
+nothing else uses can be attached, so one file never serves two places.
+It also notes what the file lacks (no PCORR or DE-S2 engine, nothing on the
+reverb return buses 13/14, no WING Compact surface for the fader pages), and the
+build copes with each. A file in any format but `snapshot.11` is refused: the
+scenes are written in that format, and a mix of two is unproven on a desk. Files live in Convex storage on `events.showTemplate` /
+`venues.showTemplate`; the download actions resolve event → venue chain →
+built-in (`showTemplates.effectiveStorageId`).
+
 ### Groups and desk pages
 
 Groups are derived from the sources **actually present**, so a one-vocal bill

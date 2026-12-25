@@ -6,6 +6,7 @@ import {
 } from "./eventInvoiceLinks";
 import { listEventsByInvoiceId } from "./invoiceEvents";
 import { dissolveMultiDayGroupsForInvoice, syncMultiDayGroupForInvoice } from "./eventGroups";
+import { deleteShowTemplateFile } from "./showTemplateFile";
 
 const TAKE = 500;
 /**
@@ -187,7 +188,8 @@ export async function deleteEventRecord(
   options: { skipGroupSync?: boolean } = {},
 ) {
   const drainRows = withCascadeBudget();
-  const invoiceId = (await ctx.db.get(eventId))?.invoiceId;
+  const event = await ctx.db.get(eventId);
+  const invoiceId = event?.invoiceId;
   await deleteEventInvoiceLinksForEvent(ctx, eventId);
 
   await drainRows(
@@ -406,6 +408,7 @@ export async function deleteEventRecord(
   );
 
   await deleteHashSidecar(ctx, eventId, drainRows);
+  if (event?.showTemplate) await deleteShowTemplateFile(ctx, event.showTemplate.storageId);
   await ctx.db.delete(eventId);
   // The booking's remaining days close ranks (or stop being a group).
   if (invoiceId && !options.skipGroupSync && (await ctx.db.get(invoiceId))) {
