@@ -246,6 +246,26 @@ const rentalFulfillmentModeValue = v.union(v.literal("delivery"), v.literal("wil
 /** Stage box an instrument group plugs into (AES50 A / B). */
 export const snakeIdValue = v.union(v.literal("A"), v.literal("B"));
 
+/**
+ * A crew's own WING snapshot used as the show file's starting point (blueprint)
+ * in place of Arbor's built-in Default.snap. Lives in Convex file storage; set
+ * per venue (nested spaces inherit it) or per event (wins over the venue).
+ */
+export const showTemplateValue = v.object({
+  storageId: v.id("_storage"),
+  fileName: v.string(),
+  uploadedAt: v.number(),
+  uploadedByName: v.optional(v.string()),
+  /** What `checkStartingFile` read off it, for the Studio to show. */
+  summary: v.object({
+    format: v.string(),
+    fxEngines: v.array(v.object({ slot: v.number(), model: v.string() })),
+    hasCompactSurface: v.boolean(),
+    namedBuses: v.array(v.string()),
+  }),
+  notes: v.array(v.string()),
+});
+
 /** Desk group (DCA) a show-file row rolls up into — a rider source family. */
 export const deskGroupValue = v.union(
   v.literal("drums"),
@@ -498,6 +518,8 @@ export default defineSchema({
     parentId: v.optional(v.id("venues")),
     path: v.string(),
     kind: v.union(v.literal("building"), v.literal("indoor"), v.literal("outdoor")),
+    /** The house desk's show-file starting point; nested spaces inherit it. */
+    showTemplate: v.optional(showTemplateValue),
     venueType: v.string(),
     capacity: v.optional(v.number()),
     address: v.optional(v.string()),
@@ -1223,6 +1245,8 @@ export default defineSchema({
 
     /** Snake choices behind the generated Wing show file. Unset = one snake. */
     patchPlan: v.optional(patchPlanValue),
+    /** This event's own show-file starting point; wins over the venue's. */
+    showTemplate: v.optional(showTemplateValue),
 
     /**
      * Revision stamp for the event's contact list. Contact rows carry their own

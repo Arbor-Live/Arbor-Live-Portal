@@ -98,3 +98,5 @@ export {
 export type { AssistantContext, AssistantRawOp } from "./assistant";
 export { deskChanges, readDeskFile } from "./desk-import";
 export type { DeskChange, DeskSnapshot, DeskSocket } from "./desk-import";
+export { MAX_STARTING_FILE_BYTES, checkStartingFile } from "./starting-file";
+export type { StartingFileCheck, StartingFileSummary } from "./starting-file";

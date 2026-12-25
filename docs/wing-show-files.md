@@ -174,6 +174,32 @@ Desk files uploaded to the event's Files (`.snap`, `.scn`) are listed in the
 same dialog; `eventDeskFiles.read` fetches them server-side from R2 (only the
 event's own uploads, never an arbitrary URL).
 
+### Starting file (per venue, per event)
+
+Every download starts from a blueprint `.snap`. By default that is Arbor's
+built-in `templates/Default.snap`; a crew can swap in their own WING snapshot
+from the Studio's **Starting file** card:
+
+- **Per event** — this show only. Wins over the venue's.
+- **Per venue** — the house desk's setup. Nested spaces inherit it: a file on
+  the building applies to every room in it unless a room has its own.
+  Operations or an admin sets it, since it changes every show there.
+
+The file is used exactly like the built-in blueprint: its FX engines and their
+settings, desk setup (`cfg`, solo, talkback, meters, GPIO/MIDI/OSC) and bus and
+main processing ride into every download; the patch, names, DCAs, monitor
+buses, fader layers and vocal inserts are rebuilt from the riders as always.
+
+`checkStartingFile` (`starting-file.ts`) accepts only a full console snapshot
+(input sockets, all 40 channels, buses, DCAs, FX engines) and refuses a `.show`
+index or an X32 scene with a message saying what to upload instead. It runs in
+the browser before upload and again in `showTemplates.attach`; a file that
+fails is deleted, never stored. It also notes what the file lacks (no PCORR or
+DE-S2 engine, no WING Compact surface for the fader pages), and the build
+copes with each. Files live in Convex storage on `events.showTemplate` /
+`venues.showTemplate`; the download actions resolve event → venue chain →
+built-in (`showTemplates.effectiveStorageId`).
+
 ### Groups and desk pages
 
 Groups are derived from the sources **actually present**, so a one-vocal bill

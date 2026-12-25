@@ -351,6 +351,7 @@ import type * as ringCameraActions from "../ringCameraActions.js";
 import type * as seedSecondBand from "../seedSecondBand.js";
 import type * as shortLinks from "../shortLinks.js";
 import type * as showFileAssistant from "../showFileAssistant.js";
+import type * as showTemplates from "../showTemplates.js";
 import type * as storageLocations from "../storageLocations.js";
 import type * as timecards from "../timecards.js";
 import type * as userCards from "../userCards.js";
@@ -710,6 +711,7 @@ declare const fullApi: ApiFromModules<{
   seedSecondBand: typeof seedSecondBand;
   shortLinks: typeof shortLinks;
   showFileAssistant: typeof showFileAssistant;
+  showTemplates: typeof showTemplates;
   storageLocations: typeof storageLocations;
   timecards: typeof timecards;
   userCards: typeof userCards;
