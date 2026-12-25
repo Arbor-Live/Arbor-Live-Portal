@@ -355,6 +355,35 @@ test("a crew template whose slot times are stale still counts the person on the 
   ]);
 });
 
+test("someone off a section never fills another section's slot", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template(SETUP), template(SHOW)],
+    shiftTemplates: [
+      { role: "Crew", blockTemplateIndex: 0, offsetMs: -2 * HOUR, durationMs: 2 * HOUR },
+    ],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW, { blockType: "custom", label: "Load in", from: -2, to: 0 }],
+    shifts: [{ on: "Load in", userId: "sam" }, { on: "Setup" }],
+  });
+
+  const result = await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "open", section: "Setup", from: -2, to: 0, hours: 2 },
+    { who: "sam", section: null, from: -2, to: 0, hours: 2 },
+  ]);
+  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1 });
+});
+
 test("an apply reports assigned crew who were already off a section", async () => {
   const t = makeTest();
   const staff = await staffMember(t);

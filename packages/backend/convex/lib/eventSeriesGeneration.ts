@@ -164,8 +164,8 @@ export function shiftsToTemplates(
 
 /**
  * Add open crew slots at millisecond offsets from occurrence start, consuming
- * one staffed shift per template: same trimmed role, on the template's section
- * or at its exact times.
+ * one staffed shift per template: same trimmed role on the template's section,
+ * or at its exact times when the template has no section on this day.
  * Matching reads at most 500 shifts and 500 blocks. Existing open slots are
  * not deduplicated. A positive template rate takes precedence over the default;
  * Billed hours use the template override or the duration in hours, rounded to
@@ -191,8 +191,10 @@ export async function insertShiftsFromTemplates(
   const blockIdByIndex = blockIdsByTemplateIndex(blocks, blockTemplates, occurrenceStartAt);
 
   // A slot an assigned shift already fills stays filled: re-applying never adds
-  // an open duplicate next to staffed crew. The section counts as well as the
-  // times, because the slot's stored times go stale when its section moves.
+  // an open duplicate next to staffed crew. Headcount is per section, so the
+  // shift has to be on the slot's section. The slot's stored times don't decide
+  // it: they go stale when the section moves, and someone on another section
+  // or on none can share them.
   const covered = (
     await ctx.db
       .query("eventCrewShifts")
@@ -207,8 +209,9 @@ export async function insertShiftsFromTemplates(
     const fillIndex = covered.findIndex(
       (shift) =>
         shift.role.trim() === role &&
-        ((scheduleBlockId !== undefined && shift.scheduleBlockId === scheduleBlockId) ||
-          (shift.startsAt === startsAt && shift.endsAt === endsAt)),
+        (scheduleBlockId !== undefined
+          ? shift.scheduleBlockId === scheduleBlockId
+          : shift.startsAt === startsAt && shift.endsAt === endsAt),
     );
     if (fillIndex >= 0) {
       covered.splice(fillIndex, 1);

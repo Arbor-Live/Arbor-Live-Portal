@@ -25,6 +25,7 @@ import {
   attachShiftsToPersistedBlocks,
   blockDraftFromRow,
   dropDeletedEmptySlots,
+  dropDeletedShiftsFromSnapshot,
   emptySlotCleanupMessage,
   mergeServerActBlocks,
   mergeServerHashSchedule,
@@ -596,28 +597,16 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      const remaining = dropDeletedEmptySlots(
-        shifts,
-        result.deletedShiftIds,
-        (shift) => isOpenSlot(shift) && isShiftUnlinked(shift),
+      const isEmptyUnlinked = (shift: ShiftDraft) => isOpenSlot(shift) && isShiftUnlinked(shift);
+      // An updater, not this render's `shifts`: a trainee the server merged in
+      // while the dialog was open must stay in the draft.
+      setShifts((prev) => dropDeletedEmptySlots(prev, result.deletedShiftIds, isEmptyUnlinked));
+      setScheduleBaseline((prev) =>
+        prev ? dropDeletedShiftsFromSnapshot(prev, result.deletedShiftIds) : prev,
       );
-      setShifts(remaining);
-      // Server already dropped these rows; keep them out of the unsaved diff.
-      const deleted = new Set<string>(result.deletedShiftIds);
-      setScheduleBaseline((prev) => {
-        if (!prev) return prev;
-        const saved = JSON.parse(prev) as SavedSchedule;
-        return JSON.stringify({
-          blocks: saved.blocks,
-          shifts: saved.shifts.filter((shift) => !shift.id || !deleted.has(shift.id)),
-        });
-      });
-      notify.success(
-        emptySlotCleanupMessage(
-          shifts.length - remaining.length,
-          remaining.filter(isShiftUnlinked).length,
-        ),
-      );
+      const unlinked = shifts.filter(isShiftUnlinked);
+      const empty = unlinked.filter(isOpenSlot).length;
+      notify.success(emptySlotCleanupMessage(empty, unlinked.length - empty));
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

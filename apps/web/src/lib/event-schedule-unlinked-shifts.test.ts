@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { dropDeletedEmptySlots, emptySlotCleanupMessage } from "./event-schedule-draft";
+import {
+  dropDeletedEmptySlots,
+  dropDeletedShiftsFromSnapshot,
+  emptySlotCleanupMessage,
+} from "./event-schedule-draft";
 import { groupSetupScopeLabels, setupApplyOutcome } from "./event-series";
 
 type DraftShift = { id?: string; userId?: string; section?: string };
@@ -32,6 +36,18 @@ describe("dropDeletedEmptySlots", () => {
       { id: undefined, userId: "kay" },
       { id: undefined, section: "strike" },
     ]);
+  });
+});
+
+describe("dropDeletedShiftsFromSnapshot", () => {
+  it("takes the deleted shifts out of the saved snapshot and keeps the rest as saved", () => {
+    const saved = {
+      blocks: [{ id: "show" }],
+      shifts: [{ id: "kept", userId: "maya" }, { id: "deleted" }, { role: "new, never saved" }],
+    };
+    expect(dropDeletedShiftsFromSnapshot(JSON.stringify(saved), ["deleted"])).toBe(
+      JSON.stringify({ blocks: saved.blocks, shifts: [saved.shifts[0], saved.shifts[2]] }),
+    );
   });
 });
 

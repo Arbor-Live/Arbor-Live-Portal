@@ -308,6 +308,19 @@ export function dropDeletedEmptySlots<T extends { id?: string }>(
 }
 
 /**
+ * A saved-schedule snapshot (`JSON.stringify({ blocks, shifts })`) without the
+ * shifts the server just deleted, so they don't show up as unsaved edits.
+ */
+export function dropDeletedShiftsFromSnapshot(snapshot: string, deletedShiftIds: readonly string[]) {
+  const saved = JSON.parse(snapshot) as { blocks: unknown[]; shifts: Array<{ id?: string }> };
+  const deleted = new Set(deletedShiftIds);
+  return JSON.stringify({
+    blocks: saved.blocks,
+    shifts: saved.shifts.filter((shift) => !shift.id || !deleted.has(shift.id)),
+  });
+}
+
+/**
  * What "delete empty slots" did to the board, for the toast: the rows it took
  * off the draft, and the unlinked shifts with someone assigned that it left.
  */
