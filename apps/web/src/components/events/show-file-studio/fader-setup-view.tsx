@@ -41,11 +41,14 @@ type Choice = { ref: FaderRef; label: string; detail: string };
 export function FaderSetupView({
   allocation,
   plan,
+  wing,
   apply,
   canEdit,
 }: {
   allocation: EventPatchAllocation;
   plan: PatchPlan;
+  /** Whether the desk picked in the toolbar is the WING, the only one these are written for. */
+  wing: boolean;
   apply: (ops: PatchEditOp | PatchEditOp[], label?: string) => void;
   canEdit: boolean;
 }) {
@@ -53,6 +56,8 @@ export function FaderSetupView({
   const mode = custom ? "custom" : (plan.faders?.preset ?? "smart");
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dropOn, setDropOn] = useState<number | null>(null);
+  /** The fader whose picker is open. */
+  const [picking, setPicking] = useState<number | null>(null);
 
   // Fader number → what sits there now.
   const byFader = useMemo(() => {
@@ -195,6 +200,11 @@ export function FaderSetupView({
             ? "Your own order. Drag a fader onto another to swap them, or click one to choose what it rides."
             : FADER_PRESET_HINT[mode]}
         </p>
+        {!wing ? (
+          <p className="text-xs text-muted-foreground" data-testid="fader-setup-wing-only">
+            Faders are written for the WING Compact only. The desk you picked keeps its own layout.
+          </p>
+        ) : null}
         {mode === "custom" && canEdit ? (
           <Button type="button" variant="ghost" size="sm" onClick={() => apply({ type: "resetFaders" })}>
             Back to smart
@@ -247,7 +257,11 @@ export function FaderSetupView({
               );
               if (!editableFader) return <div key={fader}>{cell}</div>;
               return (
-                <Popover key={fader}>
+                <Popover
+                  key={fader}
+                  open={picking === fader}
+                  onOpenChange={(open) => setPicking(open ? fader : null)}
+                >
                   <PopoverTrigger asChild>{cell}</PopoverTrigger>
                   <PopoverContent align="start" className="max-h-80 w-64 overflow-y-auto p-1">
                     <p className="px-2 py-1 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
@@ -258,7 +272,10 @@ export function FaderSetupView({
                         key={index}
                         type="button"
                         className="block w-full px-2 py-1.5 text-left text-sm hover:bg-muted"
-                        onClick={() => place(fader, choice.ref)}
+                        onClick={() => {
+                          place(fader, choice.ref);
+                          setPicking(null);
+                        }}
                       >
                         <span className="block font-medium">{choice.label}</span>
                         <span className="block text-xs text-muted-foreground">{choice.detail}</span>
@@ -322,6 +339,8 @@ function FaderCell({
     <button
       type="button"
       {...rest}
+      // Only a fader you can rearrange is a control; the rest are a picture.
+      disabled={!draggable}
       draggable={draggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -332,7 +351,7 @@ function FaderCell({
       data-testid="fader-cell"
       data-fader={fader}
       className={cn(
-        "relative flex h-full min-h-20 w-full flex-col justify-between bg-background px-1.5 pt-2 pb-1 text-left",
+        "relative flex h-full min-h-20 w-full flex-col justify-between overflow-hidden bg-background px-1.5 pt-2 pb-1 text-left",
         draggable && "cursor-grab hover:bg-muted/50 active:cursor-grabbing",
         dragging && "opacity-40",
         dropTarget && "bg-primary/10 ring-2 ring-primary/60 ring-inset",

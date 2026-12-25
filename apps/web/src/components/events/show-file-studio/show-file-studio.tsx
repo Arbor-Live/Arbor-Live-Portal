@@ -18,6 +18,7 @@ import {
   SHOW_TARGETS,
   SHOW_TARGET_LABEL,
   BOX_CAPACITY,
+  showTargetDesk,
   type PortAssignment,
   type ShowTarget,
   type SnakeId,
@@ -323,7 +324,13 @@ export function ShowFileStudio({
               canEdit={canEdit}
             />
           ) : (
-            <FaderSetupView allocation={allocation} plan={plan} apply={apply} canEdit={canEdit} />
+            <FaderSetupView
+              allocation={allocation}
+              plan={plan}
+              wing={showTargetDesk(target) === "wing"}
+              apply={apply}
+              canEdit={canEdit}
+            />
           )}
 
           {view === "faceplate" && allocation.removed.length > 0 ? (

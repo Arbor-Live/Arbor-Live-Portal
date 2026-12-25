@@ -97,6 +97,18 @@ describe("fader setup", () => {
     expect(customIndexToFader(0)).toBe(1);
   });
 
+  it("only warns about inputs that lost their fader, never about DCAs alone", () => {
+    // 23 singers take all 23 free faders, so only the DCAs are left over.
+    const choir: ShowBandInput = {
+      ...bands[0]!,
+      inputs: Array.from({ length: 23 }, (_, i) =>
+        input({ id: `c${i}`, channel: i + 1, source: `Voice ${i + 1}`, sourceKey: "vox.bgv" }),
+      ),
+    };
+    const { warnings } = allocateEventPatch([choir], { secondSnake: true, faders: { preset: "channels" } });
+    expect(warnings.filter((warning) => /past the USER1 layer/.test(warning))).toEqual([]);
+  });
+
   it("smart preset and reset clear the stored setup", () => {
     let plan = applyPatchEdit(DEFAULT_PATCH_PLAN, { type: "setFaderPreset", preset: "dcas" }, allocate(DEFAULT_PATCH_PLAN));
     expect(plan.faders).toEqual({ preset: "dcas" });

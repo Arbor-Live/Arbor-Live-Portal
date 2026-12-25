@@ -275,12 +275,10 @@ export function allocateEventPatch(
     layout: plan.faders,
   });
 
-  if (overflow.length > 0) {
-    const names = overflow
-      .filter((slot) => slot.kind !== "dca")
-      .map((slot) => slot.name);
+  const pastFaders = overflow.filter((slot) => slot.kind !== "dca").map((slot) => slot.name);
+  if (pastFaders.length > 0) {
     warnings.push(
-      `${names.length} input(s) past the USER1 layer: ${names.join(", ")}. Still patched and named on the desk.`,
+      `${pastFaders.length} input(s) past the USER1 layer: ${pastFaders.join(", ")}. Still patched and named on the desk.`,
     );
   }
 
