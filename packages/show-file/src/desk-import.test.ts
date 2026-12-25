@@ -72,12 +72,71 @@ describe("desk file import", () => {
     expect(after.ports.find((p) => p.port === 14)!.label).toBe("Talkback 2");
   });
 
-  it("reads X32 scene names and headamps", () => {
-    const pkg = buildShowPackage({ eventName: "Night", bands, target: "x32" });
-    const files = unzipSync(pkg.zipBytes);
-    const scene = strFromU8(files["Default.scn"]!).replace('"Gtr"', '"Tele"');
+  const x32Scene = (show = bands) =>
+    strFromU8(unzipSync(buildShowPackage({ eventName: "Night", bands: show, target: "x32" }).zipBytes)["Default.scn"]!);
+  const headamp = (index: number) => `/headamp/${String(index).padStart(3, "0")}`;
+
+  it("reads our own X32 scene back with nothing to change", () => {
+    const long: ShowBandInput[] = [
+      {
+        ...bands[0]!,
+        inputs: [
+          ...bands[0]!.inputs,
+          input({ id: "5", channel: 5, source: "Synthesizer Pad", sourceKey: "keys", stereo: true }),
+          input({ id: "6", channel: 6, source: "Tenor Saxophone", sourceKey: "wind.sax.tenor" }),
+        ],
+      },
+    ];
+    const patch = allocateEventPatch(long, DEFAULT_PATCH_PLAN);
+    expect(deskChanges(readDeskFile(x32Scene(long)), patch, newId)).toEqual([]);
+  });
+
+  it("reads X32 names, and 48V from the stage box's preamps only", () => {
+    const gtr = portForRow(allocation, "gtr#0")!;
+    // Stage-box socket N is headamp 31 + N; 0–31 are the desk's own jacks.
+    const scene =
+      x32Scene()
+        .replace('"Gtr"', '"Tele"')
+        .replace(`${headamp(31 + gtr.port)} +0.0 OFF`, `${headamp(31 + gtr.port)} +0.0 ON`) +
+      Array.from({ length: 32 }, (_, i) => `${headamp(i)} +0.0 ON\n`).join("");
     const changes = deskChanges(readDeskFile(scene), allocation, newId);
-    expect(changes.map((c) => c.op)).toContainEqual({ type: "rename", key: "gtr#0", name: "Tele" });
+    expect(changes.map((c) => c.op)).toEqual([
+      { type: "rename", key: "gtr#0", name: "Tele" },
+      { type: "setPhantom", key: "gtr#0", phantom: true },
+    ]);
+  });
+
+  it("follows an X32 re-patch, and ignores channels on the desk's own inputs", () => {
+    const vox = portForRow(allocation, "vox.lead#0")!;
+    const scene = [
+      '#4.0# "Night" "" %000000000 1',
+      "/config/routing/IN A1-8 AN9-16 A17-24 A25-32 AUX1-6",
+      `/ch/20/config "Maya" 1 RD ${vox.port}`,
+      '/ch/09/config "House mic" 1 RD 9',
+    ].join("\n");
+    expect(deskChanges(readDeskFile(scene), allocation, newId).map((c) => c.op)).toEqual([
+      { type: "rename", key: "vox.lead#0", name: "Maya" },
+    ]);
+  });
+
+  it("adopts a width change without moving any other channel off its socket", () => {
+    const show: ShowBandInput[] = [
+      {
+        ...bands[0]!,
+        inputs: [...bands[0]!.inputs, input({ id: "7", channel: 7, source: "Keys", sourceKey: "keys", stereo: true })],
+      },
+    ];
+    const patch = allocateEventPatch(show, DEFAULT_PATCH_PLAN);
+    const snap = buildNightSnap(loadDefaultTemplate(), patch);
+    const oh = portForRow(patch, "drum.oh#0")!;
+    snap.ae_data.io.in.A[String(oh.port)]!.mode = "M";
+    const changes = deskChanges(readDeskFile(JSON.stringify(snap)), patch, newId);
+    expect(changes.map((c) => c.op)).toEqual([{ type: "setStereo", key: "drum.oh#0", stereo: false }]);
+    const plan = applyPatchEdits(DEFAULT_PATCH_PLAN, changes.map((c) => c.op), (p) => allocateEventPatch(show, p));
+    const after = allocateEventPatch(show, plan);
+    for (const port of patch.ports.filter((p) => p.used && p.strip !== null)) {
+      expect(portForRow(after, port.rowKey)!.port).toBe(port.port);
+    }
   });
 
   it("refuses a file that is neither", () => {

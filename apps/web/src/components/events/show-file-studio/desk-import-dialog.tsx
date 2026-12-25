@@ -8,6 +8,7 @@ import {
   newCustomInputId,
   readDeskFile,
   type DeskChange,
+  type DeskSnapshot,
   type EventPatchAllocation,
   type PatchEditOp,
 } from "@arbor/show-file";
@@ -31,10 +32,15 @@ type Read = { source: string; changes: DeskChange[] } | { source: string; error:
 /** A desk file already read into memory (dropped on the Studio). */
 export type DeskFileText = { name: string; text: string };
 
+const compare = (source: string, desk: DeskSnapshot, allocation: EventPatchAllocation): Read => ({
+  source,
+  changes: deskChanges(desk, allocation, newCustomInputId),
+});
+
 /** What a desk file would change, or why it can't be read. */
 function readDesk({ name, text }: DeskFileText, allocation: EventPatchAllocation): Read {
   try {
-    return { source: name, changes: deskChanges(readDeskFile(text), allocation, newCustomInputId) };
+    return compare(name, readDeskFile(text), allocation);
   } catch (error) {
     return { source: name, error: error instanceof Error ? error.message : "Couldn't read that file." };
   }
@@ -123,21 +129,22 @@ function DeskImportBody({
     };
   }, [eventId, listFiles]);
 
-  function show(next: DeskFileText) {
-    setResult(readDesk(next, allocation));
+  function show(next: Read) {
+    setResult(next);
     setSkipped(new Set());
   }
 
   async function choose(next: File | null) {
     setFile(next);
-    if (next) show({ name: next.name, text: await next.text() });
+    if (next) show(readDesk({ name: next.name, text: await next.text() }, allocation));
   }
 
   async function readFromFiles(entry: UploadedDeskFile) {
     setBusy(true);
     try {
-      const { fileName, text } = await readUploaded({ eventId, artifactId: entry.artifactId });
-      show({ name: entry.title || fileName, text });
+      const { fileName, kind, sockets } = await readUploaded({ eventId, artifactId: entry.artifactId });
+      const desk = { kind, sockets: new Map(sockets.map(({ socket, ...rest }) => [socket, rest])) };
+      show(compare(entry.title || fileName, desk, allocation));
     } catch (error) {
       setResult({ source: entry.title, error: getConvexErrorMessage(error, "Couldn't read that file.") });
     } finally {

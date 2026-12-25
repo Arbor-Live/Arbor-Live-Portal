@@ -81,31 +81,62 @@ function readWingSnap(text: string): DeskSnapshot {
     sockets.set(conn.in, {
       ...entry,
       name: name || entry.name,
-      ...(typeof strip.col === "number" ? { color: strip.col } : {}),
+      // A blank leftover strip on the same socket says nothing about its colour.
+      ...(typeof strip.col === "number" && (name || entry.color === undefined) ? { color: strip.col } : {}),
     });
   }
   return { kind: "wing", sockets };
 }
 
+/** X32 preamps are numbered across the whole desk: 0–31 its own inputs, then AES50 A from 32. */
+const X32_HEADAMP_AES50_A = 32;
+/** Inputs reach the channels in banks of eight (`/config/routing/IN`). */
+const X32_BANK = 8;
+
 function readX32Scene(text: string): DeskSnapshot {
+  const lines = text.split(/\r?\n/);
+  const values = (path: string) =>
+    lines.find((line) => line.startsWith(`${path} `))?.slice(path.length + 1).trim().split(/\s+/);
+  const links = values("/config/chlink") ?? [];
+  const banks = values("/config/routing/IN") ?? ["A1-8", "A9-16", "A17-24", "A25-32"];
+
+  /** The stage-box socket an input source is fed from, or null for the desk's own jacks. */
+  const socketOf = (source: number): number | null => {
+    if (source < 1 || source > BOX_CAPACITY * 2) return null;
+    const bank = /^A(\d+)-\d+$/.exec(banks[Math.floor((source - 1) / X32_BANK)] ?? "");
+    if (!bank) return null;
+    const socket = Number(bank[1]) + ((source - 1) % X32_BANK);
+    return socket <= BOX_CAPACITY * 2 ? socket : null;
+  };
+
   const sockets = new Map<number, DeskSocket>();
-  for (const line of text.split(/\r?\n/)) {
-    const config = /^\/ch\/(\d{2})\/config\s+"([^"]*)"/.exec(line);
+  for (const line of lines) {
+    const config = /^\/ch\/(\d{2})\/config\s+"([^"]*)"(?:\s+\S+\s+\S+\s+(\d+))?/.exec(line);
     if (config) {
-      const n = Number(config[1]);
-      sockets.set(n, { ...(sockets.get(n) ?? {}), name: config[2]!.trim() });
+      const channel = Number(config[1]);
+      const socket = socketOf(config[3] === undefined ? channel : Number(config[3]));
+      if (socket === null) continue;
+      // The left of a linked pair reads "Keys L"; the patch calls the pair "Keys".
+      const leads = channel % 2 === 1 && links[(channel - 1) / 2] === "ON";
+      const name = leads ? config[2]!.trim().replace(/ L$/, "") : config[2]!.trim();
+      const entry = sockets.get(socket);
+      sockets.set(socket, { ...entry, name: name || entry?.name || "" });
       continue;
     }
-    // Headamps 0–31 are the AES50 A sockets 1–32 on our rig.
     const headamp = /^\/headamp\/(\d{3})\s+\S+\s+(ON|OFF)/.exec(line);
     if (headamp) {
-      const index = Number(headamp[1]);
-      if (index > 31) continue;
-      const n = index + 1;
-      sockets.set(n, { ...(sockets.get(n) ?? { name: "" }), phantom: headamp[2] === "ON" });
+      const socket = Number(headamp[1]) - X32_HEADAMP_AES50_A + 1;
+      if (socket < 1 || socket > BOX_CAPACITY * 2) continue;
+      sockets.set(socket, { ...(sockets.get(socket) ?? { name: "" }), phantom: headamp[2] === "ON" });
     }
   }
   return { kind: "x32", sockets };
+}
+
+/** A patch name as the desk shows it: an X32 has 12 characters, and a pair spends two on " L". */
+function nameOnDesk(kind: DeskSnapshot["kind"], port: Pick<PortAssignment, "label" | "stereo">): string {
+  if (kind !== "x32") return port.label;
+  return port.label.replace(/"/g, "").slice(0, port.stereo ? 10 : 12).trim();
 }
 
 export type DeskChange = {
@@ -141,7 +172,7 @@ export function deskChanges(
     const entry = desk.sockets.get(socket);
     if (!entry) continue;
     const name = entry.name.slice(0, MAX_DESK_NAME);
-    if (name && !GENERIC_NAME.test(name) && name !== port.label) {
+    if (name && !GENERIC_NAME.test(name) && name !== port.label && name !== nameOnDesk(desk.kind, port)) {
       changes.push({
         op: { type: "rename", key: port.rowKey, name },
         label: `${where} · ${port.label} → ${name}`,

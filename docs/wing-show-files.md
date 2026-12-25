@@ -160,6 +160,9 @@ Crews rename and recolour on the console during soundcheck. The Studio's
 from the patch: names, colours, 48V, width, and any named socket the patch
 leaves empty (offered as a write-in on that socket). The crew ticks what to
 adopt; it applies as one undoable step (`desk-import.ts`).
+Adopting a width keeps every other channel on its socket, because the stage is
+already cabled. On an X32 the socket comes from the channel's source and the
+input routing, and 48V from headamps 32–63 (0–31 are the desk's own jacks).
 
 Everything matches by **stage-box socket**, the one thing both sides share. A
 WING strip's name and colour count for the socket its `in.conn` patches from,

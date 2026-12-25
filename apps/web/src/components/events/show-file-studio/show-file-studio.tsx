@@ -176,10 +176,13 @@ export function ShowFileStudio({
       }}
       onDrop={(event) => {
         const file = event.dataTransfer.files?.[0];
-        if (!file) return;
+        if (!canEdit || !file) return;
         event.preventDefault();
         setFileOver(false);
-        void file.text().then((text) => setDeskImport({ open: true, file: { name: file.name, text } }));
+        file
+          .text()
+          .then((text) => setDeskImport({ open: true, file: { name: file.name, text } }))
+          .catch(() => notify.error("Couldn't read that file."));
       }}
     >
       <div className="flex flex-wrap items-center gap-2 border bg-card px-3 py-2">
