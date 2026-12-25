@@ -118,6 +118,10 @@ test.describe("email inbox", () => {
     await expect(reply.getByTestId("doubled-sign-off")).toContainText("repeats the email's sign-off");
     await reply.getByTestId("doubled-sign-off").getByRole("button").click();
     await expect(body).toHaveValue("Load-in at 2pm is confirmed.");
+    // Thanking the client by name is not a signature.
+    await body.fill("Load-in at 2pm is confirmed.\n\nThanks, Maya");
+    await expect(reply.getByTestId("doubled-sign-off")).toHaveCount(0);
+    await body.fill("Load-in at 2pm is confirmed.");
 
     // Still being typed, not a pill yet: Send would copy them, so the preview does too.
     await page.locator("#inbox-reply-cc").fill("tara@stanford.edu");

@@ -413,7 +413,8 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
           <div className="px-3 py-2 has-[>:empty]:hidden">
             <DoubledFramingHint
               frame={framed.frame}
-              recipientName={framed.recipientName}
+              // A reply opens with no greeting, so its frame names no one: "Thanks, Maya" to Maya is thanks.
+              recipientName={props.client.name}
               value={body}
               onChange={changeBody}
             />

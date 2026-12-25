@@ -3,6 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
 import { hasStoredLines } from "./invoiceRevisions";
+import { loadSentQuoteCopy } from "./quoteClientCopy";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
 import {
@@ -445,7 +446,11 @@ function hasCurrentQuote(invoice: Doc<"invoices"> | null): invoice is Doc<"invoi
   return Boolean(invoice && invoice.status !== "void");
 }
 
-/** The quote a reply can carry as a PDF, or why it can carry none. A quote with no lines would arrive empty. */
+/**
+ * The quote a reply can carry as a PDF, or why it can carry none. A quote with no lines would
+ * arrive empty. The PDF shows the version the client was last sent, not edits still waiting to
+ * be sent (`loadClientQuoteCopy`), so that version is the one that needs lines.
+ */
 export async function attachableQuote(
   ctx: QueryCtx | MutationCtx,
   invoice: Doc<"invoices"> | null,
@@ -453,7 +458,15 @@ export async function attachableQuote(
   if (!hasCurrentQuote(invoice)) {
     return { invoice: null, code: "EMAIL_REPLY_NO_QUOTE", message: "This booking has no quote to attach." };
   }
-  if (!(await hasStoredLines(ctx, invoice._id))) {
+  const sent = await loadSentQuoteCopy(ctx, invoice);
+  if (sent && sent.lines.length === 0) {
+    return {
+      invoice: null,
+      code: "QUOTE_NO_LINES",
+      message: "The version of this quote the client has is empty. Send them the updated quote, then attach it.",
+    };
+  }
+  if (!sent && !(await hasStoredLines(ctx, invoice._id))) {
     return {
       invoice: null,
       code: "QUOTE_NO_LINES",

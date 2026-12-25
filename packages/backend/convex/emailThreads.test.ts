@@ -1,12 +1,14 @@
 // @vitest-environment edge-runtime
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
   findThreadForBooking,
   getOrCreateThreadForBooking,
   resolveBookingRefs,
   truncateOnWord,
 } from "./lib/emailThreads";
+import { recordInvoiceRevision, snapshotInvoice } from "./lib/invoiceRevisions";
 import { seedEvent, seedFeeLine, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import {
   addMembership,
@@ -394,6 +396,27 @@ async function seedReviewedBooking(
   return { ...ids, messageId: messages[0]!._id };
 }
 
+/** Record the quote as saved now as the version the client was sent. */
+async function recordSent(t: Test, invoiceId: Id<"invoices">) {
+  await t.run(async (ctx) => {
+    const invoice = (await ctx.db.get(invoiceId))!;
+    await recordInvoiceRevision(ctx, invoiceId, await snapshotInvoice(ctx, invoice), {
+      kind: "sent",
+      at: Date.UTC(2026, 10, 3, 17),
+    });
+  });
+}
+
+async function deleteLines(t: Test, invoiceId: Id<"invoices">) {
+  await t.run(async (ctx) => {
+    const lines = await ctx.db
+      .query("invoiceLineItems")
+      .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+      .collect();
+    for (const line of lines) await ctx.db.delete(line._id);
+  });
+}
+
 /** An Operations member of Arbor Live: allowed to email clients. */
 async function namedStaff(t: Test, name: string) {
   const user = await createUser(t, { email: "alex@arbor.st", name });
@@ -549,13 +572,7 @@ describe("emailThreads.sendReply", () => {
     const reply = { requestId, body: "Hi", clientRequestId: "a" };
     expect(await canAttach()).toBe(true);
 
-    await t.run(async (ctx) => {
-      const lines = await ctx.db
-        .query("invoiceLineItems")
-        .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
-        .collect();
-      for (const line of lines) await ctx.db.delete(line._id);
-    });
+    await deleteLines(t, invoiceId);
     expect(await canAttach()).toBe(false);
     await expect(staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: true }))).rejects.toThrow(
       /QUOTE_NO_LINES/,
@@ -563,6 +580,35 @@ describe("emailThreads.sendReply", () => {
     await staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: false }));
     const queued = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
     expect(queued.filter((n) => n.template === "booking_reply")).toHaveLength(1);
+  });
+
+  it("decides on the version the client has, which is what the PDF shows, not on unsent edits", async () => {
+    const t = makeTest();
+    const { requestId, invoiceId } = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const canAttach = async () =>
+      (await staff.query(api.emailThreads.getForRecord, { requestId })).canAttachQuote;
+    const pdfLines = async () =>
+      (await t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true }))!.lineItems;
+    const send = async (clientRequestId: string) =>
+      staff.mutation(
+        api.emailThreads.sendReply,
+        await withExpected(t, { requestId, body: "Hi", clientRequestId, attachQuote: true }),
+      );
+
+    // Sent with a line, then emptied by an edit nobody sent: the client still has the line.
+    await recordSent(t, invoiceId);
+    await deleteLines(t, invoiceId);
+    expect(await pdfLines()).toHaveLength(1);
+    expect(await canAttach()).toBe(true);
+    await send("a");
+
+    // The empty version went out, then a line was added and not sent: the PDF would be empty.
+    await recordSent(t, invoiceId);
+    await seedFeeLine(t, invoiceId);
+    expect(await pdfLines()).toHaveLength(0);
+    expect(await canAttach()).toBe(false);
+    await expect(send("b")).rejects.toThrow(/QUOTE_NO_LINES/);
   });
 
   it("replies from a request with no invoice, and errors when there is no client email", async () => {

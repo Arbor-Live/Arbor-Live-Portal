@@ -454,7 +454,7 @@ button and "Try again" when it is false. A band-org admin (Better Auth
 - **Body** is the message (max 10k chars) as paragraphs, the sender's name and a
   link to the request tracker, else the public quote. A void quote or an expired
   quote link is never sent. `attachQuote` adds the current
-  quote PDF, unless the quote is void or has no lines stored yet (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
+  quote PDF, unless the quote is void or the version the client would get has no lines (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
   always carries it).
 - **Idempotency.** `booking_reply:<userId>:<clientRequestId>`, not keyed on the
   thread, so an attempt resumed after its thread merged finds its email. The
