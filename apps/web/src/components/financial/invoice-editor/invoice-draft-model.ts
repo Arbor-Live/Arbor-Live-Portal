@@ -688,3 +688,18 @@ export function buildInvoicePayload(
 }
 
 export type InvoicePayload = NonNullable<ReturnType<typeof buildInvoicePayload>>;
+
+/** What of an unsaved quote shows in its emails: a send saves the form first, so their preview needs it. */
+export function editorQuoteForEmail(payload: InvoicePayload, totalUsd: number) {
+  return {
+    clientEmail: payload.clientEmail,
+    clientContactName: payload.clientContactName,
+    clientGroupName: payload.clientGroupName,
+    managerUserId: payload.managerUserId,
+    managerName: payload.managerName.trim(),
+    managerEmail: payload.managerEmail,
+    totalUsd,
+  };
+}
+
+export type EditorQuoteForEmail = ReturnType<typeof editorQuoteForEmail>;

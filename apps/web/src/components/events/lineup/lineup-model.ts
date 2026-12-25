@@ -120,7 +120,7 @@ export type SlotDraft = {
 
 export function toSlotDraft(slot: SlotRow): SlotDraft {
   return {
-    label: slot.label,
+    label: slot.storedLabel,
     artistTypes: slot.artistTypes,
     genres: slot.genres,
     status: slot.status,

@@ -1,6 +1,7 @@
 import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { findAuthOrganizationById } from "./auth";
+import { positionOwnLabel } from "./actPositions";
 import { artistTypesOf } from "./artistNeedTypes";
 import {
   buildArtistLinks,
@@ -105,6 +106,10 @@ export async function getEventArtists(
     };
   }
 
+  const acts = new Map(
+    await Promise.all(participations.map(async (row) => [row._id, await actEntry(row)] as const)),
+  );
+  const actNames = [...acts.values()].map((act) => act.name);
   const entries: Array<{ artist: EventArtist; billOrder: number }> = [];
   const orderedPositions = [...positions].sort(
     (a, b) =>
@@ -114,7 +119,7 @@ export async function getEventArtists(
   for (const [billOrder, position] of orderedPositions.entries()) {
     const act = actByPosition.get(position._id);
     if (act) {
-      entries.push({ artist: await actEntry(act), billOrder });
+      entries.push({ artist: acts.get(act._id)!, billOrder });
       continue;
     }
     const outside = position.externalArtistName?.trim();
@@ -124,7 +129,7 @@ export async function getEventArtists(
       artist: {
         key: `position:${position._id}`,
         kind: outside ? "outside" : "tba",
-        name: outside || position.label?.trim() || "To be announced",
+        name: outside || positionOwnLabel(position.label, actNames) || "To be announced",
         role: "other",
         // Only a position looking for one kind of act says what's coming.
         organizationType: lookingFor.length === 1 ? lookingFor[0] : "other",
@@ -138,7 +143,7 @@ export async function getEventArtists(
   // Acts not in a position yet (every act normally has one) go after the bill.
   for (const row of participations) {
     if (row.needId && positionIds.has(row.needId)) continue;
-    entries.push({ artist: await actEntry(row), billOrder: positions.length + ROLE_ORDER[row.role] });
+    entries.push({ artist: acts.get(row._id)!, billOrder: positions.length + ROLE_ORDER[row.role] });
   }
 
   return entries

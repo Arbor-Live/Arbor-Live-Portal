@@ -3,7 +3,7 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import schema from "./schema";
 import { getUserId, requireArborInternalContext, requireAuth } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
-import { requireEventEditAccess } from "./lib/eventAccess";
+import { canEditEventForUser, requireEventEditAccess } from "./lib/eventAccess";
 import {
   calculateCrewCost,
   crewCostNeighborEventIds,
@@ -84,19 +84,6 @@ const computedCrewCostValue = v.object({
   missingRateOpenSlotCount: v.number(),
 });
 
-export const listByEvent = query({
-  args: { eventId: v.id("events") },
-  returns: v.array(schema.doc("eventCrewShifts")),
-  handler: async (ctx, args) => {
-    await requireAuth(ctx);
-    await requireArborInternalContext(ctx);
-    return await ctx.db
-      .query("eventCrewShifts")
-      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", args.eventId))
-      .take(500);
-  },
-});
-
 /** The viewer's own shift on one event, for the crew "Your shift" card. `null` when they have none. */
 export const getMyShiftForEvent = query({
   args: { eventId: v.id("events") },
@@ -114,8 +101,13 @@ export const getComputedCrewCost = query({
   args: { eventId: v.id("events") },
   returns: computedCrewCostValue,
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
+    const event = await ctx.db.get(args.eventId);
+    // A deleted event falls through: its Billing tab can still be open for a moment.
+    if (event && !(await canEditEventForUser(ctx, user, event))) {
+      appError("EVENT_EDIT_FORBIDDEN", "You do not have permission to edit this event.");
+    }
     return await calculateCrewCost(ctx, args.eventId);
   },
 });

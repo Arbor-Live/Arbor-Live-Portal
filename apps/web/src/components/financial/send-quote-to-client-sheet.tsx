@@ -2,7 +2,7 @@
 
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "convex/react";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { SendAsSelect, type SendAsArgs, useSendAs } from "@/components/email-threads/send-as-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
+import type { EditorQuoteForEmail } from "@/components/financial/invoice-editor/invoice-draft-model";
+import { useHeldQuery } from "@/hooks/use-held-query";
 import { api, type Id } from "@/lib/convex-api";
 import { notify } from "@/lib/notify";
 
@@ -31,6 +32,8 @@ type SendQuoteToClientSheetProps = {
   onRequestPortal: boolean;
   /** The quote's manager, as the form has it: who the email can go out as besides you. */
   manager: { userId: string; name: string } | null;
+  /** The form's unsaved edits, which the send saves first. */
+  editorQuote?: EditorQuoteForEmail;
   sending?: boolean;
   onSend: (clientMessage: string, sendAs: SendAsArgs) => Promise<void>;
 };
@@ -42,13 +45,14 @@ export function SendQuoteToClientSheet({
   toEmail,
   onRequestPortal,
   manager,
+  editorQuote,
   sending = false,
   onSend,
 }: SendQuoteToClientSheetProps) {
   const { choice, picked, setPicked, sendAs } = useSendAs(manager);
-  const preview = useQuery(
+  const preview = useHeldQuery(
     api.emailThreads.bookingEmailPreview,
-    open && invoiceId ? { invoiceId, to: toEmail } : "skip",
+    open && invoiceId ? { invoiceId, to: toEmail, editor: editorQuote } : "skip",
   );
   const [message, setMessage] = useState(DEFAULT_QUOTE_READY_CLIENT_MESSAGE);
   const [error, setError] = useState<string | null>(null);
@@ -121,22 +125,16 @@ export function SendQuoteToClientSheet({
             <Input id="quote-ready-subject" readOnly value={preview?.subject ?? ""} />
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="quote-ready-message">Your message</Label>
-            <Textarea
-              id="quote-ready-message"
-              className="min-h-32"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder={DEFAULT_QUOTE_READY_CLIENT_MESSAGE}
-            />
-            <p className="text-xs text-muted-foreground">
-              Included in the email body.{" "}
-              {onRequestPortal
-                ? "A PDF and request-tracker link are added automatically."
-                : "Their quote link is added automatically."}
-            </p>
-          </div>
+          <EmailMessageField
+            id="quote-ready-message"
+            label="Your message"
+            className="min-h-32"
+            value={message}
+            onChange={setMessage}
+            placeholder={DEFAULT_QUOTE_READY_CLIENT_MESSAGE}
+            source={invoiceId ? { kind: "quote", invoiceId, editor: editorQuote, ...sendAs } : null}
+            sending={sending || !open}
+          />
 
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>

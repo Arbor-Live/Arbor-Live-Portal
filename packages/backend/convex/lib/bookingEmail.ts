@@ -239,9 +239,18 @@ export async function resolveBookingEmail(
   };
 }
 
-/** What `resolveBookingEmail` would give the next email to `to`, without creating a thread. */
-export async function previewBookingEmail(ctx: QueryCtx, ref: BookingRef, to: string) {
-  const cache = bookingDocCache(ctx);
+/**
+ * What `resolveBookingEmail` would give the next email to `to`, without creating
+ * a thread. `source` takes what a send would: records as they will be saved, and
+ * the sender.
+ */
+export async function previewBookingEmail(
+  ctx: QueryCtx,
+  ref: BookingRef,
+  to: string,
+  source: Pick<BookingEmailSource, "loaded" | "senderName"> = {},
+) {
+  const cache = bookingDocCache(ctx, source.loaded);
   const refs = await resolveBookingRefs(ctx, ref, cache);
   const thread = await findThreadForBooking(ctx, refs);
   const { from, replyTo, standingCc, subject } = await computeBookingEnvelope(
@@ -249,6 +258,7 @@ export async function previewBookingEmail(ctx: QueryCtx, ref: BookingRef, to: st
     thread,
     refs,
     cache,
+    source.senderName,
   );
   return { from, replyTo, cc: mergeCc(to, standingCc), subject };
 }

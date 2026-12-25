@@ -111,7 +111,7 @@ export function PublicArtistCard({
                   href={link.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="relative z-10 inline-flex items-center gap-1 text-primary hover:underline"
+                  className="relative z-10 inline-flex items-center gap-1 text-link hover:underline"
                 >
                   {link.label}
                   <ArrowSquareOutIcon className="size-3" />

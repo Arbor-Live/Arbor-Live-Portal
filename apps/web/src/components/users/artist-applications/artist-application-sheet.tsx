@@ -12,11 +12,11 @@ import {
   SheetFields,
   SheetSection,
 } from "@/components/list-page";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { ArtistTypeBadge } from "@/components/public/artist-type-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/convex-api";
 import { formatDateTime } from "@/lib/format";
 import {
@@ -33,7 +33,7 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex max-w-full items-center gap-1 text-primary underline-offset-4 hover:underline"
+      className="inline-flex max-w-full items-center gap-1 text-link underline-offset-4 hover:underline"
     >
       <span className="truncate">{children}</span>
       <ArrowSquareOutIcon className="size-3 shrink-0" aria-hidden />
@@ -168,16 +168,16 @@ export function ArtistApplicationSheetBody({
                 </p>
               ) : null}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="artist-application-decline-reason">Decline reason (optional)</Label>
-              <Textarea
-                id="artist-application-decline-reason"
-                value={declineReason}
-                onChange={(event) => setDeclineReason(event.target.value)}
-                placeholder="Included in the email to the contact"
-                rows={3}
-              />
-            </div>
+            <EmailMessageField
+              id="artist-application-decline-reason"
+              label="Decline reason (optional)"
+              value={declineReason}
+              onChange={setDeclineReason}
+              placeholder="Only sent if you decline"
+              rows={3}
+              source={{ kind: "artist_decline", applicationId: application._id }}
+              sending={pending}
+            />
           </>
         ) : (
           <SheetFields>

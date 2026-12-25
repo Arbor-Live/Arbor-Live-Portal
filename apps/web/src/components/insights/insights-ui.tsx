@@ -96,7 +96,7 @@ export function StatTile({
       {link ? (
         <Link
           href={link.href}
-          className="mt-auto inline-flex items-center gap-1 pt-1 text-xs font-medium text-primary hover:underline"
+          className="mt-auto inline-flex items-center gap-1 pt-1 text-xs font-medium text-link hover:underline"
         >
           {link.label}
           <ArrowRightIcon className="size-3" aria-hidden />

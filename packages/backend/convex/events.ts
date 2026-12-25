@@ -12,7 +12,18 @@ import {
   requireOperationsAccess,
 } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
-import { canEditEventForUser, requireEventEditAccess } from "./lib/eventAccess";
+import {
+  canEditEventForUser,
+  canSeeInvoiceForUser,
+  requireEventEditAccess,
+} from "./lib/eventAccess";
+import {
+  limitedArtifact,
+  limitedBlock,
+  limitedEvent,
+  limitedPullListItem,
+  limitedShift,
+} from "./lib/eventViewer";
 import {
   eventStatusValue,
   normalizeEventStatus,
@@ -368,8 +379,18 @@ export const listForDashboard = query({
       const occurrenceNumber =
         seriesInfo?.positionById?.get(row._id) ??
         (row.occurrenceIndex !== undefined ? row.occurrenceIndex + 1 : undefined);
+      // Everyone at Arbor sees this list, so it names its fields: never spread the row.
       return {
-        ...row,
+        _id: row._id,
+        title: row.title,
+        status: row.status,
+        invoiceId: row.invoiceId,
+        startAt: row.startAt,
+        endAt: row.endAt,
+        venueName: row.venueName,
+        eventType: row.eventType,
+        teamsInterested: row.teamsInterested,
+        hashingEnabled: row.hashingEnabled,
         venueKind: row.venueId ? venueKindById.get(row.venueId) : undefined,
         seriesTitle: seriesInfo?.title,
         occurrenceLabel:
@@ -391,6 +412,11 @@ export const listForDashboard = query({
   },
 });
 
+/**
+ * One event with its schedule, crew, files and pull list. People who can't edit
+ * it get `lib/eventViewer.ts`'s fields only, and no expense reports, invoice
+ * summaries or series costs.
+ */
 export const get = query({
   args: {
     id: v.id("events"),
@@ -413,20 +439,25 @@ export const get = query({
       .take(500);
     const canEdit = await canEditEventForUser(ctx, user, event);
 
-    const linkedInvoices = await loadLinkedInvoiceSummaries(ctx, event);
+    const linkedInvoices = canEdit ? await loadLinkedInvoiceSummaries(ctx, event) : undefined;
     const venueKind = event.venueId ? (await ctx.db.get(event.venueId))?.kind : undefined;
+    const status = normalizeEventStatus(event.status);
+    const core = canEdit
+      ? { event: { ...event, status }, linkedInvoices, blocks, shifts }
+      : {
+          event: { ...limitedEvent(event), status },
+          blocks: blocks.map(limitedBlock),
+          shifts: shifts.map(limitedShift),
+        };
 
     if (detail === "schedule") {
       return {
+        ...core,
         venueKind,
         canEdit,
-        event: { ...event, status: normalizeEventStatus(event.status) },
-        linkedInvoices,
         series: null,
-        blocks,
-        shifts,
         artifacts: [],
-        expenseReports: [],
+        ...(canEdit ? { expenseReports: [] } : {}),
         pullListItems: [],
       };
     }
@@ -437,14 +468,16 @@ export const get = query({
       .take(500);
     const enrichedArtifacts = await Promise.all(
       artifacts.map(async (row) => ({
-        ...row,
+        ...(canEdit ? row : limitedArtifact(row)),
         fileUrl: row.linkUrl ? await resolveStoredR2AssetUrl(row.linkUrl) : undefined,
       })),
     );
-    const expenseReports = await ctx.db
-      .query("eventExpenseReports")
-      .withIndex("by_eventId", (q) => q.eq("eventId", args.id))
-      .take(100);
+    const expenseReports = canEdit
+      ? await ctx.db
+          .query("eventExpenseReports")
+          .withIndex("by_eventId", (q) => q.eq("eventId", args.id))
+          .take(100)
+      : undefined;
     const pullListItems = await ctx.db
       .query("eventPullListItems")
       .withIndex("by_eventId", (q) => q.eq("eventId", args.id))
@@ -452,9 +485,8 @@ export const get = query({
     const sortedPullList = pullListItems.sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
     const enrichedPullList = await enrichPullListItems(ctx, sortedPullList);
     return {
+      ...core,
       canEdit,
-      event: { ...event, status: normalizeEventStatus(event.status) },
-      linkedInvoices,
       series:
         event.seriesId !== undefined
           ? await (async () => {
@@ -468,7 +500,6 @@ export const get = query({
               const positionSiblings = siblings.some((sibling) => sibling._id === event._id)
                 ? siblings
                 : await listSeriesOccurrencesForPositions(ctx, event.seriesId!);
-              const costSummary = computeSeriesCostSummary(series, siblings);
               const multiDay = isMultiDayGroup(series);
               return {
                 _id: series._id,
@@ -486,23 +517,25 @@ export const get = query({
                   positionSiblings.findIndex((sibling) => sibling._id === event._id),
                 ),
                 seriesDetached: event.seriesDetached ?? false,
-                invoiceId: series.invoiceId,
-                budgetUsd: series.budgetUsd,
-                occurrenceBandsCostUsd: series.occurrenceBandsCostUsd,
-                occurrenceExternalRentalsCostUsd: series.occurrenceExternalRentalsCostUsd,
-                occurrenceOtherCostUsd: series.occurrenceOtherCostUsd,
-                seriesBandsCostUsd: series.seriesBandsCostUsd,
-                seriesExternalRentalsCostUsd: series.seriesExternalRentalsCostUsd,
-                seriesOtherCostUsd: series.seriesOtherCostUsd,
-                costSummary,
+                ...(canEdit
+                  ? {
+                      invoiceId: series.invoiceId,
+                      budgetUsd: series.budgetUsd,
+                      occurrenceBandsCostUsd: series.occurrenceBandsCostUsd,
+                      occurrenceExternalRentalsCostUsd: series.occurrenceExternalRentalsCostUsd,
+                      occurrenceOtherCostUsd: series.occurrenceOtherCostUsd,
+                      seriesBandsCostUsd: series.seriesBandsCostUsd,
+                      seriesExternalRentalsCostUsd: series.seriesExternalRentalsCostUsd,
+                      seriesOtherCostUsd: series.seriesOtherCostUsd,
+                      costSummary: computeSeriesCostSummary(series, siblings),
+                    }
+                  : {}),
               };
             })()
           : null,
-      blocks,
-      shifts,
       artifacts: enrichedArtifacts,
-      expenseReports,
-      pullListItems: enrichedPullList,
+      ...(expenseReports ? { expenseReports } : {}),
+      pullListItems: canEdit ? enrichedPullList : enrichedPullList.map(limitedPullListItem),
       venueKind,
     };
   },
@@ -511,8 +544,9 @@ export const get = query({
 export const getByInvoiceId = query({
   args: { invoiceId: v.id("invoices") },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
+    if (!(await canSeeInvoiceForUser(ctx, user, args.invoiceId))) return null;
     const linkedEvents = await listEventsByInvoiceId(ctx, args.invoiceId);
     const event = linkedEvents[0];
     if (!event) return null;

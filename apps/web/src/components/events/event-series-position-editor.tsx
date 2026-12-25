@@ -50,6 +50,8 @@ type EventSeriesPositionEditorProps = {
   onMessage: (message: string) => void;
   /** Reports unsaved edits (the group page marks the tab). */
   onDirtyChange?: (dirty: boolean) => void;
+  /** The side panel won't open, so the row says what it would. */
+  readOnly?: boolean;
 };
 
 function emptyDraft(clientId: string): SeriesPositionTemplateDraft {
@@ -78,6 +80,7 @@ export function EventSeriesPositionEditor({
   positionTemplates,
   occurrences,
   onMessage,
+  readOnly = false,
 }: EventSeriesPositionEditorProps) {
   const applyPositions = useMutation(api.eventSeries.regenerateFuturePositions);
   const importPositions = useMutation(api.eventSeries.importPositionsFromOccurrence);
@@ -244,6 +247,7 @@ export function EventSeriesPositionEditor({
                         </span>
                         <span className="block text-xs text-muted-foreground">
                           {artistTypesLabel(draft.artistTypes)}
+                          {readOnly && draft.genres.trim() ? ` · ${draft.genres.trim()}` : ""}
                           {windows ? ` · ${windows}` : ""}
                         </span>
                       </span>
@@ -308,7 +312,7 @@ export function EventSeriesPositionEditor({
       </Card>
 
       <PositionTemplateSheet
-        draft={selectedDraft}
+        draft={readOnly ? null : selectedDraft}
         onOpenChange={(open) => {
           if (!open) setSelectedClientId(null);
         }}
@@ -316,16 +320,18 @@ export function EventSeriesPositionEditor({
         onRemove={(clientId) => removeDraft(clientId)}
       />
 
-      <FormSaveBar
-        tier="C"
-        saveStatus={form.saveStatus}
-        saveError={form.saveError}
-        isDirty={isDirty}
-        saveLabel="Save template & apply positions"
-        onSave={() => void form.handleSubmit(onSaveTemplate)()}
-        onDiscard={handleDiscard}
-        onRetry={() => void form.handleSubmit(onSaveTemplate)()}
-      />
+      {readOnly ? null : (
+        <FormSaveBar
+          tier="C"
+          saveStatus={form.saveStatus}
+          saveError={form.saveError}
+          isDirty={isDirty}
+          saveLabel="Save template & apply positions"
+          onSave={() => void form.handleSubmit(onSaveTemplate)()}
+          onDiscard={handleDiscard}
+          onRetry={() => void form.handleSubmit(onSaveTemplate)()}
+        />
+      )}
     </>
   );
 }

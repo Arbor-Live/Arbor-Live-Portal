@@ -3,7 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { scheduleBandAssignedEmails } from "../email/bandAssignmentEmails";
 import { syncInvoiceLineForSlot } from "./artistLineSync";
 import { inheritSlotTimes, syncNeedBlocks, syncParticipationBlocks } from "./runOfShow";
-import { ensureActPosition } from "./actPositions";
+import { dropActNameLabel, ensureActPosition } from "./actPositions";
 import { seedPositionPrice, syncEventBandsCost } from "./bookingPriceSync";
 import { appError } from "./errors";
 
@@ -20,6 +20,7 @@ export async function unclaimSlot(
   const next: Doc<"eventBandParticipations"> = { ...row, updatedAt: Date.now() };
   delete next.needId;
   await ctx.db.replace(participationId, next);
+  await dropActNameLabel(ctx, row.needId, row.organizationId);
 }
 
 /**
@@ -89,6 +90,7 @@ export async function upsertEventBandParticipation(
       await syncParticipationBlocks(ctx, existing._id);
       await syncNeedBlocks(ctx, args.needId);
       if (existing.needId && existing.needId !== args.needId) {
+        await dropActNameLabel(ctx, existing.needId, existing.organizationId);
         await syncNeedBlocks(ctx, existing.needId);
       }
       await syncInvoiceLineForSlot(ctx, args.needId, now);

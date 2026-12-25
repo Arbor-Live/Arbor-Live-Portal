@@ -78,7 +78,7 @@ function shiftsFromEventRows(
     startsAt: number;
     endsAt: number;
     estimatedHourlyRateUsd?: number;
-    postedToExpense: boolean;
+    postedToExpense?: boolean;
     notes?: string;
     timesOverridden?: boolean;
   }>,
@@ -95,7 +95,7 @@ function shiftsFromEventRows(
     startsAt: toLocalDateTimeInput(row.startsAt),
     endsAt: toLocalDateTimeInput(row.endsAt),
     estimatedHourlyRateUsd: row.estimatedHourlyRateUsd,
-    postedToExpense: row.postedToExpense,
+    postedToExpense: row.postedToExpense === true,
     notes: row.notes ?? "",
     timesOverridden: row.timesOverridden === true,
   }));

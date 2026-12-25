@@ -101,7 +101,7 @@ function LeadsBlock({ leads }: { leads: MyShift["leads"] }) {
               {lead.phone ? (
                 <a
                   href={`tel:${lead.phone}`}
-                  className="flex min-h-9 items-center gap-1.5 text-primary hover:underline"
+                  className="flex min-h-9 items-center gap-1.5 text-link hover:underline"
                 >
                   <PhoneIcon className="size-3.5" aria-hidden />
                   {lead.phone}
@@ -110,7 +110,7 @@ function LeadsBlock({ leads }: { leads: MyShift["leads"] }) {
               {lead.email ? (
                 <a
                   href={`mailto:${lead.email}`}
-                  className="flex min-h-9 items-center gap-1.5 break-all text-primary hover:underline"
+                  className="flex min-h-9 items-center gap-1.5 break-all text-link hover:underline"
                 >
                   <EnvelopeSimpleIcon className="size-3.5" aria-hidden />
                   {lead.email}

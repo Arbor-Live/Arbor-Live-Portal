@@ -1,3 +1,5 @@
+import { invoicePassThroughUsd } from "@/lib/invoice-profit";
+
 /** An event's invoices as the event form holds them (`""` = no primary). */
 export type LinkedInvoiceIds = { primaryInvoiceId: string; additionalInvoiceIds: string[] };
 
@@ -62,6 +64,24 @@ export function makePrimaryInvoice(current: LinkedInvoiceIds, invoiceId: string)
  */
 export function bookingChoice(choice: { as: "day" | "extra"; asked: boolean }, invoiceId: string) {
   return choice.asked && choice.as === "day" ? invoiceId : undefined;
+}
+
+/** What an event's invoices bill together. A void invoice bills nothing. */
+export function linkedInvoicesBilling(
+  invoices: ReadonlyArray<{
+    status: string;
+    totalUsd: number;
+    artistsSubtotalUsd: number;
+    externalRentalsSubtotalUsd: number;
+  }>,
+) {
+  const billing = { totalUsd: 0, passThroughUsd: 0 };
+  for (const invoice of invoices) {
+    if (invoice.status === "void") continue;
+    billing.totalUsd += invoice.totalUsd;
+    billing.passThroughUsd += invoicePassThroughUsd(invoice.artistsSubtotalUsd, invoice.externalRentalsSubtotalUsd);
+  }
+  return billing;
 }
 
 /** A day of a booking, as far as starting its quote goes. */

@@ -28,6 +28,7 @@ import { api, type Id } from "@/lib/convex-api";
 import { AdminCascadeDeleteDialog } from "@/components/admin/admin-cascade-delete-dialog";
 import { ClientChangeRequestBanner } from "@/components/events/client-change-request-banner";
 import { CommentsSection } from "@/components/comments/comments-section";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { BookingMessages } from "@/components/email-threads/booking-messages";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
 import { FollowButton } from "@/components/booking-follow-button";
@@ -555,6 +556,7 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
       <DeclineRequestDialog
         open={declineOpen}
         onOpenChange={setDeclineOpen}
+        requestId={requestId}
         requesterName={`${request.firstName} ${request.lastName}`}
         onDecline={handleDecline}
       />
@@ -576,11 +578,13 @@ function EventRequestDetail({ request }: { request: EventRequest }) {
 function DeclineRequestDialog({
   open,
   onOpenChange,
+  requestId,
   requesterName,
   onDecline,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  requestId: Id<"eventRequests">;
   requesterName: string;
   onDecline: (
     reasonCode: DeclineReasonCode,
@@ -590,9 +594,13 @@ function DeclineRequestDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" data-testid="decline-request-dialog">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+        data-testid="decline-request-dialog"
+      >
         {open ? (
           <DeclineRequestForm
+            requestId={requestId}
             requesterName={requesterName}
             onCancel={() => onOpenChange(false)}
             onDecline={async (code, note, clientMessage) => {
@@ -606,10 +614,12 @@ function DeclineRequestDialog({
 }
 
 function DeclineRequestForm({
+  requestId,
   requesterName,
   onCancel,
   onDecline,
 }: {
+  requestId: Id<"eventRequests">;
   requesterName: string;
   onCancel: () => void;
   onDecline: (
@@ -687,22 +697,25 @@ function DeclineRequestForm({
           <legend className="px-1 text-xs font-medium uppercase tracking-wide text-primary">
             Sent to the client
           </legend>
-          <Label htmlFor="decline-client-message">Message to the client (optional)</Label>
-          <Textarea
+          <EmailMessageField
             id="decline-client-message"
+            label="Message to the client (optional)"
             value={clientMessage}
-            onChange={(event) => setClientMessage(event.target.value)}
+            onChange={setClientMessage}
             rows={4}
             aria-invalid={clientMessageTooLong}
-          />
-          <p
-            className={`flex justify-between text-xs ${clientMessageTooLong ? "text-destructive" : "text-muted-foreground"}`}
+            source={{ kind: "request_decline", requestId }}
+            sending={submitting}
           >
-            <span>Goes in the decline email and on their request page.</span>
-            <span className="tabular-nums">
-              {clientMessageLength}/{BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH}
-            </span>
-          </p>
+            <p
+              className={`flex justify-between gap-3 text-xs ${clientMessageTooLong ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              <span>Their request page shows it too, on its own.</span>
+              <span className="tabular-nums">
+                {clientMessageLength}/{BOOKING_DECLINE_CLIENT_MESSAGE_MAX_LENGTH}
+              </span>
+            </p>
+          </EmailMessageField>
         </fieldset>
         {error ? (
           <Alert variant="destructive">

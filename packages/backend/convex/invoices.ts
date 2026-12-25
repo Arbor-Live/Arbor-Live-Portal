@@ -2,8 +2,14 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import {
+  findAuthUsersByIds,
+  hasOperationsAccess,
+  requireArborInternalContext,
+  requireAuth,
+  type AuthUser,
+} from "./lib/auth";
 import { mergeBookingThreads } from "./lib/emailThreadMerge";
-import { requireArborInternalContext, requireAuth, findAuthUsersByIds } from "./lib/auth";
 import { appError, withReportableErrors } from "./lib/errors";
 import { resolveParticipationFlags } from "./lib/userParticipation";
 import { isAlumniStatus, resolveUserStatus } from "./lib/userStatus";
@@ -16,7 +22,7 @@ import {
 import { syncBookingRequestStatusFromInvoice } from "./lib/bookingRequestStatus";
 import { recordInvoiceStatusTransition } from "./lib/statusTransitions";
 import { listAdditionallyLinkedEvents } from "./lib/eventInvoiceLinks";
-import { requireEventEditAccess } from "./lib/eventAccess";
+import { canSeeInvoiceForUser, requireEventEditAccess } from "./lib/eventAccess";
 import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupsForInvoices } from "./lib/eventGroups";
@@ -673,7 +679,8 @@ async function syncArtistSlotsForInvoice(
       if (line.positionRemoved) continue;
       slotId = await ctx.db.insert("eventArtistNeeds", {
         eventId: line.eventId!,
-        label: trimOptional(line.label),
+        // The act on the line is booked here below; its name isn't the position's.
+        label: line.organizationId?.trim() ? undefined : trimOptional(line.label),
         artistTypes: [],
         status: "open",
         createdAt: now,
@@ -1072,17 +1079,23 @@ async function patchTotalsFromStoredLines(ctx: MutationCtx, invoice: Doc<"invoic
   });
 }
 
+/**
+ * Assignable staff for every people picker. Pay rates come only for admins and
+ * Operations, who bill crew from them in the invoice editor.
+ */
 export const listManagers = query({
   args: {},
   handler: async (ctx) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     const orgContext = await requireArborInternalContext(ctx);
     const orgUserIds = await loadActiveOrgMemberUserIds(ctx, orgContext.organizationId);
     const userByKey = await findAuthUsersByIds(ctx, [...orgUserIds]);
     // Arbor staff quoting events need per-person Normal/Lead/Custom rates so
     // assigned leads bill at lead rate on the invoice (not only global Normal).
     const settings = await loadInvoiceCrewRateSettings(ctx);
-    const rateRows = await loadCompensationRatesByUserIds(ctx, orgUserIds);
+    const rateRows = (await hasOperationsAccess(ctx, user))
+      ? await loadCompensationRatesByUserIds(ctx, orgUserIds)
+      : [];
     const rateByUserId = new Map(
       rateRows.map((rate) => [
         rate.userId,
@@ -1275,10 +1288,11 @@ export const list = query({
 export const get = query({
   args: { id: v.id("invoices") },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const user = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
-    if (!invoice) return null;
+    // Null, not an error: the event page of a crew member's open tab asks for this.
+    if (!invoice || !(await canSeeInvoiceForUser(ctx, user, args.id))) return null;
     const lineItems = await ctx.db
       .query("invoiceLineItems")
       .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", args.id))
@@ -1497,6 +1511,17 @@ export const recordPublicQuoteView = mutation({
   },
 });
 
+/**
+ * Who may save a quote from the editor. It prices crew from the pay rates
+ * `listManagers` sends, and falls back to the default rate without them, so a
+ * save from anyone who doesn't get them would carry the wrong total.
+ */
+async function requireInvoiceEditor(ctx: MutationCtx, viewer: AuthUser) {
+  if (!(await hasOperationsAccess(ctx, viewer))) {
+    appError("INVOICE_EDIT_FORBIDDEN", "Only Operations and admins can edit invoices.");
+  }
+}
+
 export const createDraft = mutation({
   args: {
     issueDate: v.string(),
@@ -1526,9 +1551,10 @@ export const createDraft = mutation({
     lineItems: v.array(lineItemInput),
   },
   handler: async (ctx, args) => {
-    await requireAuth(ctx);
+    const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.createDraft", async () => {
+    await requireInvoiceEditor(ctx, viewer);
     const publicApprovalToken = await generateUniquePublicApprovalToken(ctx);
     const normalizedTermsIds = normalizeTermsIds(args.termsIds);
     const totals = await computeTotals(
@@ -1636,6 +1662,7 @@ export const updateDraft = mutation({
     const viewer = await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.updateDraft", async () => {
+    await requireInvoiceEditor(ctx, viewer);
     const existing = await ctx.db.get(args.id);
     if (!existing) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     const publicApprovalToken = existing.sourceEventRequestId
@@ -3012,9 +3039,10 @@ export const markReadyForClientReview = mutation({
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
     /**
-     * The terms ticked in the editor. Sending saves the form first, but a
-     * quote with no line to bill can't be saved; these cover that case for a
-     * booking-request quote, which needs terms to go out.
+     * The terms ticked in the editor. Sending saves the form first, but a form
+     * with no line to bill can't be saved even when the quote has lines
+     * stored; these cover that case for a booking-request quote, which needs
+     * terms to go out.
      */
     termsIds: v.optional(v.array(v.id("invoiceTerms"))),
     /**
@@ -3034,9 +3062,13 @@ export const markReadyForClientReview = mutation({
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
       const sender = { name: viewer.name, userId: viewer._id ?? viewer.id };
       const emailSenderName = resolveSenderName(viewer, invoice, args.sendAs, args.asManagerUserId);
-      // One first send: a second click, or a second person, gets told it is out.
-      if (invoice.status !== "void" && isQuoteSent(invoice)) {
-        appError("QUOTE_ALREADY_SENT", "The client already has this quote. Send a revised quote instead.");
+      if (invoice.status !== "void") {
+        // One first send: a second click, or a second person, gets told it is out.
+        if (isQuoteSent(invoice)) {
+          appError("QUOTE_ALREADY_SENT", "The client already has this quote. Send a revised quote instead.");
+        }
+        const empty = await emptyQuoteBlocker(ctx, invoice, "send");
+        if (empty) appError(empty.code, empty.message);
       }
       if (invoice.sourceEventRequestId) {
         const unreachable = invoice.status === "void" ? null : await clientReachBlocker(ctx, invoice);
@@ -3082,9 +3114,11 @@ export const markSharedByLink = mutation({
     return await withReportableErrors("invoices.markSharedByLink", async () => {
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
-      const blocker = linkShareBlocker(invoice) ?? (await emptyQuoteShareBlocker(ctx, invoice));
+      const blocker = linkShareBlocker(invoice);
       if (blocker) appError(blocker.code, blocker.message);
       if (isQuoteSent(invoice)) return null;
+      const empty = await emptyQuoteBlocker(ctx, invoice, "share");
+      if (empty) appError(empty.code, empty.message);
       const now = Date.now();
       await ctx.db.patch(invoice._id, { status: "finalized", clientReviewReadyAt: now, updatedAt: now });
       await recordInvoiceRevision(ctx, invoice._id, await snapshotInvoice(ctx, invoice), {
@@ -3100,7 +3134,7 @@ export const markSharedByLink = mutation({
 
 /**
  * A standalone quote is emailed to the address the send sheet shows, which is
- * the editor's. A quote with no line to bill can't be saved first, so the
+ * the editor's. A form with no line to bill can't be saved first, so the
  * send brings that address along and it is stored here.
  */
 async function adoptEditorClientEmail(ctx: MutationCtx, invoice: Doc<"invoices">, clientEmail: string | undefined) {
@@ -3137,13 +3171,13 @@ function linkShareBlocker(invoice: Doc<"invoices">) {
 }
 
 /**
- * A never-sent quote with no lines stored can't be shared by its link: the
- * client would be shown an empty quote, and keep it, since what they see is
- * the version sent. A quote created from an event starts this way until the
- * editor has saved the lines its link fills in.
+ * A quote with no lines stored can't be sent, by email, on the request portal
+ * or by its link: the client would be shown an empty quote, and keep it, since
+ * what they see is the version sent. A quote created from an event starts this
+ * way until the editor has saved the lines its link fills in. Lines that add
+ * up to $0 (discounted or sponsored) are fine.
  */
-async function emptyQuoteShareBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
-  if (isQuoteSent(invoice)) return null;
+async function emptyQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">, action: "send" | "share") {
   const firstLine = await ctx.db
     .query("invoiceLineItems")
     .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoice._id))
@@ -3151,7 +3185,7 @@ async function emptyQuoteShareBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<
   if (firstLine) return null;
   return {
     code: "QUOTE_NO_LINES",
-    message: "This quote has no lines yet. Open it to add them, then share it.",
+    message: `This quote has no lines yet. Open it to add them, then ${action} it.`,
   };
 }
 
@@ -3171,8 +3205,8 @@ export const shareByLinkBlocker = query({
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
     if (!invoice) return "Invoice not found.";
-    const blocker =
-      linkShareBlocker(invoice) ?? (args.savesLinesFirst ? null : await emptyQuoteShareBlocker(ctx, invoice));
+    const checkLines = !args.savesLinesFirst && !isQuoteSent(invoice);
+    const blocker = linkShareBlocker(invoice) ?? (checkLines ? await emptyQuoteBlocker(ctx, invoice, "share") : null);
     return blocker?.message ?? null;
   },
 });
@@ -3185,7 +3219,7 @@ function hasLiveQuoteLink(invoice: Doc<"invoices">) {
 }
 
 /** Why an email can't reach this quote's client, or null when it can: they need an address and a live link. */
-async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+export async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
   if (invoice.sourceEventRequestId) {
     const request = await ctx.db.get(invoice.sourceEventRequestId);
     if (!request?.publicToken || isRequestPublicTokenExpired(request)) {
@@ -3205,10 +3239,15 @@ async function clientReachBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"inv
 /**
  * Why staff can't send this quote again with `sendRevisedQuote`, or null when
  * they can: it must not be void or approved (approved quotes go through the
- * editor's re-approval), the client must already have it, and they must be
- * reachable by a live link.
+ * editor's re-approval), the client must already have it, it must have lines,
+ * and they must be reachable by a live link. `savesLinesFirst`: the editor
+ * will save lines before it sends, so the stored ones aren't checked yet.
  */
-async function revisedQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+async function revisedQuoteBlocker(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices">,
+  { savesLinesFirst = false } = {},
+) {
   if (invoice.status === "void") return { code: "INVOICE_VOID", message: "This quote is void." };
   if (invoice.clientApprovalStatus === "approved") {
     return {
@@ -3219,6 +3258,8 @@ async function revisedQuoteBlocker(ctx: QueryCtx | MutationCtx, invoice: Doc<"in
   if (!isQuoteSent(invoice)) {
     return { code: "QUOTE_NOT_SENT", message: "Send the quote to the client first." };
   }
+  const empty = savesLinesFirst ? null : await emptyQuoteBlocker(ctx, invoice, "send");
+  if (empty) return empty;
   // A booking-request quote needs terms, and a revised send never fills them in.
   if (invoice.sourceEventRequestId && resolveInvoiceTermsIds(invoice).length === 0) {
     return { code: "QUOTE_TERMS_REQUIRED", message: "Pick at least one terms template, save, then send." };
@@ -3323,13 +3364,17 @@ export const sendRevisedQuote = mutation({
  * would refuse.
  */
 export const revisedQuotePreview = query({
-  args: { id: v.id("invoices") },
+  args: {
+    id: v.id("invoices"),
+    /** The editor has unsaved lines it saves before sending (see `shareByLinkBlocker`). */
+    savesLinesFirst: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     await requireAuth(ctx);
     await requireArborInternalContext(ctx);
     const invoice = await ctx.db.get(args.id);
     if (!invoice) return null;
-    const blocker = await revisedQuoteBlocker(ctx, invoice);
+    const blocker = await revisedQuoteBlocker(ctx, invoice, { savesLinesFirst: args.savesLinesFirst });
     if (blocker) return { blocked: blocker.message, basis: null, current: null, unsent: null };
     const latest = await latestInvoiceRevision(ctx, invoice._id);
     const current = await snapshotInvoice(ctx, invoice);

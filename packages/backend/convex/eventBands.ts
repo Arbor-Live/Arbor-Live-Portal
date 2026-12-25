@@ -30,7 +30,7 @@ import {
 } from "./lib/bandPayments";
 import { scheduleBandAssignedEmails } from "./email/bandAssignmentEmails";
 import { scheduleBandTimeEmails } from "./email/bandScheduleEmails";
-import { returnActTimesToPosition } from "./lib/actPositions";
+import { dropActNameLabel, returnActTimesToPosition } from "./lib/actPositions";
 import {
   deleteActBlocks,
   inheritSlotTimes,
@@ -797,6 +797,9 @@ export const updateParticipationLineup = mutation({
     await scheduleBandTimeEmails(ctx, existing, next);
     if (args.needId) await inheritSlotTimes(ctx, args.participationId, args.needId);
     await syncParticipationBlocks(ctx, args.participationId);
+    if (previousNeedId && previousNeedId !== args.needId) {
+      await dropActNameLabel(ctx, previousNeedId, existing.organizationId);
+    }
     for (const needId of new Set([previousNeedId, args.needId])) {
       if (needId) await syncNeedBlocks(ctx, needId);
     }
@@ -928,7 +931,10 @@ export async function removeParticipationFromEvent(
     await ctx.db.delete(existing._id);
     await scheduleBandTimeEmails(ctx, existing, null);
     await deleteActBlocks(ctx, { participationId: existing._id });
-    if (existing.needId) await syncNeedBlocks(ctx, existing.needId);
+    if (existing.needId) {
+      await dropActNameLabel(ctx, existing.needId, existing.organizationId);
+      await syncNeedBlocks(ctx, existing.needId);
+    }
   }
 
   const payment = await ctx.db

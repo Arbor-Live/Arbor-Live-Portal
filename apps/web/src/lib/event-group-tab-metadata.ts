@@ -12,7 +12,10 @@ export async function eventGroupTabMetadata(
   tabLabel: string,
 ): Promise<Metadata> {
   const { seriesId } = await params;
-  const data = await fetchAuthQueryOrNull(api.eventSeries.get, { id: seriesId as Id<"eventSeries"> });
+  const data = await fetchAuthQueryOrNull(api.eventSeries.get, {
+    id: seriesId as Id<"eventSeries">,
+    allowLimited: true,
+  });
   const title = data?.series.title?.trim();
   return { title: title ? `${title} · ${tabLabel}` : tabLabel };
 }

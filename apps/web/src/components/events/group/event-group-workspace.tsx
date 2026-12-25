@@ -24,8 +24,10 @@ import { MetaItem, PageHeader, PageTabs, StatusPill, type Tone } from "@/compone
 import { EventSeriesScheduleEditor } from "@/components/events/event-series-schedule-editor";
 import { EventSeriesShiftEditor } from "@/components/events/event-series-shift-editor";
 import { EventSeriesPositionEditor } from "@/components/events/event-series-position-editor";
+import { useSessionViewer } from "@/components/session-shell-provider";
 import { EventGroupContext, useEventGroup } from "@/components/events/group/event-group-context";
 import { EventGroupDaysTab } from "@/components/events/group/event-group-days-tab";
+import { ReadOnlyNotice } from "@/components/events/workspace/read-only-notice";
 import { EventGroupBudgetTab } from "@/components/events/group/event-group-budget-tab";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
@@ -72,6 +74,8 @@ function EventGroupHeader() {
   const { groupId, data, kind } = useEventGroup();
   const { confirm } = useAppDialog();
   const endSeries = useMutation(api.eventSeries.endSeries);
+  const viewer = useSessionViewer();
+  const canOpenInvoices = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
   if (!data) return null;
   const { series, occurrences } = data;
   const multiDay = kind === "multi_day";
@@ -99,7 +103,7 @@ function EventGroupHeader() {
     <PageHeader
       back={{ href: "/dashboard/events", label: "Events" }}
       actions={
-        series.invoiceId ? (
+        canOpenInvoices && series.invoiceId ? (
           <Button type="button" size="sm" variant="outline" asChild>
             <Link href={`/dashboard/ops-center/invoices/${series.invoiceId}`}>Open invoice</Link>
           </Button>
@@ -107,7 +111,7 @@ function EventGroupHeader() {
       }
       menuLabel={multiDay ? "More booking actions" : "More series actions"}
       menu={
-        series.status !== "ended" ? (
+        data.canEdit && series.status !== "ended" ? (
           <DropdownMenuItem variant="destructive" onSelect={() => void handleEnd()}>
             {multiDay ? "End booking" : "End series"}
           </DropdownMenuItem>
@@ -149,6 +153,11 @@ function EventGroupHeader() {
   );
 }
 
+/** The Budget tab is costs only, so it is for people who can edit the group. */
+function visibleGroupTabs(canEdit: boolean) {
+  return EVENT_GROUP_TABS.filter((tab) => canEdit || tab !== "budget");
+}
+
 function EventGroupNav({ activeTab }: { activeTab: EventGroupTabId }) {
   const { groupId, data, dirtyTabs } = useEventGroup();
   const dayCount = data?.occurrences.length ?? 0;
@@ -161,7 +170,7 @@ function EventGroupNav({ activeTab }: { activeTab: EventGroupTabId }) {
   return (
     <PageTabs
       label="Group sections"
-      tabs={EVENT_GROUP_TABS.map((tab) => ({
+      tabs={visibleGroupTabs(data?.canEdit ?? false).map((tab) => ({
         href: getEventGroupTabPath(groupId, tab),
         label: EVENT_GROUP_TAB_LABELS[tab],
         icon: TAB_ICONS[tab],
@@ -183,7 +192,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
     [setTabDirty],
   );
   if (!data) return null;
-  const { series, occurrences } = data;
+  const { series, occurrences, canEdit } = data;
   const panels: Record<EventGroupTabId, React.ReactNode> = {
     days: <EventGroupDaysTab />,
     "run-of-show": (
@@ -195,6 +204,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
         eventType={series.eventType}
         rentalFulfillmentMode={series.rentalFulfillmentMode}
         blockTemplates={series.blockTemplates}
+        readOnly={!canEdit}
         occurrences={occurrences}
         onMessage={notify.success}
         onDirtyChange={dirtyHandlers["run-of-show"]}
@@ -211,6 +221,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
         blockTemplates={series.blockTemplates}
         shiftTemplates={series.shiftTemplates}
         occurrences={occurrences}
+        readOnly={!canEdit}
         onMessage={notify.success}
         onDirtyChange={dirtyHandlers.crew}
       />
@@ -220,6 +231,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
         seriesId={groupId}
         kind={kind}
         positionTemplates={series.positionTemplates}
+        readOnly={!canEdit}
         occurrences={occurrences}
         onMessage={notify.success}
         onDirtyChange={dirtyHandlers.positions}
@@ -230,13 +242,13 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
   // Every tab stays mounted (inactive ones hidden, save bars included), so
   // switching tabs never throws away a half-edited template.
   return (
-    <>
-      {EVENT_GROUP_TABS.map((tab) => (
+    <fieldset disabled={!canEdit} className="min-w-0 space-y-4">
+      {visibleGroupTabs(canEdit).map((tab) => (
         <div key={tab} hidden={tab !== activeTab} data-testid={`event-group-panel-${tab}`}>
           {panels[tab]}
         </div>
       ))}
-    </>
+    </fieldset>
   );
 }
 
@@ -247,8 +259,8 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
  */
 export function EventGroupWorkspace({ groupId }: { groupId: Id<"eventSeries"> }) {
   const pathname = usePathname();
-  const data = useQuery(api.eventSeries.get, { id: groupId });
-  const activeTab = activeGroupTabFromPathname(pathname, groupId);
+  const data = useQuery(api.eventSeries.get, { id: groupId, allowLimited: true });
+  const pathTab = activeGroupTabFromPathname(pathname, groupId);
   const [dirtyTabs, setDirtyTabs] = useState<ReadonlySet<EventGroupTabId>>(() => new Set());
   const setTabDirty = useCallback((tab: EventGroupTabId, dirty: boolean) => {
     setDirtyTabs((current) => {
@@ -273,6 +285,7 @@ export function EventGroupWorkspace({ groupId }: { groupId: Id<"eventSeries"> })
   if (data === null) {
     return <p className="text-sm text-status-rose-700">Event group not found.</p>;
   }
+  const activeTab = visibleGroupTabs(data.canEdit).includes(pathTab) ? pathTab : "days";
 
   return (
     <EventGroupContext.Provider
@@ -280,6 +293,7 @@ export function EventGroupWorkspace({ groupId }: { groupId: Id<"eventSeries"> })
     >
       <div className="space-y-4 pb-24" data-testid="event-group-workspace">
         <EventGroupHeader />
+        {data.canEdit ? null : <ReadOnlyNotice />}
         <EventGroupNav activeTab={activeTab} />
         <EventGroupPanels activeTab={activeTab} />
       </div>

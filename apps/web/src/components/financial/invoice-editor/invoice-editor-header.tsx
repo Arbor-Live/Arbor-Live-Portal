@@ -48,6 +48,7 @@ import {
   type QuoteSendStage,
 } from "./invoice-status";
 import { InvoiceBillingState } from "./invoice-billing-state";
+import { editorQuoteForEmail } from "./invoice-draft-model";
 import { RevisedQuoteSheet } from "./revised-quote-sheet";
 import type { InvoiceDraft } from "./use-invoice-draft";
 
@@ -129,10 +130,14 @@ export function InvoiceEditorHeader({
   const defaultTermsIds = (draft.termsCatalog ?? []).filter((terms) => terms.isDefault).map((terms) => terms._id);
 
   // What still stands between this quote and its first send, shown next to
-  // Send. A booking-request quote needs terms: with a default template the
-  // send falls back to it, so that item only informs.
+  // Send. A quote needs a line, stored or typed here (sending saves it first).
+  // A booking-request quote needs terms: with a default template the send
+  // falls back to it, so that item only informs.
   const sendChecklist: SendChecklistItem[] = [];
   if (stage === "not_sent") {
+    if (draft.invoiceData?.lineItems.length === 0 && !draft.linkFillPending && draft.buildPayload() === null) {
+      sendChecklist.push({ key: "lines", blocking: true, label: "Add at least one line" });
+    }
     if (isRequestLinked && fields.termsIds.length === 0) {
       sendChecklist.push(
         defaultTermsIds.length > 0
@@ -235,7 +240,7 @@ export function InvoiceEditorHeader({
     setSendingQuote(true);
     try {
       await saveBeforeSend(draft);
-      // A quote with no line to bill can't be saved, so what the sheet showed
+      // A form with no line to bill can't be saved, so what the sheet showed
       // (the ticked terms, the recipient) goes with the send.
       const result = await markReadyForClientReview({
         id: activeInvoiceId,
@@ -507,6 +512,7 @@ export function InvoiceEditorHeader({
         toEmail={clientEmail}
         onRequestPortal={isRequestLinked}
         manager={formManager(fields)}
+        editorQuote={unsavedQuote(draft)}
         sending={sendingQuote}
         onSend={sendQuoteToClient}
       />
@@ -796,6 +802,7 @@ function InvoiceWorkflowStrip({
           isReply={approval === "changes_requested"}
           toEmail={clientEmail}
           manager={formManager(draft.fields)}
+          editorQuote={unsavedQuote(draft)}
           isRequestLinked={isRequestLinked}
           hasUnsavedEdits={draft.isDraftDirty}
           sending={sendingReply}
@@ -805,6 +812,12 @@ function InvoiceWorkflowStrip({
       {approval === "approved" && invoice.status !== "void" ? <InvoiceBillingState draft={draft} /> : null}
     </div>
   );
+}
+
+/** The form's unsaved edits as the client's email will show them; undefined when all is saved. */
+function unsavedQuote(draft: InvoiceDraft) {
+  const payload = draft.isDraftDirty ? draft.buildPayload() : null;
+  return payload ? editorQuoteForEmail(payload, draft.draftTotals.totalUsd) : undefined;
 }
 
 /** The manager as the form has it: sending saves the form first, so that is who the server sees. */

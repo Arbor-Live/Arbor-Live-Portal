@@ -442,7 +442,7 @@ export function EventBandPaymentForm({
               ? "Paid, so it stays as it was paid."
               : "Pays the act's booking price, which the quote bills too. "}
             {paid ? null : (
-              <Link href={lineupHref} className="text-primary underline-offset-4 hover:underline">
+              <Link href={lineupHref} className="text-link underline-offset-4 hover:underline">
                 Change the price on the Lineup
               </Link>
             )}

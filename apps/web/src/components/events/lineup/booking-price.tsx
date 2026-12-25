@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
+import { useSessionViewer } from "@/components/session-shell-provider";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -176,6 +177,8 @@ export function BookingPriceForm({
   onSave: (price: Omit<BookingPrice, "totalUsd"> & { totalUsd?: number }) => Promise<unknown>;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const viewer = useSessionViewer();
+  const canOpenInvoices = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
   const [saved] = useState(() => toDraft(price, defaultHours));
   const [draft, setDraft] = useState(saved);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -223,13 +226,18 @@ export function BookingPriceForm({
         <p className="text-muted-foreground">
           {locked.locked === "final"
             ? `${locked.invoiceNumber} is the final invoice. Reopen billing on it to change this price.`
-            : `The client approved ${locked.invoiceNumber}. Change the price in the quote, where you can send it back for approval.`}{" "}
-          <Link
-            href={`/dashboard/ops-center/invoices/${locked.invoiceId}`}
-            className="text-primary underline-offset-4 hover:underline"
-          >
-            Open {locked.invoiceNumber}
-          </Link>
+            : `The client approved ${locked.invoiceNumber}. Change the price in the quote, where you can send it back for approval.`}
+          {canOpenInvoices ? (
+            <>
+              {" "}
+              <Link
+                href={`/dashboard/ops-center/invoices/${locked.invoiceId}`}
+                className="text-link underline-offset-4 hover:underline"
+              >
+                Open {locked.invoiceNumber}
+              </Link>
+            </>
+          ) : null}
         </p>
       </div>
     );

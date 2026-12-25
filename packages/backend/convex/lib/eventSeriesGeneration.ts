@@ -13,8 +13,10 @@ import {
   type SeriesTemplateField,
   type SharedDayField,
 } from "@arbor/format";
+import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { crewTimeChange, type CrewTimeChange } from "./crewTimeChanges";
 import { crewCostNeighborEventIds, syncEventCrewCostUsd } from "./crewCost";
 import { isShiftFilled, isTraineeShift } from "./crewShiftKinds";
 import { appError } from "./errors";
@@ -30,27 +32,34 @@ import {
   MAX_OCCURRENCE_ACTS,
   MAX_OCCURRENCE_POSITIONS,
   planPositionTemplateApplication,
+  positionTemplateLabel,
   positionWindowFromTemplate,
   type EventSeriesPositionTemplate,
 } from "./eventSeriesPositions";
 import { artistTypesOf } from "./artistNeedTypes";
 import { removePositionRow } from "./positionRows";
 import { isActBlock, syncNeedBlocks } from "./runOfShow";
-import { isSectionBlockType, type ScheduleBlockType } from "./scheduleBlockTypes";
+import {
+  isSectionBlockType,
+  scheduleBlockTypeValue,
+  type ScheduleBlockType,
+} from "./scheduleBlockTypes";
 import { isMultiDayGroup } from "./eventGroupKind";
 import { listGroupDays, selectDaysInScope, type GroupApplyScope } from "./eventGroupDays";
 import { formatPacificShortDate } from "./bookingDayLoad";
 
 export const EVENT_TIMEZONE = PORTAL_TIMEZONE;
 
-export type EventSeriesBlockTemplate = {
-  blockType: ScheduleBlockType;
-  label: string;
-  dayIndex: number;
-  offsetMs: number;
-  durationMs: number;
-  notes?: string;
-};
+export const eventSeriesBlockTemplateValue = v.object({
+  blockType: scheduleBlockTypeValue,
+  label: v.string(),
+  dayIndex: v.number(),
+  offsetMs: v.number(),
+  durationMs: v.number(),
+  notes: v.optional(v.string()),
+});
+
+export type EventSeriesBlockTemplate = Infer<typeof eventSeriesBlockTemplateValue>;
 
 export type EventSeriesShiftTemplate = {
   role: string;
@@ -379,6 +388,17 @@ export function spansMultipleDays(startAt: number, endAt: number) {
   return pacificDateKey(startAt) !== pacificDateKey(endAt);
 }
 
+/** When a template's section runs on a day that starts at `occurrenceStartAt`. */
+function sectionFromTemplate(template: EventSeriesBlockTemplate, occurrenceStartAt: number) {
+  const startsAt = occurrenceStartAt + template.offsetMs;
+  return {
+    blockType: template.blockType,
+    label: template.label,
+    startsAt,
+    endsAt: startsAt + template.durationMs,
+  };
+}
+
 export async function insertScheduleBlocksFromTemplates(
   ctx: MutationCtx,
   eventId: Id<"events">,
@@ -390,37 +410,100 @@ export async function insertScheduleBlocksFromTemplates(
     Pick<Doc<"eventScheduleBlocks">, "_id" | "blockType" | "label" | "startsAt" | "endsAt">
   > = [];
   for (const template of templates ?? []) {
-    const startsAt = occurrenceStartAt + template.offsetMs;
-    const endsAt = startsAt + template.durationMs;
+    const section = sectionFromTemplate(template, occurrenceStartAt);
     const _id = await ctx.db.insert("eventScheduleBlocks", {
       eventId,
-      blockType: template.blockType,
-      label: template.label,
+      ...section,
       dayIndex: template.dayIndex,
-      startsAt,
-      endsAt,
       notes: template.notes,
       createdAt: now,
       updatedAt: now,
     });
-    inserted.push({ _id, blockType: template.blockType, label: template.label, startsAt, endsAt });
+    inserted.push({ _id, ...section });
   }
   return inserted;
 }
 
 /**
- * Replace a day's sections with the template's, among its first 500 blocks and
- * 500 shifts. Crew move with their section: every shift on a replaced section
- * is relinked to its counterpart (`matchSections`) and takes that
- * section's times, unless its own times were customized. Its call time moves
- * by as much as its start. A shift whose section
- * has no counterpart is kept and unlinked, so the crew board shows it. When a
- * shift's times moved, crew cost is recalculated here and on the events that
- * shared its time. Acts' soundcheck/set blocks belong to the day's lineup and
+ * What replacing a day's sections with the template's does to its crew, among
+ * its first 500 blocks and 500 shifts. Writes nothing: the apply below carries
+ * the plan out, and the crew time warning (`eventCrewTimes.ts`) shows it first.
+ *
+ * Crew move with their section: every shift on a replaced section is relinked
+ * to its counterpart (`matchSections`) and takes that section's times, unless
+ * its own times were customized. Its call time moves by as much as its start.
+ * A shift whose section has no counterpart is kept and unlinked, so the crew
+ * board shows it. Acts' soundcheck/set blocks belong to the day's lineup and
  * are never touched.
+ */
+export async function planSectionReplacement(
+  ctx: QueryCtx | MutationCtx,
+  eventId: Id<"events">,
+  occurrenceStartAt: number,
+  templates: EventSeriesBlockTemplate[] | undefined,
+) {
+  const [blocks, shifts] = await Promise.all([
+    ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", eventId))
+      .take(500),
+    ctx.db
+      .query("eventCrewShifts")
+      .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+      .take(500),
+  ]);
+  const replaced = blocks.filter((block) => !isActBlock(block));
+  const nextSections = (templates ?? [])
+    .map((template) => sectionFromTemplate(template, occurrenceStartAt))
+    .sort((a, b) => a.startsAt - b.startsAt);
+  const counterparts = matchSections(replaced, nextSections);
+  const positionById = new Map(replaced.map((block, position) => [block._id, position]));
+
+  const crewTimeChanges: CrewTimeChange[] = [];
+  const moves: Array<{
+    shift: Doc<"eventCrewShifts">;
+    /** The new section, by its place in start order. None: the shift is unlinked. */
+    nextIndex: number | undefined;
+    /** Set when the shift follows its section to new times. */
+    times?: CrewTimeChange["to"];
+  }> = [];
+  for (const shift of shifts) {
+    const position = shift.scheduleBlockId ? positionById.get(shift.scheduleBlockId) : undefined;
+    if (position === undefined) continue;
+    const block = replaced[position]!;
+    const nextIndex = counterparts[position];
+    const next = nextIndex === undefined ? undefined : nextSections[nextIndex];
+    const followsSection =
+      next !== undefined &&
+      !shift.timesOverridden &&
+      shift.startsAt === block.startsAt &&
+      shift.endsAt === block.endsAt &&
+      (next.startsAt !== block.startsAt || next.endsAt !== block.endsAt);
+    if (!followsSection) {
+      moves.push({ shift, nextIndex });
+      continue;
+    }
+    const times = {
+      startsAt: next.startsAt,
+      endsAt: next.endsAt,
+      ...(shift.callTime === undefined
+        ? {}
+        : { callTime: shift.callTime + (next.startsAt - shift.startsAt) }),
+    };
+    const change = crewTimeChange(shift, block.label, times, occurrenceStartAt);
+    if (change) crewTimeChanges.push(change);
+    moves.push({ shift, nextIndex, times });
+  }
+  return { replaced, shifts, moves, crewTimeChanges };
+}
+
+/**
+ * Replace a day's sections with the template's, moving its crew as
+ * `planSectionReplacement` says. When a shift's times moved, crew cost is
+ * recalculated here and on the events that shared its time.
  *
  * Returns how many assigned shifts are on no section once the apply is done,
- * including ones that were already unlinked.
+ * including ones that were already unlinked, and whose times it changed.
  */
 export async function replaceScheduleBlocksFromTemplates(
   ctx: MutationCtx,
@@ -429,61 +512,27 @@ export async function replaceScheduleBlocksFromTemplates(
   templates: EventSeriesBlockTemplate[] | undefined,
   now: number,
 ) {
-  const replaced = (
-    await ctx.db
-      .query("eventScheduleBlocks")
-      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", eventId))
-      .take(500)
-  ).filter((block) => !isActBlock(block));
+  const { replaced, shifts, moves, crewTimeChanges } = await planSectionReplacement(
+    ctx,
+    eventId,
+    occurrenceStartAt,
+    templates,
+  );
   const inserted = (
     await insertScheduleBlocksFromTemplates(ctx, eventId, occurrenceStartAt, templates, now)
   ).sort((a, b) => a.startsAt - b.startsAt);
-  const counterparts = matchSections(replaced, inserted);
-  const nextByReplacedId = new Map(
-    replaced.map((block, position) => {
-      const counterpart = counterparts[position];
-      return [block._id, counterpart === undefined ? undefined : inserted[counterpart]] as const;
-    }),
-  );
-  const replacedById = new Map(replaced.map((block) => [block._id, block]));
-
-  const shifts = await ctx.db
-    .query("eventCrewShifts")
-    .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-    .take(500);
-  const moves = shifts.flatMap((shift) => {
-    const block = shift.scheduleBlockId ? replacedById.get(shift.scheduleBlockId) : undefined;
-    if (!block) return [];
-    const next = nextByReplacedId.get(block._id);
-    const followsSection =
-      next !== undefined &&
-      !shift.timesOverridden &&
-      shift.startsAt === block.startsAt &&
-      shift.endsAt === block.endsAt &&
-      (next.startsAt !== block.startsAt || next.endsAt !== block.endsAt);
-    return [{ shift, next, followsSection }];
-  });
-  const shiftTimesMove = moves.some((move) => move.followsSection);
+  const shiftTimesMove = moves.some((move) => move.times);
   const previousNeighborEventIds = shiftTimesMove
     ? await crewCostNeighborEventIds(ctx, eventId)
     : undefined;
 
   const sectionIdByShiftId = new Map(shifts.map((shift) => [shift._id, shift.scheduleBlockId]));
-  for (const { shift, next, followsSection } of moves) {
-    sectionIdByShiftId.set(shift._id, next?._id);
+  for (const { shift, nextIndex, times } of moves) {
+    const nextId = nextIndex === undefined ? undefined : inserted[nextIndex]!._id;
+    sectionIdByShiftId.set(shift._id, nextId);
     await ctx.db.patch(shift._id, {
-      scheduleBlockId: next?._id,
-      ...(next && followsSection
-        ? {
-            startsAt: next.startsAt,
-            endsAt: next.endsAt,
-            hours: hoursBetween(next.startsAt, next.endsAt),
-            callTime:
-              shift.callTime === undefined
-                ? undefined
-                : shift.callTime + (next.startsAt - shift.startsAt),
-          }
-        : {}),
+      scheduleBlockId: nextId,
+      ...(times ? { ...times, hours: hoursBetween(times.startsAt, times.endsAt) } : {}),
       updatedAt: now,
     });
   }
@@ -501,7 +550,7 @@ export async function replaceScheduleBlocksFromTemplates(
     const sectionId = sectionIdByShiftId.get(shift._id);
     return isShiftFilled(shift) && !(sectionId && sectionIds.has(sectionId));
   }).length;
-  return { unplacedCrewCount };
+  return { unplacedCrewCount, crewTimeChanges };
 }
 
 /** An occurrence's positions, failing loudly past the cap rather than missing some. */
@@ -584,7 +633,7 @@ export async function applyPositionTemplates(
     slots.map((slot) => ({
       _id: slot._id,
       templateKey: slot.templateKey,
-      label: slot.label,
+      label: positionTemplateLabel(slot),
       locked: lockedIds.has(slot._id),
     })),
     templates,

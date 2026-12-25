@@ -1,11 +1,13 @@
+import { paymentProofRejectedFrame } from "@arbor/format";
 import {
-  BodyCopy,
   CtaButton,
   DataCard,
   DetailRow,
   EmailLayout,
   EmailSignOff,
   EventDetailsSection,
+  FrameCopy,
+  MessageLines,
 } from "./_components/email-layout";
 import type { PaymentProofRejectedEmailProps } from "../src/types";
 
@@ -18,26 +20,21 @@ export function PaymentProofRejectedEmail({
   note,
   portalUrl,
 }: PaymentProofRejectedEmailProps) {
-  const greeting = recipientName ? `Hi ${recipientName},` : "Hi!";
+  const frame = paymentProofRejectedFrame({ recipientName, invoiceNumber });
 
   return (
     <EmailLayout
       preview={`Payment proof needs attention: ${eventTitle}`}
       heading="Payment proof needs attention"
     >
-      <BodyCopy>{greeting}</BodyCopy>
-      <BodyCopy>
-        We couldn&apos;t accept the payment proof submitted for invoice{" "}
-        <strong>{invoiceNumber}</strong>. Please review the note below and submit again from the
-        portal.
-      </BodyCopy>
+      <FrameCopy paragraphs={[frame.greeting, ...frame.above]} />
       <EventDetailsSection
         eventTitle={eventTitle}
         venueName={venueName}
         dateRangeLabel={dateRangeLabel}
       />
       <DataCard title="What we need">
-        <DetailRow label="Note" value={note} />
+        <DetailRow label="Note" value={<MessageLines text={note} />} />
       </DataCard>
       <CtaButton href={portalUrl} label="Resubmit proof" />
       <EmailSignOff />

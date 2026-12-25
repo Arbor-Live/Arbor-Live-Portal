@@ -233,7 +233,7 @@ export function ChannelInspector({
           {port.edited.includes("color") ? (
             <button
               type="button"
-              className="text-xs text-primary hover:underline"
+              className="text-xs text-link hover:underline"
               onClick={() => apply({ type: "setColor", key, color: null })}
             >
               Use the group colour

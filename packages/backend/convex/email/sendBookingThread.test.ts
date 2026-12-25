@@ -331,7 +331,7 @@ describe("sendQueuedEmail for a staff reply", () => {
       replyTo: ["alreq-aaaaaaa@arbor.st"],
       attachments: [expect.objectContaining({ filename: "ALINV-BBBBBBB.pdf" })],
     });
-    expect(send!.payload.html).toContain("<span>Quote attached.</span><span><br/>Thanks!</span>");
+    expect(send!.payload.html).toContain("Quote attached.<br/>Thanks!");
     const outbound = await t.run(async (ctx) => ctx.db.query("emailMessages").collect());
     expect(outbound.map((m) => [m.direction, m.fromName, m.attachments])).toEqual([
       ["outbound", "Jamie Park at Arbor Live", [{ filename: "ALINV-BBBBBBB.pdf" }]],

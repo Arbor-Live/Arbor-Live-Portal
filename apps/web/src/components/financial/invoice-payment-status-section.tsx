@@ -3,12 +3,12 @@
 import { useMutation, useQuery } from "convex/react";
 import { useRef, useState } from "react";
 import { api, type Id } from "@/lib/convex-api";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { getConvexErrorMessage } from "@/lib/convex-error";
@@ -305,19 +305,21 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
             <p className="text-muted-foreground">
               The client will be able to submit new payment proof from their portal.
             </p>
-            <div className="space-y-1">
-              <Label htmlFor="invoice-invalidate-proof-note">Reason (the client sees this)</Label>
-              <Textarea
-                id="invoice-invalidate-proof-note"
-                className="min-h-24"
-                value={invalidateNote}
-                onChange={(event) => setInvalidateNote(event.target.value)}
-                placeholder="Reason for invalidation (required)"
-              />
+            <EmailMessageField
+              key={details.submission.id}
+              id="invoice-invalidate-proof-note"
+              label="Reason (the client sees this)"
+              className="min-h-24"
+              value={invalidateNote}
+              onChange={setInvalidateNote}
+              placeholder="Reason for invalidation (required)"
+              source={{ kind: "payment_proof_rejection", submissionId: details.submission.id }}
+              sending={busy}
+            >
               {!invalidateNote.trim() ? (
                 <p className="text-xs text-muted-foreground">A reason is required.</p>
               ) : null}
-            </div>
+            </EmailMessageField>
             <div className="flex gap-2">
               <Button
                 type="button"

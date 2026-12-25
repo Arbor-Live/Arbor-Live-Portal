@@ -6,6 +6,7 @@ import {
   EmailLayout,
   EmailSignOff,
   EventDetailsSection,
+  MessageLines,
 } from "./_components/email-layout";
 import type { QuoteChangesRequestedEmailProps } from "../src/types";
 import { quoteChangesRequestedPreviewProps } from "./_preview-props";
@@ -48,7 +49,7 @@ export function QuoteChangesRequestedEmail({
         dateRangeLabel={dateRangeLabel}
       />
       <DataCard title="Requested changes">
-        <DetailRow label="Note" value={changeNote} />
+        <DetailRow label="Note" value={<MessageLines text={changeNote} />} />
       </DataCard>
       <CtaButton href={invoiceUrl} label="Open invoice" />
       <EmailSignOff />

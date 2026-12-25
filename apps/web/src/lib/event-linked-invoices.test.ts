@@ -3,6 +3,7 @@ import {
   addLinkedInvoice,
   bookingChoice,
   bookingQuoteStart,
+  linkedInvoicesBilling,
   makePrimaryInvoice,
   removeLinkedInvoice,
 } from "@/lib/event-linked-invoices";
@@ -140,5 +141,24 @@ describe("how a booking with no live invoice gets its quote", () => {
   it("counts a day still on the void invoice as unbilled, and offers nothing when every day is billed elsewhere", () => {
     expect(bookingQuoteStart([day({ invoiceId: "void-1" })], "void-1")).toEqual({ kind: "create", eventId: "day-1" });
     expect(bookingQuoteStart([day({ invoiceId: "other" })], "void-1")).toBeNull();
+  });
+});
+
+describe("what an event's invoices bill together", () => {
+  const quote = { status: "finalized", totalUsd: 1000, artistsSubtotalUsd: 300, externalRentalsSubtotalUsd: 50 };
+
+  it("adds up every invoice, with the part that passes through to artists and rentals", () => {
+    expect(linkedInvoicesBilling([quote, { ...quote, status: "draft", totalUsd: 200 }])).toEqual({
+      totalUsd: 1200,
+      passThroughUsd: 700,
+    });
+  });
+
+  it("leaves out a void invoice, primary or extra", () => {
+    expect(linkedInvoicesBilling([{ ...quote, status: "void" }])).toEqual({ totalUsd: 0, passThroughUsd: 0 });
+    expect(linkedInvoicesBilling([{ ...quote, status: "void" }, quote])).toEqual({
+      totalUsd: 1000,
+      passThroughUsd: 350,
+    });
   });
 });

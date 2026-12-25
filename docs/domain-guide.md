@@ -44,6 +44,18 @@ canonical description of the domain itself.
   already shows every Arbor user, and the crew by section (names and roles
   only). The staff form moves under a collapsed "Event details". Editors, hash
   events and cancelled events are unchanged; trainees are never listed.
+- People who can't edit an event don't receive its money or private notes:
+  `events.get` and `eventSeries.get` send them only the fields listed in
+  `lib/eventViewer.ts` (no pay rates, shift notes, costs, budgets, expense
+  reports or invoice summaries). Add a field there when a crew screen needs it.
+  A group (series or booking) is open in full to anyone who can edit one of its
+  days; everyone else sees it read-only, without the Budget tab. `invoices.get`
+  answers only for people who can edit an event the invoice bills, and
+  `invoices.listManagers` sends pay rates only to admins and Operations, who are
+  also the only ones who can save a quote from the editor. Shift notes are
+  printed on the event brief, which any Arbor member can open. A crew
+  member's availability note ("Note for the scheduler") reaches people who can't
+  edit the event only once its writer is on a shift.
 - Staff-only functionality is guarded by `requireArborInternalContext`; band
   portal surfaces (linked events, media albums, payout status) use
   `requireBandContext` plus `lib/eventBandAccess.ts`.
@@ -471,8 +483,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
     **Ready to send**, since the artist signed another amount). Paid payouts
     never change.
   - **Invoice link** — an artist line tied to a day opens the position it
-    stands for (`invoiceLineItems.needId`), and filling that position fills the
-    line: an internal act sets its `organizationId`, an outside act clears it
+    stands for (`invoiceLineItems.needId`). A line naming a platform act opens
+    an unnamed position with the act booked on it; any other line gives the
+    position its label. Older positions can be named after an act: that name
+    goes when the act leaves (`dropActNameLabel`), and reads as unnamed while
+    the act is elsewhere on the bill (`positionOwnLabel`). Filling a position
+    fills its line: an internal act sets its `organizationId`, an outside act clears it
     and takes the line's label. Dropping the line leaves the position on the
     bill (the quote stops pricing it); moving a line to another day takes its
     position along. One way only — positions never create lines.
@@ -578,7 +594,13 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   `crewTemplateSections.ts`). A guess can land crew on the nearest section of
   the same type after an ambiguous rename, or when one section is removed and
   another of its type is added in the same edit. A shift with no counterpart
-  stays on the day, unlinked. Crew template slots name their section by its
+  stays on the day, unlinked. An apply that moves
+  someone's times emails nobody, so staff see it first: `eventCrewTimes.ts`
+  lists the assigned shifts (trainees too) whose times would change, from the
+  same plan the apply carries out (`planSectionReplacement`), and the apply is
+  sent that list as `crewTimesShown`. If it would change any other times, it
+  writes nothing and answers with the current list
+  (`requireCrewTimesShown`), and the page asks again. Crew template slots name their section by its
   place in offset order, so saving or importing a Run of Show template moves
   them with their sections (`remapCrewSlots`, same guesses); a slot whose
   section was removed with no stand-in is taken off the crew template, and the
@@ -848,7 +870,8 @@ Update `YEARS` there when the Registrar publishes new dates.
    work in progress (or creating a draft quote + tentative event via
    `convertToEvent`) moves the request to `action_required`.
 3. Staff use **Send quote to client** (`markReadyForClientReview`) with a
-   required personal message. That marks the quote sent, emails
+   required personal message, shown between the email's own words with a preview
+   (see `docs/resend-email.md`, "Text a person types"). That marks the quote sent, emails
    `booking_quote_ready` (PDF attached; Reply-To = the booking address, CC =
    `arborlive@stanford.edu` + the quote's manager), sets `clientReviewReadyAt`, and moves the
    request to `pending_client`. The draft starts with the default terms (see
@@ -909,10 +932,15 @@ Update `YEARS` there when the Registrar publishes new dates.
     is offered to staff for this, but opens nothing until the copy has marked
     the quote sent, and emails never carry it. It is refused, and not offered,
     while a client change request is open, since a bare link can't answer it.
-    It is also refused, before the confirm, for a never-sent quote with no
-    lines stored (`QUOTE_NO_LINES`): a quote just created from an event has
-    none until the editor saves them, and the client would keep the empty
-    version. The editor saves its typed lines first, then shares.
+  - **An empty quote is never sent.** A quote with no lines stored
+    (`QUOTE_NO_LINES`) is refused by Send, Send revised quote and Copy quote
+    link, since the client would keep the empty version. A quote just created
+    from an event has none until the editor saves them. The editor saves its
+    typed lines first, then sends or shares, so those count: until there is
+    one, its checklist says "Add at least one line" and Send is off, and the
+    revised-quote sheet says why it can't go out. A quote whose lines add up
+    to $0 (discounted or sponsored) sends as usual. Attaching the quote to an
+    email reply isn't a send and has no such check.
   - Read the state with `quoteSentAt` (`lib/quoteSendState.ts`), never the
     status field alone. Standalone quotes shared before sends were recorded
     have no `clientReviewReadyAt`; they count as sent when `finalized`,
@@ -970,7 +998,8 @@ Update `YEARS` there when the Registrar publishes new dates.
 - An event can link more than one invoice. `events.invoiceId` is the primary:
   it drives status, the pull list, the host, and payment reminders. Other
   invoices are rows in `eventInvoiceLinks` (max 12 per event). The event margin
-  and pipeline booked revenue add those invoices in. An invoice with no primary
+  and pipeline booked revenue add those invoices in, leaving out void ones: a
+  void invoice bills nothing. An invoice with no primary
   events still links back to events that list it as additional, and does not
   own their pull list. Extra invoices stay on the occurrence you edit; a series
   still shares one primary invoice. An event can carry extra invoices with no
@@ -1408,8 +1437,9 @@ Update `YEARS` there when the Registrar publishes new dates.
 - A self-hosted Immich instance stores event/band photo albums. Convex
   creates albums and upload share links (`immichEnsure.ts`,
   `lib/immichClient.ts`); access is scoped by event/band participation
-  (`lib/immichAccess.ts`). Marketing can browse/import from a library
-  (`marketingImmich*.ts`). Event album share URLs surface for crew/artist
+  (`lib/immichAccess.ts`), and a photo is recorded in an album only when it was
+  uploaded there or the person adding it can already see it. Marketing can
+  browse/import from a library (`marketingImmich*.ts`). Event album share URLs surface for crew/artist
   media UIs, public booking-request / quote feedback, and artist payout
   signature-request emails (`resolveEventAlbumShareUrl`). The post-event album
   reminder points internal recipients (lead/crew, who have dashboard accounts)

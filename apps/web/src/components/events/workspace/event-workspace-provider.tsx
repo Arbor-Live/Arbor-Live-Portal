@@ -11,11 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api, type Id } from "@/lib/convex-api";
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
+import { useApplyDaySetup, type ApplyDaySetupArgs } from "@/components/events/apply-day-setup-dialog";
+import { CrewTimeChanges, crewTimeWarning } from "@/components/events/crew-time-changes";
 import type { TimelineBlockDraft } from "@/components/events/event-timeline-scheduler";
 import type { UserSelectOption } from "@/components/users/user-select";
 import { assignableCrewSelectOptions } from "@/lib/user-select-description";
@@ -52,6 +54,7 @@ import {
   type SeriesEditScope,
 } from "@/lib/event-series";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { applyWithCrewTimes, type ConfirmCrewTimes } from "@/lib/crew-time-changes";
 import { notify } from "@/lib/notify";
 import type { SaveStatus } from "@/hooks/use-convex-form";
 import { useBeforeUnload } from "@/hooks/use-before-unload";
@@ -88,7 +91,7 @@ function shiftDraftFromRow(row: ShiftRow): ShiftDraft {
     personName: row.personName ?? "",
     startsAt: toLocalDateTimeInput(row.startsAt),
     endsAt: toLocalDateTimeInput(row.endsAt),
-    postedToExpense: row.postedToExpense,
+    postedToExpense: row.postedToExpense === true,
     notes: row.notes ?? "",
     timesOverridden: row.timesOverridden === true,
   };
@@ -101,6 +104,7 @@ function getBlockRef(block: TimelineBlockDraft) {
 
 function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTabId) {
   const router = useRouter();
+  const convex = useConvex();
   const { confirm } = useAppDialog();
   const shell = useSessionShell();
   const viewer = useSessionViewer();
@@ -123,7 +127,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const upsertShifts = useMutation(api.eventCrew.upsertShifts);
   const deleteUnassignedShifts = useMutation(api.eventCrew.deleteUnassignedShifts);
   const reattachOccurrence = useMutation(api.eventSeries.reattachOccurrence);
-  const applyDaySetupMutation = useMutation(api.eventSeries.applyDaySetup);
+  const applyDaySetup = useApplyDaySetup();
   const [applySetupOpen, setApplySetupOpen] = useState(false);
 
   const [draft, setDraft] = useState<EventDraft>(EMPTY_EVENT_DRAFT);
@@ -133,6 +137,9 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const [scheduleBaseline, setScheduleBaseline] = useState("");
   // State (not a ref) so effects in the hydrating render still see the old key.
   const [hydratedScheduleKey, setHydratedScheduleKey] = useState<string | null>(null);
+  // Whether the loaded schedule is an editor's. The read-only copy has no shift
+  // notes, so it is never saved, nor merged into an editor's copy.
+  const [scheduleLoadedToEdit, setScheduleLoadedToEdit] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   // `fields` outlives `resolve` so the list stays put while the dialog closes.
@@ -150,6 +157,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   // every booking, or takes over the section. Nothing in the draft survives that,
   // so the flip reloads the schedule rather than trying to merge it.
   const scheduleKey = eventData?.event ? `${eventData.event._id}:${hydrationToken}:${isHash}` : null;
+  const canEdit = eventData?.canEdit ?? false;
 
   const linkedInvoiceIdForLookup = (draft.invoiceId || eventData?.event.invoiceId) as
     | Id<"invoices">
@@ -158,7 +166,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   // Loaded on every tab: the global save bar resolves the primary host from it.
   const linkedInvoiceDetail = useQuery(
     api.invoices.get,
-    linkedInvoiceIdForLookup ? { id: linkedInvoiceIdForLookup } : "skip",
+    canEdit && linkedInvoiceIdForLookup ? { id: linkedInvoiceIdForLookup } : "skip",
   );
   const linkedInvoice = linkedInvoiceDetail?.invoice ?? null;
 
@@ -186,7 +194,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   }, [eventData, hydrationToken]);
 
   useEffect(() => {
-    if (!eventData?.event || hydratedScheduleKey === scheduleKey || saveStatus === "saving") return;
+    if (!eventData?.event || saveStatus === "saving") return;
+    if (hydratedScheduleKey === scheduleKey && (scheduleLoadedToEdit || !canEdit)) return;
     const nextBlocks = sortScheduleBlocksByTime(eventData.blocks.map((row) => blockDraftFromRow(row)));
     const nextShifts = applyShiftTimesOverrideFlags(eventData.shifts.map(shiftDraftFromRow), nextBlocks);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time hydration per schedule key
@@ -194,7 +203,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setShifts(nextShifts);
     setScheduleBaseline(JSON.stringify({ blocks: nextBlocks, shifts: nextShifts }));
     setHydratedScheduleKey(scheduleKey);
-  }, [eventData, scheduleKey, hydratedScheduleKey, saveStatus]);
+    setScheduleLoadedToEdit(canEdit);
+  }, [eventData, canEdit, scheduleKey, hydratedScheduleKey, scheduleLoadedToEdit, saveStatus]);
 
   useEffect(() => {
     if (!eventData?.event || !baseline || hydratedEventIdRef.current !== eventData.event._id) return;
@@ -221,7 +231,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   useEffect(() => {
     // Only rebase a draft hydrated for this event: in the render that hydrates,
     // `blocks` still holds the previous (or empty) draft.
-    if (!eventData?.event || hydratedScheduleKey !== scheduleKey) return;
+    if (!eventData?.event || hydratedScheduleKey !== scheduleKey || scheduleLoadedToEdit !== canEdit) return;
     // Act soundcheck/set blocks change on the server too (another editor, or a
     // platform act taking over a lineup position); merge those in without
     // overwriting this user's unsaved Run of Show edits.
@@ -241,10 +251,10 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setBlocks(merged.state.blocks);
     setShifts(merged.state.shifts);
     setScheduleBaseline(JSON.stringify(merged.baseline));
-  }, [eventData, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
+  }, [eventData, canEdit, scheduleLoadedToEdit, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
 
   useEffect(() => {
-    if (!eventData?.event || hydratedScheduleKey !== scheduleKey) return;
+    if (!eventData?.event || hydratedScheduleKey !== scheduleKey || scheduleLoadedToEdit !== canEdit) return;
     // Trainees are assigned from this page (or Crew applications), and a hash's
     // schedule from Hashing, by mutations that write straight to the server. Pull
     // them into the draft, or the next schedule save would undo them or be refused.
@@ -269,7 +279,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setBlocks(merged.state.blocks);
     setShifts(merged.state.shifts);
     setScheduleBaseline(JSON.stringify(merged.baseline));
-  }, [eventData, isHash, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
+  }, [eventData, canEdit, scheduleLoadedToEdit, isHash, hydratedScheduleKey, scheduleKey, scheduleBaseline, saveStatus, blocks, shifts]);
 
   const updateDraft = useCallback((patch: Partial<EventDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -320,7 +330,6 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     : draft.hostGroupId;
 
   const seriesMeta = eventData?.series ?? null;
-  const canEdit = eventData?.canEdit ?? false;
   const readOnly = eventData !== undefined && !canEdit;
   // Crew who can't edit get their own shift first; a hash's crew work from its runner.
   const askedForMyShift =
@@ -542,14 +551,10 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
    * Apply this day's setup (Run of Show sections, open crew slots, positions,
    * pull list) to the other days of its group, through the group template.
    */
-  async function applySetupToOtherDays(args: {
-    scope: "all" | "future";
-    schedule: boolean;
-    positions: boolean;
-    pullList: boolean;
-  }) {
+  async function applySetupToOtherDays(args: ApplyDaySetupArgs, confirmTimes: ConfirmCrewTimes) {
     try {
-      const result = await applyDaySetupMutation({ eventId, ...args });
+      const result = await applyDaySetup(eventId, args, confirmTimes);
+      if (!result) return false;
       const count = result.updatedCount;
       const kind = eventGroupKind(seriesMeta);
       const applied = `Applied this day's setup to ${count} other ${groupDayNoun(kind, count !== 1)}.`;
@@ -566,18 +571,36 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   async function resetToSeries() {
     if (readOnly) return;
     const multiDay = eventGroupKind(seriesMeta) === "multi_day";
-    const shouldReset = await confirm({
-      title: multiDay
-        ? "Reset this day to the booking template?"
-        : "Reset this occurrence to the series template?",
-      description: multiDay
-        ? "This restores the shared details, Run of Show sections, open crew slots and open positions from the booking template, and clears the detached state. Times, assigned crew and booked acts are kept."
-        : "This restores overview fields, times, schedule blocks, and unassigned crew shifts, and clears the detached state. Assigned crew shifts are kept.",
-      confirmLabel: "Reset",
-    });
-    if (!shouldReset) return;
+    const resets = multiDay
+      ? "This restores the shared details, Run of Show sections, open crew slots and open positions from the booking template, and clears the detached state. The day's times, assigned crew and booked acts are kept."
+      : "This restores overview fields, times, schedule blocks, and unassigned crew shifts, and clears the detached state. Assigned crew shifts are kept.";
     try {
-      await reattachOccurrence({ eventId });
+      const reset = await applyWithCrewTimes({
+        alwaysAsk: true,
+        preview: () => convex.query(api.eventCrewTimes.forReset, { eventId }),
+        confirm: (changes, stale) => {
+          const warning = changes.length > 0 || stale ? crewTimeWarning(changes, stale) : null;
+          return confirm({
+            title: multiDay
+              ? "Reset this day to the booking template?"
+              : "Reset this occurrence to the series template?",
+            description: resets,
+            details: warning ? (
+              <>
+                <p>
+                  <span className="font-medium">{warning.statement}</span> {warning.description}
+                </p>
+                <CrewTimeChanges changes={changes} />
+              </>
+            ) : undefined,
+            confirmLabel: "Reset",
+          });
+        },
+        apply: async (crewTimesShown) => ({
+          eventId: await reattachOccurrence({ eventId, crewTimesShown }),
+        }),
+      });
+      if (!reset) return;
       // Re-hydrate local form state from the restored occurrence.
       setHydrationToken((token) => token + 1);
       notify.success(multiDay ? "Day reset to the booking template." : "Occurrence reset to series template.");

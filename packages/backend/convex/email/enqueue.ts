@@ -41,7 +41,7 @@ type EnqueueEmailBase = {
   inAppTitle?: string;
 };
 
-type EnqueueEmailArgs = EnqueueEmailBase &
+export type EnqueueEmailArgs = EnqueueEmailBase &
   (
     | { subject: string; replyTo?: string[]; booking?: undefined }
     | {

@@ -13,7 +13,7 @@ export function MediaAlbumLink({ albumName, albumUrl }: MediaAlbumLinkProps) {
       href={albumUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
+      className="inline-flex items-center gap-1.5 text-sm text-link underline-offset-4 hover:underline"
     >
       <span>{albumName ? `Open “${albumName}” in Immich` : "Open album in Immich"}</span>
       <ArrowSquareOutIcon className="size-3.5" aria-hidden />

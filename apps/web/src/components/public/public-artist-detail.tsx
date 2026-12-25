@@ -24,7 +24,7 @@ export function PublicArtistDetail({ slug }: { slug: string }) {
         <p className="mt-2 text-sm text-muted-foreground">
           This profile may be private or no longer available.
         </p>
-        <Link href="/artists" className="mt-6 inline-block text-sm font-medium text-primary hover:underline">
+        <Link href="/artists" className="mt-6 inline-block text-sm font-medium text-link hover:underline">
           Back to artists
         </Link>
       </div>

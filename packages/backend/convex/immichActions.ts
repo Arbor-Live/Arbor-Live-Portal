@@ -12,6 +12,7 @@ import {
   immichAlbumExists,
   isImmichConfigured,
   listImmichAlbumAssets,
+  listImmichAlbumIdsWithAsset,
 } from "./lib/immichClient";
 import { albumLinkResultValidator } from "./lib/immichValidators";
 
@@ -334,7 +335,7 @@ export const backfillArtistAlbumMirror = internalAction({
       // Resolve the event's artist albums once per event, not per asset: each
       // ensure is an Immich GET/POST, so doing it inside the asset loop turned
       // one event into (assets × artists) Immich calls.
-      const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
+      const artists = await resolveEventArtistAlbums(ctx, eventId);
 
       let isDone = false;
       while (!isDone) {
@@ -352,9 +353,9 @@ export const backfillArtistAlbumMirror = internalAction({
         });
 
         for (const asset of assetsPage.assets) {
-          const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, asset);
+          const failed = await mirrorAssetIntoAlbums(ctx, artists.albums, asset);
           assetsMirrored += 1;
-          failedArtistMirrors += failed;
+          failedArtistMirrors += artists.failed + failed;
         }
 
         // Check the cap at page boundaries, never mid-page: the resume cursor
@@ -397,27 +398,37 @@ export const backfillArtistAlbumMirror = internalAction({
 /**
  * Each linked artist album for an event, with the album created/verified once.
  * Shared by the backfill and the per-upload mirror so an event's assets reuse
- * one round of album resolution.
+ * one round of album resolution. An artist whose album can't be resolved is
+ * counted in `failed`, so they don't hold up the rest of the lineup.
  */
 async function resolveEventArtistAlbums(
   ctx: ActionCtx,
   eventId: Id<"events">,
-): Promise<Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }>> {
+): Promise<{
+  albums: Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }>;
+  failed: number;
+}> {
   const artists: Array<{ organizationId: string; displayName: string }> = await ctx.runQuery(
     internal.immichDb.listEventArtistOrgsInternal,
     { eventId },
   );
   const albums: Array<{ albumLinkId: Id<"immichAlbumLinks">; immichAlbumId: string }> = [];
+  let failed = 0;
   for (const artist of artists) {
-    const album = await ensureAlbumCore(ctx, {
-      entityType: "band",
-      entityId: artist.organizationId,
-      albumName: `Band: ${artist.displayName}`,
-      description: `Arbor Live Portal band album for ${artist.displayName}`,
-    });
-    albums.push({ albumLinkId: album.albumLinkId, immichAlbumId: album.immichAlbumId });
+    try {
+      const album = await ensureAlbumCore(ctx, {
+        entityType: "band",
+        entityId: artist.organizationId,
+        albumName: `Band: ${artist.displayName}`,
+        description: `Arbor Live Portal band album for ${artist.displayName}`,
+      });
+      albums.push({ albumLinkId: album.albumLinkId, immichAlbumId: album.immichAlbumId });
+    } catch (error) {
+      failed += 1;
+      console.error(`Failed to open the album of artist ${artist.organizationId}`, error);
+    }
   }
-  return albums;
+  return { albums, failed };
 }
 
 /**
@@ -453,45 +464,82 @@ async function mirrorAssetIntoAlbums(
   return failed;
 }
 
+/** Waits between tries when Immich can't be reached; scheduled actions don't retry themselves. */
+const IMMICH_RETRY_DELAYS_MS = [5_000, 60_000, 10 * 60_000];
+
+/**
+ * Record an asset in its album and mirror it to the lineup's artist albums.
+ *
+ * Uploading through an album's share link makes Immich put the file in that
+ * album itself, before it answers the browser, and it does the same when the
+ * file is one it already has. So an asset missing from the album was not
+ * uploaded to it, and is ignored unless the caller could already see it.
+ */
 export const addUploadedAssetToAlbum = internalAction({
   args: {
     albumLinkId: v.id("immichAlbumLinks"),
     immichAssetId: v.string(),
     originalFileName: v.string(),
     type: v.union(v.literal("IMAGE"), v.literal("VIDEO")),
+    /** Immich albums the caller can open that should hold it, or "any" (`albumsShowingAsset`). */
+    callerSeesItIn: v.optional(v.union(v.literal("any"), v.array(v.string()))),
+    attempt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<null> => {
     const link = await ctx.runQuery(internal.immichDb.getAlbumLinkByIdInternal, {
       albumLinkId: args.albumLinkId,
     });
     if (!link) throw new Error("Album link not found.");
-    await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
-    await ctx.runMutation(internal.immichDb.recordAssetInternal, {
-      albumLinkId: args.albumLinkId,
-      immichAssetId: args.immichAssetId,
-      originalFileName: args.originalFileName,
-      type: args.type,
-    });
-
-    // Mirror before the event-album resync: syncAlbumAssets can fail on an
-    // Immich hiccup, and scheduled actions are not retried, so mirroring first
-    // keeps the artist albums in step with the asset we just recorded.
-    if (link.entityType === "event") {
-      const eventId = link.entityId as Id<"events">;
-      const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
-      const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, {
+    try {
+      const seenIn = args.callerSeesItIn ?? [];
+      const heldBy =
+        seenIn === "any" ? [] : await listImmichAlbumIdsWithAsset(args.immichAssetId);
+      if (!heldBy.includes(link.immichAlbumId)) {
+        if (seenIn !== "any" && !seenIn.some((albumId) => heldBy.includes(albumId))) {
+          console.error(
+            `Ignored asset ${args.immichAssetId} for album ${args.albumLinkId}: Immich does not have it in that album.`,
+          );
+          return null;
+        }
+        await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
+      }
+      await ctx.runMutation(internal.immichDb.recordAssetInternal, {
+        albumLinkId: args.albumLinkId,
         immichAssetId: args.immichAssetId,
         originalFileName: args.originalFileName,
         type: args.type,
       });
-      if (failed > 0) {
-        // No retry here (scheduled actions aren't retried) — surface it so a
-        // stuck artist album is visible rather than a silent success.
-        console.error(
-          `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`,
-        );
+
+      // Mirror before the event-album resync: syncAlbumAssets can fail on an
+      // Immich hiccup and isn't retried, so mirroring first keeps the artist
+      // albums in step with the asset we just recorded.
+      if (link.entityType === "event") {
+        const eventId = link.entityId as Id<"events">;
+        const artists = await resolveEventArtistAlbums(ctx, eventId);
+        const failedMirrors = await mirrorAssetIntoAlbums(ctx, artists.albums, {
+          immichAssetId: args.immichAssetId,
+          originalFileName: args.originalFileName,
+          type: args.type,
+        });
+        const failed = artists.failed + failedMirrors;
+        if (failed > 0) {
+          const message = `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`;
+          if ((args.attempt ?? 0) < IMMICH_RETRY_DELAYS_MS.length) throw new Error(message);
+          // Out of retries: the event album still gets its resync below.
+          console.error(message);
+        }
       }
+    } catch (error) {
+      // Every step above can run again, so start over rather than track progress.
+      const attempt = args.attempt ?? 0;
+      const retryDelay = IMMICH_RETRY_DELAYS_MS[attempt];
+      if (retryDelay === undefined) throw error;
+      await ctx.scheduler.runAfter(retryDelay, internal.immichActions.addUploadedAssetToAlbum, {
+        ...args,
+        attempt: attempt + 1,
+      });
+      return null;
     }
 
     await ctx.runAction(internal.immichActions.syncAlbumAssets, {

@@ -5,6 +5,7 @@ import {
   DetailRow,
   EmailLayout,
   EmailSignOff,
+  MessageLines,
 } from "./_components/email-layout";
 import type { DamageReportAdminEmailProps } from "../src/types";
 
@@ -32,7 +33,7 @@ export function DamageReportAdminEmail({
         <DetailRow label="Operability" value={operabilityLabel} />
         <DetailRow label="Scope" value={scopeLabel} />
         {eventTitle ? <DetailRow label="Event" value={eventTitle} /> : null}
-        {notes ? <DetailRow label="Notes" value={notes} /> : null}
+        {notes ? <DetailRow label="Notes" value={<MessageLines text={notes} />} /> : null}
       </DataCard>
       <CtaButton href={reportUrl} label="Open damage queue" />
       <EmailSignOff />

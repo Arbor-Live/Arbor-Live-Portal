@@ -50,7 +50,7 @@ function ArtifactAttachment({ artifact }: { artifact: Artifact }) {
   return (
     <StoredAssetLink
       storedValue={storedValue}
-      className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+      className="inline-flex items-center gap-1 text-xs text-link hover:underline"
     >
       <PaperclipIcon className="size-3.5" />
       View attachment
