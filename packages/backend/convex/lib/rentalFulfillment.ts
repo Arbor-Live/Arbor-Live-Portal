@@ -324,6 +324,9 @@ export async function syncPullListProgressFromUnits(
     const quantityCheckedOut = lineUnits.filter((unit) =>
       isActiveRentedOutbound(unit.outboundStatus),
     ).length;
+    if (line.quantityPulled === quantityPulled && line.quantityCheckedOut === quantityCheckedOut) {
+      continue;
+    }
     await ctx.db.patch(line._id, {
       quantityPulled,
       quantityCheckedOut,

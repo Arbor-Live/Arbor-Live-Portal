@@ -179,10 +179,6 @@ export function RentalFulfillmentSheet({
     api.eventRentalFulfillment.getReturnWorkspace,
     open && direction === "return" ? { eventId } : "skip",
   );
-  const pickHints = useQuery(
-    api.eventRentalFulfillment.getOutboundPickHints,
-    open && direction === "outbound" && outbound?.status === "in_progress" ? { eventId } : "skip",
-  );
 
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -192,7 +188,7 @@ export function RentalFulfillmentSheet({
   const [completeWarning, setCompleteWarning] = useState<string | null>(null);
   const [listFilter, setListFilter] = useState<ListFilter>("remaining");
   const [phase, setPhase] = useState<Phase>("pack");
-  const [replacingUnit, setReplacingUnit] = useState<OutboundUnit | null>(null);
+  const [replaceTarget, setReplacingUnit] = useState<OutboundUnit | null>(null);
 
   const rented = useQuery(
     api.eventRentalFulfillment.listRentedEquipment,
@@ -209,6 +205,16 @@ export function RentalFulfillmentSheet({
   const outboundUnits = useMemo(
     () => (outbound?.units ?? []) as OutboundUnit[],
     [outbound?.units],
+  );
+  const hintTypeKey = useMemo(
+    () => [...new Set(outboundUnits.map((unit) => unit.typeId).filter(Boolean))].sort().join(","),
+    [outboundUnits],
+  );
+  const pickHints = useQuery(
+    api.eventRentalFulfillment.getOutboundPickHints,
+    open && direction === "outbound" && outbound?.status === "in_progress" && hintTypeKey
+      ? { typeIds: hintTypeKey.split(",") as Id<"inventoryTypes">[] }
+      : "skip",
   );
   const returnUnits = useMemo(
     () => (returnWs?.units ?? []) as ReturnUnit[],
@@ -234,6 +240,14 @@ export function RentalFulfillmentSheet({
   const missingCount = useMemo(
     () => returnUnits.filter((unit) => unit.returnStatus === "missing").length,
     [returnUnits],
+  );
+
+  const replacingUnit = useMemo(
+    () =>
+      replaceTarget && pendingOutbound.some((unit) => unit._id === replaceTarget._id)
+        ? replaceTarget
+        : null,
+    [replaceTarget, pendingOutbound],
   );
 
   const pendingCount = direction === "outbound" ? pendingOutbound.length : pendingReturn.length;
@@ -265,7 +279,8 @@ export function RentalFulfillmentSheet({
   const showCompletedReturn = direction === "return" && returnWs?.status === "completed";
   const isExceptions = phase === "exceptions" && inProgress && pendingCount > 0;
   const canLateAdd = showCompletedOutbound && !summary?.returnCompleted;
-  const canLateCheckIn = showCompletedReturn && (returnWs?.missingUnits.length ?? 0) > 0;
+  const canLateCheckIn =
+    showCompletedReturn && Boolean(returnWs?.missingUnits.some((missing) => !missing.retired));
 
   const visibleOutbound = useMemo(() => {
     if (listFilter === "remaining" || isExceptions) return pendingOutbound;
@@ -280,8 +295,8 @@ export function RentalFulfillmentSheet({
   }, [listFilter, isExceptions, pendingReturn, doneReturn, returnUnits]);
 
   const outboundSections = useMemo(
-    () => buildOutboundSections(visibleOutbound, pickHints),
-    [visibleOutbound, pickHints],
+    () => buildOutboundSections(visibleOutbound, pickHints, outboundUnits),
+    [visibleOutbound, pickHints, outboundUnits],
   );
 
   function resetUiState() {
@@ -389,6 +404,7 @@ export function RentalFulfillmentSheet({
   }
 
   async function handleComplete() {
+    setReplacingUnit(null);
     setBusy(true);
     setLocalError(null);
     setCompleteWarning(null);
@@ -467,6 +483,7 @@ export function RentalFulfillmentSheet({
   }
 
   async function resolveAllRemaining() {
+    setReplacingUnit(null);
     setBusy(true);
     setLocalError(null);
     try {
@@ -679,6 +696,7 @@ export function RentalFulfillmentSheet({
 
                   {inProgress || canLateAdd || canLateCheckIn ? (
                     <AssetScanner
+                      key={inProgress ? "pack" : canLateAdd ? "late-add" : "late-check-in"}
                       onSubmit={handleScan}
                       disabled={busy}
                       autoFocus
@@ -1022,9 +1040,31 @@ export function RentalFulfillmentSheet({
                       <h3 className="text-sm font-medium">Rented equipment</h3>
                       <ul className="space-y-1 text-sm">
                         {(rented ?? []).map((unit) => (
-                          <li key={unit._id}>
-                            {unit.label}
-                            {unit.assetId ? ` · ${unit.assetId}` : " · no tag"}
+                          <li key={unit._id} className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 truncate">
+                              {unit.label}
+                              {unit.assetId ? ` · ${unit.assetId}` : " · no tag"}
+                              {unit.pullListItemId ? null : (
+                                <span className="ml-2 rounded-full bg-status-amber-500/15 px-2 py-0.5 text-2xs font-medium text-status-amber-800 dark:text-status-amber-200">
+                                  Extra
+                                </span>
+                              )}
+                            </span>
+                            {canLateAdd && !unit.pullListItemId ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() =>
+                                  void undoOutboundUnit({ unitId: unit._id }).catch((err) =>
+                                    setLocalError(getConvexErrorMessage(err)),
+                                  )
+                                }
+                              >
+                                Undo
+                              </Button>
+                            ) : null}
                           </li>
                         ))}
                       </ul>

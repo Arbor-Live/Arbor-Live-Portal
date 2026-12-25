@@ -87,7 +87,7 @@ async function seed() {
       });
     await mkLine(micType, "SM58", 2, 0);
     await mkLine(standType, "Mic stand", 1, 1);
-    return { eventId, micType, mic1, mic2, stand1, extra };
+    return { eventId, micType, standType, mic1, mic2, stand1, extra };
   });
   return { t, staff, ...seeded };
 }
@@ -145,17 +145,37 @@ describe("outbound scan", () => {
 
 describe("pick hints", () => {
   test("gives the usual shelf and candidate tags for each line", async () => {
-    const { staff, eventId, micType } = await startedDelivery();
-    const hints = await staff.query(api.eventRentalFulfillment.getOutboundPickHints, { eventId });
+    const { staff, micType, standType } = await startedDelivery();
+    const hints = await staff.query(api.eventRentalFulfillment.getOutboundPickHints, {
+      typeIds: [micType, standType],
+    });
     const mic = hints.find((hint) => hint.typeId === micType);
     expect(mic?.locationPath).toBe("Warehouse > Shelf A");
     expect(mic?.tags).toEqual(["1", "2"]);
-    const stand = hints.find((hint) => hint.typeId !== micType);
+    const stand = hints.find((hint) => hint.typeId === standType);
     expect(stand?.locationPath).toBeNull();
+    expect(stand?.tags).toEqual(["10"]);
   });
 });
 
 describe("leftovers", () => {
+  test("scanning an item already settled as sent without a tag fills that unit instead of doubling up", async () => {
+    const { staff, eventId } = await startedDelivery();
+    await staff.mutation(api.eventRentalFulfillment.resolveRemainingOutbound, {
+      eventId,
+      status: "no_tag",
+    });
+    const result = await staff.mutation(api.eventRentalFulfillment.scanOutboundAsset, {
+      eventId,
+      raw: "1",
+    });
+    expect(result.addedToRental).toBe(false);
+    expect(result.checkedOffCount).toBe(1);
+    const units = await workspaceUnits(staff, eventId);
+    expect(units).toHaveLength(3);
+    expect(units.filter((unit) => unit.assetId === "1")).toHaveLength(1);
+  });
+
   test("a delivery completes with nothing scanned once the rest is sent without scanning", async () => {
     const { staff, eventId, t } = await startedDelivery();
     await expect(
@@ -201,9 +221,29 @@ describe("leftovers", () => {
       outboundStatus: "replace",
       assetId: "2",
     });
+    const swapped = await staff.mutation(api.eventRentalFulfillment.replaceOutboundUnit, {
+      unitId: (await workspaceUnits(staff, eventId)).find((unit) => unit.label === "Mic stand")!._id,
+      raw: "99",
+    });
+    expect(swapped.assetId).toBe("99");
+    expect(
+      (await workspaceUnits(staff, eventId)).find((unit) => unit.assetId === "99")?.label,
+    ).toBe("SM57");
     const bare = units.find((unit) => unit._id === second!._id);
     expect(bare?.outboundStatus).toBe("replace");
     expect(bare?.assetId).toBeUndefined();
+  });
+
+  test("replace only applies to a unit that is still pending", async () => {
+    const { staff, eventId } = await startedDelivery();
+    await staff.mutation(api.eventRentalFulfillment.resolveRemainingOutbound, {
+      eventId,
+      status: "removed",
+    });
+    const unit = (await workspaceUnits(staff, eventId))[0]!;
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.replaceOutboundUnit, { unitId: unit._id }),
+    ).rejects.toThrow(/Undo this item first/);
   });
 
   test("replace refuses a substitute that is already packed", async () => {
@@ -411,6 +451,22 @@ describe("missing units", () => {
     ).toBeNull();
     const ws = await staff.query(api.eventRentalFulfillment.getReturnWorkspace, { eventId });
     expect(ws?.missingUnits[0]?.retired).toBe(true);
+  });
+
+  test("a unit retired as lost can't be scanned or marked back in", async () => {
+    const { staff, t, eventId, mic2, lost } = await returnedWithOneMissing();
+    await t.run((ctx) =>
+      ctx.db.patch(mic2, {
+        lifecycle: "retired",
+        retirement: { reason: "lost", retiredAt: Date.now(), retiredByUserId: "test" },
+      }),
+    );
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.lateCheckInReturnAsset, { eventId, raw: "2" }),
+    ).rejects.toThrow(/retired/);
+    await expect(
+      staff.mutation(api.eventRentalFulfillment.markMissingFound, { unitId: lost._id }),
+    ).rejects.toThrow(/retired/);
   });
 
   test("an item that wasn't missing has no chip", async () => {

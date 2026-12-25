@@ -47,12 +47,17 @@ describe("buildOutboundSections", () => {
   });
 
   it("lists candidate tags for pending lines, skipping tags already packed", () => {
-    const sections = buildOutboundSections(
-      [unit("u1", "SM58", mic), unit("u4", "SM58", mic, "scanned", "ALE-2")],
-      hints,
-    );
+    const all = [unit("u1", "SM58", mic), unit("u4", "SM58", mic, "scanned", "ALE-2")];
+    const sections = buildOutboundSections(all, hints);
     const pendingGroup = sections.find((section) => section.title === "Warehouse > Shelf B")!.groups[0]!;
     expect(pendingGroup.tags).toEqual(["ALE-1", "ALE-3"]);
+  });
+
+  it("skips packed tags even when only the pending lines are shown", () => {
+    const pending = unit("u1", "SM58", mic);
+    const packed = unit("u4", "SM58", mic, "scanned", "ALE-1");
+    const sections = buildOutboundSections([pending], hints, [pending, packed]);
+    expect(sections[0]!.groups[0]!.tags).toEqual(["ALE-2", "ALE-3"]);
   });
 
   it("drops section titles when nothing has a usual shelf", () => {

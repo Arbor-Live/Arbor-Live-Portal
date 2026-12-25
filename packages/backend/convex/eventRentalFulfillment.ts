@@ -366,7 +366,7 @@ export const getOutboundWorkspace = query({
 });
 
 export const getOutboundPickHints = query({
-  args: { eventId: v.id("events") },
+  args: { typeIds: v.array(v.id("inventoryTypes")) },
   returns: v.array(
     v.object({
       typeId: v.id("inventoryTypes"),
@@ -376,12 +376,7 @@ export const getOutboundPickHints = query({
   ),
   handler: async (ctx, args) => {
     await requireCrew(ctx);
-    await requireEvent(ctx, args.eventId);
-    const needs = await expandPullListNeeds(ctx, args.eventId);
-    return await listPickHints(
-      ctx,
-      needs.map((need) => need.typeId),
-    );
+    return await listPickHints(ctx, args.typeIds.slice(0, 100));
   },
 });
 
@@ -597,10 +592,25 @@ async function packOutboundFromScan(
         (unit) => unit.outboundStatus === "pending" && unit.typeId === item.typeId,
       );
 
+    // Mid-pack, a unit already settled as sent-without-tag or removed is the same
+    // physical item being scanned late, so it takes the scan instead of doubling up.
+    const settledMatch =
+      pendingMatch ??
+      (fulfillment.status === "in_progress"
+        ? units.find(
+            (unit) =>
+              unit.pullListItemId &&
+              unit.typeId === item.typeId &&
+              !unit.inventoryItemId &&
+              (unit.outboundStatus === "no_tag" || unit.outboundStatus === "removed"),
+          )
+        : undefined);
+
     const label = await typeLabel(ctx, item.typeId, item.assetId ?? "(no tag)");
 
-    if (pendingMatch) {
-      await ctx.db.patch(pendingMatch._id, {
+    if (settledMatch) {
+      const matched = settledMatch;
+      await ctx.db.patch(matched._id, {
         inventoryItemId: item._id,
         assetId: item.assetId,
         typeId: item.typeId,
@@ -609,9 +619,9 @@ async function packOutboundFromScan(
         updatedAt: now,
       });
       checkedOffCount += 1;
-      touchedUnitIds.push(pendingMatch._id);
+      touchedUnitIds.push(matched._id);
       units = units.map((unit) =>
-        unit._id === pendingMatch._id
+        unit._id === matched._id
           ? {
               ...unit,
               inventoryItemId: item._id,
@@ -762,8 +772,8 @@ export const replaceOutboundUnit = mutation({
       if (!fulfillment || fulfillment.direction !== "outbound" || fulfillment.status !== "in_progress") {
         appError("OUTBOUND_NOT_IN_PROGRESS", "Outbound fulfillment is not in progress.");
       }
-      if (unit.outboundStatus === "scanned") {
-        appError("OUTBOUND_SCANNED_IMMUTABLE", "Scanned units cannot be reassigned with a disposition.");
+      if (unit.outboundStatus !== "pending") {
+        appError("OUTBOUND_UNIT_NOT_PENDING", "Undo this item first to change what happened to it.");
       }
 
       const raw = args.raw?.trim();
@@ -790,10 +800,15 @@ export const replaceOutboundUnit = mutation({
         }
       }
 
+      // The line keeps its type so pull-list counts hold; the label names what actually went.
+      const label = substitute
+        ? await typeLabel(ctx, substitute.typeId, substitute.assetId ?? unit.label)
+        : unit.label;
       await ctx.db.patch(unit._id, {
         outboundStatus: "replace",
         inventoryItemId: substitute?._id,
         assetId: substitute?.assetId,
+        label,
         updatedAt: Date.now(),
       });
       await syncPullListProgressFromUnits(
@@ -1222,6 +1237,10 @@ export const markMissingFound = mutation({
       const unit = await ctx.db.get(args.unitId);
       if (!unit) appError("RENTAL_UNIT_NOT_FOUND", "Rental unit not found.");
       await requireMissingAfterReturn(ctx, unit);
+      const item = unit.inventoryItemId ? await ctx.db.get(unit.inventoryItemId) : null;
+      if (item?.lifecycle === "retired") {
+        appError("ASSET_RETIRED", `${unit.assetId ?? unit.label} was retired. Reinstate it in Inventory first.`);
+      }
       await ctx.db.patch(unit._id, { returnStatus: "manual", updatedAt: Date.now() });
       return null;
     });
@@ -1251,7 +1270,12 @@ export const lateCheckInReturnAsset = mutation({
 
       const root = await resolveInventoryItemByScan(ctx, args.raw);
       if (!root) unresolvedScanError(args.raw);
-      const bundle = await listItemWithDescendants(ctx, root._id);
+      if (root.lifecycle === "retired") {
+        appError("ASSET_RETIRED", `${root.assetId} was retired. Reinstate it in Inventory first.`);
+      }
+      const bundle = (await listItemWithDescendants(ctx, root._id)).filter(
+        (item) => item.lifecycle !== "retired",
+      );
       const units = (await listUnitsForFulfillment(ctx, outbound._id)).filter(
         (unit) => isActiveRentedOutbound(unit.outboundStatus) && unit.inventoryItemId,
       );
@@ -1302,10 +1326,18 @@ export const getMissingForItem = query({
     const rows = await ctx.db
       .query("eventRentalUnits")
       .withIndex("by_inventoryItemId", (q) => q.eq("inventoryItemId", args.inventoryItemId))
+      .order("desc")
       .take(50);
-    const latest = rows
-      .filter((unit) => isActiveRentedOutbound(unit.outboundStatus))
-      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    const rented = rows.filter((unit) => isActiveRentedOutbound(unit.outboundStatus));
+    const wentOutAt = new Map<Id<"eventRentalFulfillments">, number>();
+    for (const unit of rented) {
+      if (wentOutAt.has(unit.fulfillmentId)) continue;
+      const fulfillment = await ctx.db.get(unit.fulfillmentId);
+      wentOutAt.set(unit.fulfillmentId, fulfillment?.completedAt ?? fulfillment?.startedAt ?? 0);
+    }
+    const latest = rented.sort(
+      (a, b) => (wentOutAt.get(b.fulfillmentId) ?? 0) - (wentOutAt.get(a.fulfillmentId) ?? 0),
+    )[0];
     if (!latest || !isMissingUnit(latest)) return null;
     if (!(await findCompletedReturn(ctx, latest.eventId))) return null;
     const event = await ctx.db.get(latest.eventId);

@@ -58,9 +58,11 @@ export function statusLabel(status: string) {
 export function buildOutboundSections(
   units: OutboundUnit[],
   hints: PickHint[] | undefined,
+  /** Every unit on the delivery, so tags already packed drop out of the suggestions. */
+  allUnits: OutboundUnit[] = units,
 ): OutboundSection[] {
   const hintByType = new Map((hints ?? []).map((hint) => [hint.typeId, hint]));
-  const usedTags = new Set(units.map((unit) => unit.assetId).filter(Boolean));
+  const usedTags = new Set(allUnits.map((unit) => unit.assetId).filter(Boolean));
   const byLocation = new Map<string | null, Map<string, OutboundUnit[]>>();
 
   for (const unit of units) {

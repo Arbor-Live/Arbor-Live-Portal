@@ -255,6 +255,15 @@ export function optimisticCompleteReturn(
     ...current,
     status: "completed",
     pendingCount: 0,
+    missingUnits: current.units
+      .filter((unit) => unit.returnStatus === "missing")
+      .map((unit) => ({
+        unitId: unit._id,
+        label: unit.label,
+        assetId: unit.assetId,
+        inventoryItemId: unit.inventoryItemId,
+        retired: false,
+      })),
   }));
 
   const summary = localStore.getQuery(api.eventRentalFulfillment.getFulfillmentSummary, {
