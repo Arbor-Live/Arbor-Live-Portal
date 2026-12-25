@@ -343,6 +343,8 @@ async function buildInvoicePaymentDetails(
  * rows (500) stays under Convex's 4,096 limit even with extra event links.
  */
 const RECEIVED_BOARD_LIMIT = 200;
+/** Paid invoices scanned, void and unapproved ones included, so skipped rows can't make the read unbounded. */
+const RECEIVED_SCAN_LIMIT = 1000;
 
 /**
  * Every invoice the Payments tab shows, once, with its payment queue: every
@@ -355,11 +357,17 @@ export async function collectPaymentRows(ctx: QueryCtx, now: number) {
   const { rows, truncated: openTruncated } = await collectOpenReceivableRows(ctx, now);
 
   let paidCount = 0;
+  let paidScanned = 0;
   let paidTruncated = false;
   for await (const invoice of ctx.db
     .query("invoices")
     .withIndex("by_paymentReceivedAt", (q) => q.gte("paymentReceivedAt", now - PAID_WINDOW_MS))
     .order("desc")) {
+    if (paidScanned >= RECEIVED_SCAN_LIMIT) {
+      paidTruncated = true;
+      break;
+    }
+    paidScanned += 1;
     if (invoice.status === "void" || (invoice.clientApprovalStatus ?? "pending") !== "approved") continue;
     if (paidCount >= RECEIVED_BOARD_LIMIT) {
       paidTruncated = true;

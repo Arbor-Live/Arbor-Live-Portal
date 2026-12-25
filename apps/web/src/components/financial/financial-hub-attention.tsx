@@ -45,6 +45,8 @@ type AttentionSectionData = {
   totalUsd?: number;
   href: string;
   emptyLabel: string;
+  /** A caveat shown above the items, e.g. that the data read was cut off. */
+  note?: string;
   items: AttentionItem[];
 };
 
@@ -87,6 +89,7 @@ function AttentionSection({ section }: { section: AttentionSectionData }) {
           <Link href={section.href}>View all</Link>
         </Button>
       </div>
+      {section.note ? <p className="text-xs text-status-amber-700 dark:text-status-amber-300">{section.note}</p> : null}
       {section.items.length === 0 ? (
         <p className="border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">
           {section.emptyLabel}
@@ -304,7 +307,12 @@ export function FinancialHubAttention() {
         tone: "blue",
         count: proofRows.length,
         href: "/dashboard/ops-center/invoices/payments",
-        emptyLabel: "No payment proof is waiting to be verified.",
+        emptyLabel: board?.truncated
+          ? "None found in the part of the board that loaded."
+          : "No payment proof is waiting to be verified.",
+        note: board?.truncated
+          ? "Results may be incomplete: there are more invoices than the board reads. Check the Payments tab."
+          : undefined,
         items: proofRows.slice(0, 3).map((row): AttentionItem => ({
           id: row.invoiceId,
           href: `/dashboard/ops-center/invoices/payments?invoice=${row.invoiceId}`,

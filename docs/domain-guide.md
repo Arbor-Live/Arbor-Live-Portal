@@ -523,8 +523,11 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   booked (finalized + approved) invoices only.
 - Insights receivables (`collectOpenReceivableRows`) are every approved,
   unpaid invoice however old its event. The Payments tab (`collectPaymentRows`)
-  builds on the same rows, so the two agree on what is owed; it adds invoices
-  paid in the last 90 days.
+  builds on the same rows, so the two cover the same unpaid invoices; it adds
+  invoices paid in the last 90 days. Their totals differ on purpose: Insights
+  sums invoice totals, while the Payments tab's "still owed" adds late fees
+  and leaves out "Not open yet" estimates (a $500 invoice with a $25 late fee
+  is $500 in Insights and $525 there).
 - **Event groups** (`eventSeries` table, `eventSeries.ts`): dated events that
   share setup and billing. `kind` is `recurring` (a series generated from a
   rule) or `multi_day` (a booking whose days share
