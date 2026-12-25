@@ -830,7 +830,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   booking. An event that already has a primary invoice only joins as an extra.
   Taking a day off removes its schedule crew lines, and its artist lines while
   other days remain; on an unsent draft the last day's schedule crew lines are
-  removed on the server as well.
+  removed on the server as well. A final invoice keeps its days until it is
+  reopened, and an approved quote that bills equipment per day keeps them
+  until it goes back for approval, since the day count changes what the
+  client page bills. A hash is never linked to a quote.
 - **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
   lines are rebuilt from the Run of Show or series template each time the
   editor loads; `manual` lines are hand-added hours on a linked quote; `typed`

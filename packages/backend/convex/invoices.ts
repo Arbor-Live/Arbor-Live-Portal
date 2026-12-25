@@ -17,6 +17,7 @@ import {
   replaceAdditionalInvoiceLinks,
 } from "./lib/eventInvoiceLinks";
 import { requireEventEditAccess } from "./lib/eventAccess";
+import { isHashEvent } from "./lib/hashEvent";
 import { listGroupDays } from "./lib/eventGroupDays";
 import { syncMultiDayGroupForInvoice } from "./lib/eventGroups";
 import { invoiceDueDateFromFirstDay } from "./lib/bookingRequestQuote";
@@ -2678,6 +2679,29 @@ export const createDraftForSeries = mutation({
 });
 
 /**
+ * Adding or removing a day changes what a quote bills without a save: the
+ * client page counts the quote's days when it bills equipment per day. So a
+ * final invoice keeps its days until it is reopened, and an approved quote
+ * with per-day equipment keeps them until it goes back for approval.
+ */
+async function assertQuoteDaysCanChange(ctx: MutationCtx, invoice: Doc<"invoices">) {
+  if (invoice.billingFinalizedAt) {
+    appError("INVOICE_FINAL_REOPEN_TO_CHANGE", "This is the final invoice. Reopen it to change its days.");
+  }
+  if ((invoice.clientApprovalStatus ?? "pending") !== "approved") return;
+  const lines = await ctx.db
+    .query("invoiceLineItems")
+    .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoice._id))
+    .take(500);
+  if (lines.some((line) => isEquipmentSection(line.section) && line.equipmentQuantityBasis === "per_occurrence")) {
+    appError(
+      "QUOTE_APPROVED_DAYS_LOCKED",
+      "This quote is approved and bills equipment per day, so changing its days would change the approved total. Send it back for approval first.",
+    );
+  }
+}
+
+/**
  * Create the quote for an event from the event itself: a draft that is already
  * its primary invoice, with the event's host and billing contact, a due date
  * 30 days after the first day, and an equipment line for each pull-list item.
@@ -2699,6 +2723,7 @@ export const createDraftForEvent = mutation({
     await requireArborInternalContext(ctx);
     return await withReportableErrors("invoices.createDraftForEvent", async () => {
       const event = await requireEventEditAccess(ctx, args.eventId);
+      if (isHashEvent(event)) appError("HASH_NO_INVOICE", "A hash can't have an invoice.");
       if (event.invoiceId && (await ctx.db.get(event.invoiceId))) {
         appError("EVENT_INVOICE_ALREADY_LINKED", "This event already has an invoice.");
       }
@@ -2744,6 +2769,9 @@ export const createDraftForEvent = mutation({
         await syncEventStatusForLinkedInvoice(ctx, day._id, id, day.status);
       }
       await syncMultiDayGroupForInvoice(ctx, id, now);
+      // The quote's host is the host of every day it bills, including a day
+      // that had none or another one.
+      if (client.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, id);
 
       // Gear already on the pull list is what the quote bills. A cancelled day
       // isn't billed, and a row whose package or type is gone can't be priced.
@@ -2852,6 +2880,7 @@ export const linkEvent = mutation({
       const invoice = await ctx.db.get(args.id);
       if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
       const event = await requireEventEditAccess(ctx, args.eventId);
+      if (isHashEvent(event)) appError("HASH_NO_INVOICE", "A hash can't have an invoice.");
       if (event.invoiceId === args.id) {
         if (args.as === "day") return { eventHostGroupId: null };
         appError("EVENT_ALREADY_ON_INVOICE", "This event already bills through this quote.");
@@ -2880,6 +2909,8 @@ export const linkEvent = mutation({
         );
       }
 
+      await assertQuoteDaysCanChange(ctx, invoice);
+
       const now = Date.now();
       const eventHost = invoice.groupId ? null : await quoteClientFieldsFromEvent(ctx, event);
       if (eventHost?.groupId) {
@@ -2892,7 +2923,11 @@ export const linkEvent = mutation({
       }
       await ctx.db.patch(event._id, { invoiceId: args.id, updatedAt: now });
       await detachInvoiceFromAdditionalLinks(ctx, event._id, args.id);
-      if (invoice.groupId) await syncLinkedEventsPrimaryHostFromInvoice(ctx, args.id);
+      // Every day takes the quote's host, including days already on it when
+      // the quote just took this event's.
+      if (invoice.groupId || eventHost?.groupId) {
+        await syncLinkedEventsPrimaryHostFromInvoice(ctx, args.id);
+      }
       await syncEventStatusForLinkedInvoice(ctx, event._id, args.id, event.status);
       await syncMultiDayGroupForInvoice(ctx, args.id, now);
       return { eventHostGroupId: eventHost?.groupId ?? null };
@@ -2924,6 +2959,8 @@ export const unlinkEvent = mutation({
           "A recurring series shares one invoice. Unlink it from the series page.",
         );
       }
+      const linkedInvoice = await ctx.db.get(args.id);
+      if (linkedInvoice) await assertQuoteDaysCanChange(ctx, linkedInvoice);
       const now = Date.now();
       await ctx.db.patch(event._id, { invoiceId: undefined, updatedAt: now });
       await syncMultiDayGroupForInvoice(ctx, args.id, now);

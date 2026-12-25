@@ -80,7 +80,11 @@ export function InvoiceEventsCard({ draft }: { draft: InvoiceDraft }) {
     setBusy(true);
     try {
       const result = await linkEvent({ id: invoiceId, eventId: picked._id, as });
-      if (result.eventHostGroupId && !draft.fields.groupId) draft.onGroupChange(result.eventHostGroupId);
+      // The quote took the event's host on the server. Only the host: picking
+      // one by hand also resets the contact and pricing, which linking must not.
+      if (result.eventHostGroupId && !draft.fields.groupId) {
+        draft.setField("groupId", result.eventHostGroupId);
+      }
       notify.success(
         as === "day"
           ? linkedDayEvents.length > 0

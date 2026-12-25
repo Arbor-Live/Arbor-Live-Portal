@@ -656,3 +656,83 @@ test("taking a day off a quote in the editor reshapes the booking", async () => 
   expect((await eventOf(t, first)).seriesId).toBeUndefined();
   expect((await eventOf(t, second)).seriesId).toBeUndefined();
 });
+
+test("an approved quote that bills equipment per day, or a final invoice, keeps its days", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const approved = await seedInvoice(t, { clientApprovalStatus: "approved", approvedAt: now });
+  await t.run(async (ctx) =>
+    ctx.db.insert("invoiceLineItems", {
+      invoiceId: approved,
+      section: "equipment_type",
+      order: 0,
+      label: "Mixer",
+      quantity: 1,
+      rateUsd: 100,
+      amountUsd: 100,
+      equipmentQuantityBasis: "per_occurrence",
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  const billedDay = await seedEvent(t, { invoiceId: approved });
+  const newDay = await seedEvent(t, { title: "Second day" });
+
+  await expect(
+    staff.mutation(api.invoices.linkEvent, { id: approved, eventId: newDay, as: "day" }),
+  ).rejects.toThrow(/would change the approved total/);
+  await expect(
+    staff.mutation(api.invoices.unlinkEvent, { id: approved, eventId: billedDay }),
+  ).rejects.toThrow(/would change the approved total/);
+  expect((await eventOf(t, newDay)).invoiceId).toBeUndefined();
+  expect((await eventOf(t, billedDay)).invoiceId).toBe(approved);
+  // An extra invoice doesn't count as a day, so it stays allowed.
+  await staff.mutation(api.invoices.linkEvent, { id: approved, eventId: newDay, as: "extra" });
+
+  const finalInvoice = await seedInvoice(t, {
+    clientApprovalStatus: "approved",
+    approvedAt: now,
+    billingFinalizedAt: now,
+  });
+  await expect(
+    staff.mutation(api.invoices.linkEvent, { id: finalInvoice, eventId: await seedEvent(t), as: "day" }),
+  ).rejects.toThrow(/final invoice/);
+});
+
+test("a hash never gets a quote", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const hash = await seedEvent(t, { hashingEnabled: true });
+
+  await expect(
+    staff.mutation(api.invoices.createDraftForEvent, { eventId: hash, ...MANAGER }),
+  ).rejects.toThrow(/hash can't have an invoice/);
+  await expect(
+    staff.mutation(api.invoices.linkEvent, { id: await seedInvoice(t), eventId: hash, as: "extra" }),
+  ).rejects.toThrow(/hash can't have an invoice/);
+});
+
+test("a quote with no host takes the linked event's, and every day on it follows", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  const { groupId } = await seedHost(t, [{ firstName: "Jordan", email: "jordan@client.test" }]);
+  const invoiceId = await seedInvoice(t);
+  const hostless = await seedEvent(t, { invoiceId, title: "Gala — Friday" });
+  const hosted = await seedEvent(t, {
+    title: "Gala — Saturday",
+    hostGroupId: groupId,
+    host: "Stanford Jazz Society",
+    startAt: now + 11 * DAY,
+    endAt: now + 11 * DAY + 4 * HOUR,
+  });
+
+  const result = await staff.mutation(api.invoices.linkEvent, { id: invoiceId, eventId: hosted, as: "day" });
+
+  expect(result.eventHostGroupId).toBe(groupId);
+  expect(await invoiceOf(t, invoiceId)).toMatchObject({ groupId, clientGroupName: "Stanford Jazz Society" });
+  for (const eventId of [hostless, hosted]) {
+    expect((await eventOf(t, eventId)).hostGroupId).toBe(groupId);
+  }
+});

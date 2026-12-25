@@ -1007,9 +1007,19 @@ export function useInvoiceDraft({
     return true;
   }
 
+  // The prefill save writes what the editor shows, so it waits for everything
+  // that fills a line in: the catalog names equipment lines are saved under,
+  // and the lineup that adds the artist lines.
+  const catalogLoaded =
+    (packages !== undefined || lines.equipmentPackages.every((row) => !row.refId)) &&
+    (types !== undefined || lines.equipmentTypes.every((row) => !row.refId));
+  const lineupLoaded =
+    !linkedEvent || Boolean(linkedSeries) || (eventPerformers !== undefined && bandsForArtists !== undefined);
   useEffect(() => {
     if (!savePrefill || prefillSavedRef.current) return;
     if (!activeInvoiceId || !invoiceFieldsHydrated || !editorBaselineReady || saving) return;
+    if (!catalogLoaded || !lineupLoaded) return;
+    // Re-armed on every line change, so it saves the lines as they settle.
     const timer = window.setTimeout(() => {
       prefillSavedRef.current = true;
       void persistDraft().then((saved) => {
@@ -1018,8 +1028,8 @@ export function useInvoiceDraft({
       });
     }, 0);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft is recreated each render; this runs once when the baseline is ready
-  }, [savePrefill, activeInvoiceId, invoiceFieldsHydrated, editorBaselineReady, saving]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft is recreated each render; `lines` re-arms the save with the current rows
+  }, [savePrefill, activeInvoiceId, invoiceFieldsHydrated, editorBaselineReady, saving, catalogLoaded, lineupLoaded, lines]);
 
   const { autosaveEnabled } = useInvoiceDraftAutosave({
     invoiceData,
