@@ -127,7 +127,8 @@ async function draftApprovedChangeEmail(
   return draftOf(
     [
       await buildQuoteUpdatedEmail(ctx, {
-        invoice: withEditor(stored, source.editor),
+        // Saving the change gives a quote from before links existed one; its address doesn't matter here.
+        invoice: withEditor({ ...stored, publicApprovalToken: stored.publicApprovalToken ?? "new-link" }, source.editor),
         previousTotalUsd: approvedTotalUsd,
         newTotalUsd: source.editor.totalUsd,
         changeNote: message || undefined,

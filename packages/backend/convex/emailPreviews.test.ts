@@ -430,3 +430,17 @@ test("says why when no email can go out, instead of failing the page", async () 
     problem: "The quote link has expired. Regenerate it, then send.",
   });
 });
+
+test("previews a re-approval for an approved quote that never had a link", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const invoiceId = await seedQuote(t, {
+    publicApprovalToken: undefined,
+    clientApprovalStatus: "approved",
+    approvedAt: Date.now(),
+  });
+  const framed = await staff.query(api.emailPreviews.frame, {
+    source: { kind: "approved_quote_change", invoiceId, editor: editorQuote(640) },
+  });
+  expect(framed.problem).toBeNull();
+});

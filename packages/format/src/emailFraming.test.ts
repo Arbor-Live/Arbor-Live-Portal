@@ -34,6 +34,12 @@ describe("greetings the email already has", () => {
     ["Hi Alex and Jordan,\nHere you go.", "Hi Alex and Jordan,", "Here you go."],
     ["Good morning Alex,\nHere you go.", "Good morning Alex,", "Here you go."],
     ["Dear Alex and the Winter Formal team,\nHere you go.", "Dear Alex and the Winter Formal team,", "Here you go."],
+    ["hi alex rivera, here you go.", "hi alex rivera,", "Here you go."],
+    ["Hi A.J.,\nHere you go.", "Hi A.J.,", "Here you go."],
+    ["Dear Mr. and Mrs. Smith,\nHere you go.", "Dear Mr. and Mrs. Smith,", "Here you go."],
+    ["Hi, Alex,\nHere you go.", "Hi, Alex,", "Here you go."],
+    ["Hi Alex, Jordan,\nHere you go.", "Hi Alex, Jordan,", "Here you go."],
+    ["Good morning, everyone,\nHere you go.", "Good morning, everyone,", "Here you go."],
     ["Good morning, Alex. Here you go.", "Good morning, Alex.", "Here you go."],
     ["  Hi Alex, iPads are included.", "Hi Alex,", "iPads are included."],
   ])("%j", (message, text, without) => {
@@ -50,6 +56,8 @@ describe("greetings the email already has", () => {
     "We said hi Alex, and left.",
     "Hi Alex and the whole crew are excited.",
     "Good morning, Priya. Here you go.",
+    "Hi A.J., here you go.",
+    "Dear Mr. and Mrs. Smith, here you go.",
     "Hi",
     "",
   ])("leaves %j alone", (message) => {
@@ -99,6 +107,7 @@ describe("sign-offs the email already has", () => {
     "Please make the check payable to:\n\nArbor Live",
     "Crew for the night:\n- Alex\n- Sam",
     "Crew for the night:\n- Sam",
+    "Who provides sound:\n- Venue\n- Arbor Live",
     "Pick the option that works\nbest",
     "Print this on the card:\nThanks, Sam",
     "Arbor Live",
@@ -112,6 +121,17 @@ describe("sign-offs the email already has", () => {
     expect(doubled("We're booked.\n- Sam", team)).toEqual({ "sign-off": { text: "- Sam", without: "We're booked." } });
     const asManager = bookingQuoteReadyFrame({ recipientName: "Alex", senderName: "Morgan Manager" });
     expect(doubled("All set.\nMorgan", asManager)).toEqual({ "sign-off": { text: "Morgan", without: "All set." } });
+  });
+
+  it("reads names it would not recognise by shape, and a signer who shares the reader's first name", () => {
+    expect(doubled("Hi Alex van Dijk, here you go.", quote, [], "Alex van Dijk")).toEqual({
+      greeting: { text: "Hi Alex van Dijk,", without: "Here you go." },
+    });
+    expect(
+      doubled("Here you go.\n\nThanks,\nSam Staff\nProduction Manager\nArbor Live", quote, ["Sam Staff"], "Sam Client"),
+    ).toEqual({
+      "sign-off": { text: "Thanks,\nSam Staff\nProduction Manager\nArbor Live", without: "Here you go." },
+    });
   });
 
   it("still counts in a reply, which adds no greeting", () => {

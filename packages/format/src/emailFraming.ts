@@ -223,9 +223,11 @@ const GREETING_WORD =
   "(?:[Hh]i|[Hh]ey|[Hh]ello|[Hh]iya|[Hh]owdy|[Dd]ear|[Gg]reetings|[Gg]ood (?:morning|afternoon|evening)|HI|HEY|HELLO)";
 /** Punctuation that ends a greeting, or the end of its line. A dash needs a space before it, so "Hi-fi" isn't one. */
 const GREETING_END = "(?: *[,!.:]+| +[-–—](?=\\s)| *(?=\\n))";
-/** "Dear Jordan and the Winter Formal team," on a line of its own. */
-const GROUP_GREETING = new RegExp(`^${GREETING_WORD} +${NAME} +(?:and|&) [^\\n,.!?:]{1,40},(?=\\n)`, "u");
-const STARTS_WITH_A_NAME = new RegExp(`^ +${NAME_WORD}[,.!]`, "u");
+/** A word of the names in a greeting: "Alex", "A.J.", "van", "the", "team". */
+const GREETED_WORD =
+  /^(?:\p{Lu}[\p{L}'’.-]*|and|&|the|all|there|everyone|everybody|team|crew|folks|friends|van|von|der|den|de|da|di|del|la|le|al|bin)$/u;
+const STARTS_WITH_THE_READER = new RegExp(`^ +(?:${NAME_WORD}|all|there|everyone|everybody|team|folks)[,.!]`, "u");
+const ENDS_WITH_A_TITLE = /(?:Dr|Prof|Mr|Mrs|Ms|Mx)\.$/;
 /** No greeting is longer; the cap also keeps a pasted wall of text cheap to check on every keystroke. */
 const MAX_GREETING_CHARS = 200;
 const GREETING = new RegExp(`^${GREETING_WORD}(?: +(?:${NAME_LIST}|\\p{Ll}[\\p{L}'’-]*))?${GREETING_END}`, "u");
@@ -263,19 +265,34 @@ function nameForms(name: string | null | undefined) {
   return new Set([full, full.split(" ")[0]!].filter((form) => form.length > 1));
 }
 
+/** Whether the first line is nothing but a greeting: "Dear Mr. and Mrs. Smith,", "Hi Alex, Jordan,". */
+function isGreetingLine(line: string) {
+  const word = new RegExp(`^${GREETING_WORD}(?=[ ,])`, "u").exec(line);
+  if (!word || !line.endsWith(",")) return false;
+  const names = line.slice(word[0].length).split(/[ ,]+/).filter(Boolean);
+  return names.every((name) => GREETED_WORD.test(name));
+}
+
 function greetingLength(message: string, recipientName: string | undefined) {
   const text = message.slice(0, MAX_GREETING_CHARS);
+  const firstLine = /^([^\n]*[^\s]) *\n/.exec(text)?.[1];
+  if (firstLine && isGreetingLine(firstLine)) return firstLine.length;
   const names = [...nameForms(recipientName)].map(escapeRegExp).join("|");
   if (names) {
-    // "Good morning, Jordan." is one greeting, not "Good morning," and a sentence about Jordan.
-    const apart = new RegExp(`^${GREETING_WORD} *, *(?:${names})${GREETING_END}`, "iu").exec(text);
-    if (apart) return apart[0].length;
+    // Their own name first: it may not look like one ("Alex van Dijk"), or follow a comma ("Good morning, Jordan.").
+    const reader = new RegExp(`^${GREETING_WORD}(?: *, *| +)(?:${names})${GREETING_END}`, "iu").exec(text);
+    if (reader) return reader[0].length;
   }
-  const match = GROUP_GREETING.exec(text) ?? GREETING.exec(text);
+  const match = GREETING.exec(text)?.[0];
   if (match) {
-    const isBareWord = !match[0].includes(" ") || /^good \S+$/i.test(match[0]);
-    // "Good morning, Priya. …" to someone we know by another name: half a greeting is not ours to cut.
-    return isBareWord && STARTS_WITH_A_NAME.test(text.slice(match[0].length)) ? 0 : match[0].length;
+    const rest = text.slice(match.length);
+    const isBareWord = !match.includes(" ") || /^good \S+$/i.test(match);
+    // Half a greeting is not ours to cut: "Good morning, | Priya.", "Hi A.|J.,", "Dear Mr. | and Mrs. Smith,".
+    const isPartial =
+      (isBareWord && STARTS_WITH_THE_READER.test(rest)) ||
+      ENDS_WITH_A_TITLE.test(match) ||
+      (match.endsWith(".") && /^\S/.test(rest));
+    return isPartial ? 0 : match.length;
   }
   // No punctuation to go by ("Hi Jordan thanks for…"), but it names the reader and only them.
   if (!names) return 0;
@@ -331,7 +348,7 @@ function signOffStart(text: string, signers: ReadonlySet<string>, reader: Readon
   for (let index = lines.length - 2; index >= 0 && lines.length - 1 - index <= MAX_SIGNATURE_LINES; index -= 1) {
     if (!CLOSING_LINE_WITH_COMMA.test(lines[index]!.text)) continue;
     const [name, ...rest] = lines.slice(index + 1).map((line) => line.text);
-    const isSignature = mayBeSigner(name!) && rest.every((line) => isSigner(line) || TITLE_LINE.test(line));
+    const isSignature = (isSigner(name!) || mayBeSigner(name!)) && rest.every((line) => isSigner(line) || TITLE_LINE.test(line));
     return isSignature ? lines[index]!.start : null;
   }
   if (!signed || !standsApart(first)) return null;
