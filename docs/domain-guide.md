@@ -909,10 +909,15 @@ Update `YEARS` there when the Registrar publishes new dates.
     is offered to staff for this, but opens nothing until the copy has marked
     the quote sent, and emails never carry it. It is refused, and not offered,
     while a client change request is open, since a bare link can't answer it.
-    It is also refused, before the confirm, for a never-sent quote with no
-    lines stored (`QUOTE_NO_LINES`): a quote just created from an event has
-    none until the editor saves them, and the client would keep the empty
-    version. The editor saves its typed lines first, then shares.
+  - **An empty quote is never sent.** A quote with no lines stored
+    (`QUOTE_NO_LINES`) is refused by Send, Send revised quote and Copy quote
+    link, since the client would keep the empty version. A quote just created
+    from an event has none until the editor saves them. The editor saves its
+    typed lines first, then sends or shares, so those count: until there is
+    one, its checklist says "Add at least one line" and Send is off, and the
+    revised-quote sheet says why it can't go out. A quote whose lines add up
+    to $0 (discounted or sponsored) sends as usual. Attaching the quote to an
+    email reply isn't a send and has no such check.
   - Read the state with `quoteSentAt` (`lib/quoteSendState.ts`), never the
     status field alone. Standalone quotes shared before sends were recorded
     have no `clientReviewReadyAt`; they count as sent when `finalized`,

@@ -36,6 +36,17 @@ async function seedSentRequest(t: Test, requestNumber: string) {
       clientReviewReadyAt: now,
       termsIds: [termsId],
     });
+    await ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: now,
+      updatedAt: now,
+    });
     await ctx.db.patch(requestId, {
       status: "pending_client",
       linkedInvoiceId: invoiceId,

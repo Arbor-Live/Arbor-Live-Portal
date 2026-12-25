@@ -129,10 +129,14 @@ export function InvoiceEditorHeader({
   const defaultTermsIds = (draft.termsCatalog ?? []).filter((terms) => terms.isDefault).map((terms) => terms._id);
 
   // What still stands between this quote and its first send, shown next to
-  // Send. A booking-request quote needs terms: with a default template the
-  // send falls back to it, so that item only informs.
+  // Send. A quote needs a line, stored or typed here (sending saves it first).
+  // A booking-request quote needs terms: with a default template the send
+  // falls back to it, so that item only informs.
   const sendChecklist: SendChecklistItem[] = [];
   if (stage === "not_sent") {
+    if (draft.invoiceData?.lineItems.length === 0 && !draft.linkFillPending && draft.buildPayload() === null) {
+      sendChecklist.push({ key: "lines", blocking: true, label: "Add at least one line" });
+    }
     if (isRequestLinked && fields.termsIds.length === 0) {
       sendChecklist.push(
         defaultTermsIds.length > 0
@@ -235,7 +239,7 @@ export function InvoiceEditorHeader({
     setSendingQuote(true);
     try {
       await saveBeforeSend(draft);
-      // A quote with no line to bill can't be saved, so what the sheet showed
+      // A form with no line to bill can't be saved, so what the sheet showed
       // (the ticked terms, the recipient) goes with the send.
       const result = await markReadyForClientReview({
         id: activeInvoiceId,

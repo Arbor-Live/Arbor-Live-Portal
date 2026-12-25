@@ -1460,6 +1460,14 @@ test("copying the link of a quote the client already has is never refused for it
   const staff = await arborStaff(t);
   await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
   // Staff clear every line afterwards: the client still has the version sent, and the link is just copied.
+  await clearLines(t, invoiceId);
+
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toBeNull();
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+});
+
+async function clearLines(t: Test, invoiceId: Id<"invoices">) {
   await t.run(async (ctx) => {
     const lines = await ctx.db
       .query("invoiceLineItems")
@@ -1467,8 +1475,87 @@ test("copying the link of a quote the client already has is never refused for it
       .take(10);
     for (const line of lines) await ctx.db.delete(line._id);
   });
+}
 
-  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toBeNull();
-  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+test("a standalone quote with no lines is refused by both sends, and nothing is written or queued", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await clearLines(t, invoiceId);
+  const unsent = await invoiceOf(t, invoiceId);
+
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, {
+      id: invoiceId,
+      clientMessage: "Here's your quote.",
+      clientEmail: "typed@client.test",
+    }),
+  ).rejects.toThrow(/no lines yet/);
+  expect(await invoiceOf(t, invoiceId)).toEqual(unsent);
+
+  // With a line it goes out; emptied afterwards, a revised send is refused too.
+  await saveRate(staff, invoiceId, 500);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  await clearLines(t, invoiceId);
+  const sent = await invoiceOf(t, invoiceId);
+  expect((await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId }))?.blocked).toMatch(/no lines yet/);
+  await expect(
+    staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Updated.", clientEmail: "typed@client.test" }),
+  ).rejects.toThrow(/no lines yet/);
+  expect(await invoiceOf(t, invoiceId)).toEqual(sent);
   expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+  expect(await emailsOf(t, "quote_updated")).toHaveLength(1);
+
+  // Lines typed in the editor are saved before the send, so the sheet isn't blocked for the stored ones.
+  expect(
+    (await staff.query(api.invoices.revisedQuotePreview, { id: invoiceId, savesLinesFirst: true }))?.blocked,
+  ).toBeNull();
+  await saveRate(staff, invoiceId, 650);
+  expect(await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Updated." })).toEqual({
+    number: 2,
+  });
+});
+
+test("a booking-request quote with no lines is refused by both sends, and the request stays as it was", async () => {
+  const t = makeTest();
+  const termsId = await seedTerms(t, "Standard");
+  const { requestId, invoiceId } = await seedUnsentRequestQuote(t, [termsId]);
+  const staff = await arborStaff(t);
+  const requestStatus = async () => (await t.run(async (ctx) => ctx.db.get(requestId)))?.status;
+  await clearLines(t, invoiceId);
+  const before = { quote: await invoiceOf(t, invoiceId), request: await requestStatus() };
+
+  await expect(
+    staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." }),
+  ).rejects.toThrow(/no lines yet/);
+  expect({ quote: await invoiceOf(t, invoiceId), request: await requestStatus() }).toEqual(before);
+  expect(await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN })).toBeNull();
+
+  await saveRate(staff, invoiceId, 500, [termsId]);
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "Here's your quote." });
+  await clearLines(t, invoiceId);
+  await expect(
+    staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Updated." }),
+  ).rejects.toThrow(/no lines yet/);
+  expect(await revisionsOf(t, invoiceId)).toHaveLength(1);
+  expect(await emailsOf(t, "booking_quote_ready")).toHaveLength(1);
+});
+
+test("a quote whose lines are discounted to $0 still sends", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t, {
+    discountValue: 500,
+    discountAmountUsd: 500,
+    totalUsd: 0,
+  });
+  const staff = await arborStaff(t);
+
+  await staff.mutation(api.invoices.markReadyForClientReview, { id: invoiceId, clientMessage: "On us." });
+  await staff.mutation(api.invoices.sendRevisedQuote, { id: invoiceId, message: "Still on us." });
+
+  expect((await revisionsOf(t, invoiceId)).map((r) => [r.number, r.kind, r.totalUsd])).toEqual([
+    [1, "sent", 0],
+    [2, "sent", 0],
+  ]);
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(0);
 });
