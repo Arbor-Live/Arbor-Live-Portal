@@ -59,9 +59,8 @@ export function EmailPreviewButton({ source, message }: { source: EmailSource; m
     <>
       <Button
         type="button"
-        variant="link"
+        variant="ghost"
         size="xs"
-        className="px-0"
         data-testid="email-preview-open"
         onClick={() => void show()}
       >
