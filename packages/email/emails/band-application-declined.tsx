@@ -1,4 +1,5 @@
-import { BodyCopy, EmailLayout, EmailSignOff } from "./_components/email-layout";
+import { bandApplicationDeclinedFrame } from "@arbor/format";
+import { EmailLayout, EmailSignOff, FrameCopy, MessageCopy } from "./_components/email-layout";
 import type { BandApplicationDecisionEmailProps } from "../src/types";
 
 export function BandApplicationDeclinedEmail({
@@ -6,16 +7,12 @@ export function BandApplicationDeclinedEmail({
   bandName,
   declineReason,
 }: BandApplicationDecisionEmailProps) {
-  const greeting = recipientName ? `Hi ${recipientName},` : "Hi!";
+  const frame = bandApplicationDeclinedFrame({ recipientName, bandName });
   return (
     <EmailLayout preview={`Update on ${bandName}`} heading="Application update">
-      <BodyCopy>{greeting}</BodyCopy>
-      <BodyCopy>
-        Thanks for applying — we&apos;re not able to move forward with <strong>{bandName}</strong>{" "}
-        right now.
-      </BodyCopy>
-      {declineReason ? <BodyCopy>{declineReason}</BodyCopy> : null}
-      <BodyCopy>You&apos;re welcome to reach out if you have questions.</BodyCopy>
+      <FrameCopy paragraphs={[frame.greeting, ...frame.above]} />
+      <MessageCopy text={declineReason} />
+      <FrameCopy paragraphs={frame.below} />
       <EmailSignOff />
     </EmailLayout>
   );

@@ -1,3 +1,4 @@
+import type { PaymentProofRejectedEmailProps } from "@arbor/email/types";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { listBookingFollowers } from "../lib/bookingFollowers";
@@ -11,7 +12,7 @@ import {
   requestTrackingUrl,
   subjectForTemplate,
 } from "./constants";
-import { enqueueEmail } from "./enqueue";
+import { type EnqueueEmailArgs, enqueueEmail } from "./enqueue";
 
 type PaymentProofPortal = "quote" | "request";
 
@@ -169,17 +170,17 @@ export async function schedulePaymentProofSubmittedEmails(
   }
 }
 
-export async function schedulePaymentProofRejectedEmails(
-  ctx: MutationCtx,
-  args: {
-    invoice: Doc<"invoices">;
-    event: Doc<"events"> | null;
-    note: string;
-    invalidatedAt: number;
-    publicQuoteToken: string;
-    portal: PaymentProofPortal;
-  },
-) {
+type ProofRejectedEmailArgs = {
+  invoice: Doc<"invoices">;
+  event: Doc<"events"> | null;
+  note: string;
+  invalidatedAt: number;
+  publicQuoteToken: string;
+  portal: PaymentProofPortal;
+};
+
+/** The emails `schedulePaymentProofRejectedEmails` queues and the invalidate dialogs preview: the client, then the payer. */
+export function buildPaymentProofRejectedEmails(args: ProofRejectedEmailArgs): EnqueueEmailArgs[] {
   const clientEmail = args.invoice.clientEmail?.trim().toLowerCase();
   const payingPartyEmail = args.invoice.paymentSubmitterEmail?.trim().toLowerCase();
   const recipients = new Set<string>();
@@ -187,30 +188,32 @@ export async function schedulePaymentProofRejectedEmails(
   if (payingPartyEmail) recipients.add(payingPartyEmail);
 
   const context = paymentProofEventContext(args.invoice, args.event);
-  for (const to of recipients) {
-    await enqueueEmail(ctx, {
-      template: "payment_proof_rejected",
-      to,
-      booking: {
-        ref: { invoiceId: args.invoice._id },
-        loaded: { invoice: args.invoice, event: args.event },
-      },
-      eventId: context.eventId,
-      idempotencyKey: `payment_proof_rejected:${context.eventId ?? args.invoice._id}:${to}:${args.invalidatedAt}`,
-      payload: {
-        recipientName:
-          to === payingPartyEmail
-            ? args.invoice.paymentSubmitterName
-            : (args.invoice.clientContactName ?? undefined),
-        eventTitle: context.eventTitle,
-        venueName: context.venueName,
-        dateRangeLabel: context.dateRangeLabel,
-        invoiceNumber: args.invoice.invoiceNumber,
-        note: args.note,
-        portalUrl: portalUrl(args.portal, args.publicQuoteToken),
-      },
-    });
-  }
+  return [...recipients].map((to) => ({
+    template: "payment_proof_rejected",
+    to,
+    booking: {
+      ref: { invoiceId: args.invoice._id },
+      loaded: { invoice: args.invoice, event: args.event },
+    },
+    eventId: context.eventId,
+    idempotencyKey: `payment_proof_rejected:${context.eventId ?? args.invoice._id}:${to}:${args.invalidatedAt}`,
+    payload: {
+      recipientName:
+        to === payingPartyEmail
+          ? args.invoice.paymentSubmitterName
+          : (args.invoice.clientContactName ?? undefined),
+      eventTitle: context.eventTitle,
+      venueName: context.venueName,
+      dateRangeLabel: context.dateRangeLabel,
+      invoiceNumber: args.invoice.invoiceNumber,
+      note: args.note,
+      portalUrl: portalUrl(args.portal, args.publicQuoteToken),
+    } satisfies PaymentProofRejectedEmailProps,
+  }));
+}
+
+export async function schedulePaymentProofRejectedEmails(ctx: MutationCtx, args: ProofRejectedEmailArgs) {
+  for (const email of buildPaymentProofRejectedEmails(args)) await enqueueEmail(ctx, email);
 }
 
 export async function schedulePaymentProofReminderEmail(

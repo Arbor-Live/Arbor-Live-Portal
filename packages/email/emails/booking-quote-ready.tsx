@@ -1,3 +1,4 @@
+import { bookingQuoteReadyFrame } from "@arbor/format";
 import {
   BodyCopy,
   ContactNote,
@@ -6,7 +7,8 @@ import {
   DetailRow,
   EmailLayout,
   EmailSignOff,
-  MutedCopy,
+  FrameCopy,
+  MessageCopy,
 } from "./_components/email-layout";
 import { currency } from "./_components/format";
 import type { BookingQuoteReadyEmailProps } from "../src/types";
@@ -25,22 +27,13 @@ export function BookingQuoteReadyEmail({
   managerMessage,
   senderName,
 }: BookingQuoteReadyEmailProps) {
-  const greeting = recipientName ? `Hi ${recipientName},` : "Hi!";
-  const messageParagraphs = managerMessage
-    .split(/\n+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const frame = bookingQuoteReadyFrame({ recipientName, senderName });
 
   return (
     <EmailLayout preview={`Your quote for ${eventName ?? requestNumber} is ready`} heading="Quote Ready">
-      <BodyCopy>{greeting}</BodyCopy>
-      {messageParagraphs.map((paragraph, index) => (
-        <BodyCopy key={index}>{paragraph}</BodyCopy>
-      ))}
-      <BodyCopy>
-        Your Arbor Live quote is ready for review. A PDF copy is attached, and you can approve the
-        quote on your request tracker.
-      </BodyCopy>
+      <FrameCopy paragraphs={[frame.greeting]} />
+      <MessageCopy text={managerMessage} />
+      <FrameCopy paragraphs={frame.below} />
       <DataCard title="Quote Summary">
         <DetailRow label="Request" value={requestNumber} />
         {eventName ? <DetailRow label="Event" value={eventName} /> : null}
@@ -61,7 +54,6 @@ export function BookingQuoteReadyEmail({
         </BodyCopy>
       )}
       <ContactNote managerName={managerName} managerEmail={managerEmail} />
-      <MutedCopy>A PDF copy of the quote is attached to this email.</MutedCopy>
       <EmailSignOff senderName={senderName} />
     </EmailLayout>
   );

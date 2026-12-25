@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "convex/react";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { SendAsSelect, type SendAsArgs, useSendAs } from "@/components/email-threads/send-as-select";
 import { QuoteChangeList } from "@/components/financial/quote-change-list";
 import { Button } from "@/components/ui/button";
@@ -15,12 +16,12 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 import { formatUsd } from "@/lib/format";
 import { diffQuoteLines, formatUsdDelta } from "@/lib/quote-diff";
+import type { EditorQuoteForEmail } from "./invoice-draft-model";
 
 /**
  * Send the client a new version: a reply to their change request, or a
@@ -34,6 +35,7 @@ export function RevisedQuoteSheet({
   isReply: isReplyWhenOpened,
   toEmail,
   manager,
+  editorQuote,
   isRequestLinked,
   hasUnsavedEdits,
   sending,
@@ -47,6 +49,8 @@ export function RevisedQuoteSheet({
   toEmail: string;
   /** The quote's manager, as the form has it: who the email can go out as besides you. */
   manager: { userId: string; name: string } | null;
+  /** The form's unsaved edits, which the send saves first. */
+  editorQuote?: EditorQuoteForEmail;
   isRequestLinked: boolean;
   hasUnsavedEdits: boolean;
   sending: boolean;
@@ -198,26 +202,25 @@ export function RevisedQuoteSheet({
 
           <SendAsSelect id="revised-quote-send-as" choice={choice} value={picked} onChange={setPicked} />
 
-          <div className="space-y-1.5">
-            <Label htmlFor="revised-quote-message">{isReply ? "Your reply" : "Your message"}</Label>
-            <Textarea
-              id="revised-quote-message"
-              data-testid="revised-quote-message"
-              className="min-h-32"
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder={
-                unchanged
-                  ? isReply
-                    ? "Why the quote stays as it is"
-                    : "Why you're resending it"
-                  : "What you changed, e.g. Removed the second photographer and trimmed setup by an hour."
-              }
-            />
-            <p className="text-xs text-muted-foreground">
-              Shown to the client with this version, and included in the email.
-            </p>
-          </div>
+          <EmailMessageField
+            id="revised-quote-message"
+            data-testid="revised-quote-message"
+            label={isReply ? "Your reply" : "Your message"}
+            className="min-h-32"
+            value={message}
+            onChange={setMessage}
+            placeholder={
+              unchanged
+                ? isReply
+                  ? "Why the quote stays as it is"
+                  : "Why you're resending it"
+                : "What you changed, e.g. Removed the second photographer and trimmed setup by an hour."
+            }
+            source={{ kind: "quote", invoiceId, editor: editorQuote, ...sendAs }}
+            sending={sending || !open}
+          >
+            <p className="text-xs text-muted-foreground">Also shown to the client with this version of the quote.</p>
+          </EmailMessageField>
 
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>

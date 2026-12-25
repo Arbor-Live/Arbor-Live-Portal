@@ -5,6 +5,7 @@ import {
   DetailRow,
   EmailLayout,
   EmailSignOff,
+  MessageLines,
 } from "./_components/email-layout";
 import type { ArtistNeedInquiryEmailProps } from "../src/types";
 
@@ -34,7 +35,7 @@ export function ArtistNeedInquiryEmail({
         <DetailRow label="Looking for" value={artistTypeLabel} />
         {genres ? <DetailRow label="Genres" value={genres} /> : null}
       </DataCard>
-      {message ? <BodyCopy>&ldquo;{message}&rdquo;</BodyCopy> : null}
+      {message ? <BodyCopy>&ldquo;<MessageLines text={message} />&rdquo;</BodyCopy> : null}
       <CtaButton href={reviewUrl} label="Review on the event" />
       <EmailSignOff />
     </EmailLayout>

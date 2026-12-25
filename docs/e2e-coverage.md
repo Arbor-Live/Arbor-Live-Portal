@@ -107,9 +107,11 @@ the URL looks like cloud.
 | Approved quote: lower the existing discount when crew came in cheaper | Covered | `quotes/invoice-approved-changes.spec.ts` — seeded via `seedApprovedQuoteWithDiscountAndCrew` (crew lines carry a long name); accept saves a `matched_approval` version at the approved total, Keep dismisses |
 | Send quote to client → withdraw → re-send | Covered | `quotes/invoice-send-for-review.spec.ts` (Batch 8) — request-linked quotes; the withdraw confirm is dismissed, then accepted |
 | Standalone quote: first send, private edits, revised send | Covered | `quotes/quote-send-lifecycle.spec.ts` — unsent link is closed, the client keeps the sent version (and can't approve) until Send revised quote |
+| Send sheet: the email around the message, doubled greeting, preview | Covered | `quotes/quote-send-email-framing.spec.ts` — removes and restores the greeting, previews the finished email, then sends |
 | Copy quote link marks a quote sent; withdraw from the status pill | Covered | `quotes/quote-send-lifecycle.spec.ts` — both confirms dismissed, then accepted |
 | Booking-request quote with no terms: checklist next to Send | Covered | `quotes/quote-send-lifecycle.spec.ts` — seeded with `withoutTerms`; "Use default terms" clears it |
-| Approval token regeneration | Covered | `quotes/invoice-token-regeneration.spec.ts` (Batch 8) — asserts the old link dies, and that dismissing the confirm changes nothing |
+| Approval token regeneration | Covered | `quotes/quote-send-email-framing.spec.ts` | Send sheet shows the email around the message, doubled greeting, preview |
+| `quotes/invoice-token-regeneration.spec.ts` (Batch 8) — asserts the old link dies, and that dismissing the confirm changes nothing |
 | Editing an approved quote resets approval | Covered | `quotes/invoice-reset-and-duplicate.spec.ts` (Batch 8) |
 | Duplicate invoice | Covered | `quotes/invoice-reset-and-duplicate.spec.ts` (Batch 8) — new number + token, no inherited approval |
 | Staff invalidate payment proof / attach receipt | Covered | `quotes/payment-proof-manage.spec.ts` (Batch 8) |

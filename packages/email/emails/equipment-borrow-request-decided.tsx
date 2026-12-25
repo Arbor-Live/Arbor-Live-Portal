@@ -1,10 +1,12 @@
+import { equipmentBorrowRequestDecidedFrame } from "@arbor/format";
 import {
-  BodyCopy,
   CtaButton,
   DataCard,
   DetailRow,
   EmailLayout,
   EmailSignOff,
+  FrameCopy,
+  MessageLines,
 } from "./_components/email-layout";
 import type { EquipmentBorrowRequestDecidedEmailProps } from "../src/types";
 
@@ -19,30 +21,20 @@ export function EquipmentBorrowRequestDecidedEmail({
   viaLink,
 }: EquipmentBorrowRequestDecidedEmailProps) {
   const heading = approved ? "Borrow request approved" : "Borrow request not approved";
+  const frame = equipmentBorrowRequestDecidedFrame({ recipientName, approved, viaLink });
   return (
     <EmailLayout
       preview={`${heading}: ${purpose}`}
       heading={heading}
     >
-      <BodyCopy>
-        {recipientName ? <strong>{recipientName}, </strong> : null}
-        {approved
-          ? "your equipment borrow request was approved."
-          : "your equipment borrow request was not approved."}
-      </BodyCopy>
+      <FrameCopy paragraphs={[frame.greeting]} />
       <DataCard title="Request Summary">
         <DetailRow label="Request" value={requestNumber} />
         <DetailRow label="Purpose" value={purpose} />
         <DetailRow label="Window" value={dateRangeLabel} />
-        {reviewNote ? <DetailRow label="Note" value={reviewNote} /> : null}
+        {reviewNote ? <DetailRow label="Note" value={<MessageLines text={reviewNote} />} /> : null}
       </DataCard>
-      {approved ? (
-        <BodyCopy>
-          {viaLink
-            ? "Open your request for the pickup and return times."
-            : "Check the borrow requests page for checkout details."}
-        </BodyCopy>
-      ) : null}
+      <FrameCopy paragraphs={frame.below} />
       <CtaButton href={requestsUrl} label={viaLink ? "View request" : "View requests"} />
       <EmailSignOff />
     </EmailLayout>

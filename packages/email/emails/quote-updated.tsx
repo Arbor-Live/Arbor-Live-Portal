@@ -1,5 +1,5 @@
+import { quoteUpdatedFrame } from "@arbor/format";
 import {
-  BodyCopy,
   ContactNote,
   CtaButton,
   DataCard,
@@ -7,6 +7,9 @@ import {
   EmailLayout,
   EmailSignOff,
   EventDetailsSection,
+  FrameCopy,
+  FrameText,
+  MessageCopy,
   MutedCopy,
 } from "./_components/email-layout";
 import { currency } from "./_components/format";
@@ -34,7 +37,15 @@ export function QuoteUpdatedEmail({
   managerEmail,
   senderName,
 }: QuoteUpdatedEmailProps) {
-  const greeting = recipientName ? `Hi ${recipientName},` : "Hi!";
+  const frame = quoteUpdatedFrame({
+    recipientName,
+    senderName,
+    eventTitle,
+    reason,
+    requestNote,
+    previousTotalUsd,
+  });
+  const [intro, ...asides] = frame.above;
   const difference =
     previousTotalUsd === undefined ? null : Math.round((newTotalUsd - previousTotalUsd) * 100) / 100;
   const differenceLabel =
@@ -42,7 +53,6 @@ export function QuoteUpdatedEmail({
       ? "No change"
       : `${difference > 0 ? "+" : "−"}${currency(Math.abs(difference))}`;
 
-  const answersRequest = reason === "changes_requested";
   const firstSend = previousTotalUsd === undefined;
 
   return (
@@ -50,25 +60,14 @@ export function QuoteUpdatedEmail({
       preview={firstSend ? `Your quote for ${eventTitle}` : `Your quote for ${eventTitle} was updated`}
       heading={firstSend ? "Your Quote" : "Quote Updated"}
     >
-      <BodyCopy>{greeting}</BodyCopy>
-      {answersRequest ? (
-        <BodyCopy>
-          We looked at the changes you asked for on the quote for {eventTitle}. Please review it and
-          approve it, or tell us what else should change.
-        </BodyCopy>
-      ) : reason === "revised" ? (
-        <BodyCopy>
-          {firstSend ? "Here's" : "We revised"} the quote for {eventTitle}. Please
-          review it and approve it, or tell us what should change.
-        </BodyCopy>
-      ) : (
-        <BodyCopy>
-          We updated the quote you approved for {eventTitle}. Please review the changes and approve it
-          again so we can keep planning.
-        </BodyCopy>
-      )}
-      {answersRequest && requestNote ? <MutedCopy>You asked: “{requestNote}”</MutedCopy> : null}
-      {changeNote ? <BodyCopy>“{changeNote}”</BodyCopy> : null}
+      <FrameCopy paragraphs={[frame.greeting, intro]} />
+      {asides.map((text, index) => (
+        <MutedCopy key={index}>
+          <FrameText text={text} />
+        </MutedCopy>
+      ))}
+      <MessageCopy text={changeNote} />
+      <FrameCopy paragraphs={frame.below} />
       <EventDetailsSection
         eventTitle={eventTitle}
         venueName={venueName}

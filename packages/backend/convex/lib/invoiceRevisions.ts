@@ -240,8 +240,7 @@ export async function ensureChangeRequestRevision(ctx: MutationCtx, invoice: Doc
   if (invoice.clientApprovalStatus !== "changes_requested") return null;
   const latest = await latestInvoiceRevision(ctx, invoice._id);
   if (latest?.kind === "changes_requested") return latest;
-  const snapshot =
-    (await latestClientFacingSnapshot(ctx, invoice._id)) ?? (await snapshotInvoice(ctx, invoice));
+  const snapshot = await unrecordedRequestSnapshot(ctx, invoice);
   const { revisionId } = await recordInvoiceRevision(ctx, invoice._id, snapshot, {
     kind: "changes_requested",
     at: invoice.changesRequestedAt ?? Date.now(),
@@ -250,6 +249,20 @@ export async function ensureChangeRequestRevision(ctx: MutationCtx, invoice: Doc
     recordedLate: true,
   });
   return await ctx.db.get(revisionId);
+}
+
+/** What a change request from before revisions recorded them was about. */
+async function unrecordedRequestSnapshot(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+  return (await latestClientFacingSnapshot(ctx, invoice._id)) ?? (await snapshotInvoice(ctx, invoice));
+}
+
+/** The total and note `ensureChangeRequestRevision` would have for the open change request, without recording it. */
+export async function openChangeRequest(ctx: QueryCtx | MutationCtx, invoice: Doc<"invoices">) {
+  if (invoice.clientApprovalStatus !== "changes_requested") return null;
+  const latest = await latestInvoiceRevision(ctx, invoice._id);
+  if (latest?.kind === "changes_requested") return { totalUsd: latest.totalUsd, note: latest.note };
+  const { totalUsd } = await unrecordedRequestSnapshot(ctx, invoice);
+  return { totalUsd, note: invoice.clientApprovalNote?.trim() || undefined };
 }
 
 /** Newest first. A quote goes back and forth a handful of times, so 50 is plenty. */

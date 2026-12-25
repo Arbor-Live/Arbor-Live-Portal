@@ -1,11 +1,12 @@
-import { Fragment } from "react";
+import { bookingRequestDeclinedFrame } from "@arbor/format";
 import {
-  BodyCopy,
   CtaButton,
   DataCard,
   DetailRow,
   EmailLayout,
   EmailSignOff,
+  FrameCopy,
+  MessageCopy,
 } from "./_components/email-layout";
 import type { BookingRequestDeclinedEmailProps } from "../src/types";
 
@@ -17,33 +18,16 @@ export function BookingRequestDeclinedEmail({
   clientMessage,
   trackingUrl,
 }: BookingRequestDeclinedEmailProps) {
-  const greeting = recipientName ? `Hi ${recipientName},` : "Hi!";
+  const frame = bookingRequestDeclinedFrame({ recipientName, requestNumber, eventName });
   const subject = eventName?.trim() || requestNumber;
-  const messageParagraphs = (clientMessage ?? "")
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
 
   return (
     <EmailLayout
       preview={`Update on your request: ${subject}`}
       heading="Update on your request"
     >
-      <BodyCopy>{greeting}</BodyCopy>
-      <BodyCopy>
-        We&apos;re not able to take on <strong>{subject}</strong> as requested. You can see the
-        details on your request page.
-      </BodyCopy>
-      {messageParagraphs.map((paragraph, index) => (
-        <BodyCopy key={index}>
-          {paragraph.split("\n").map((line, lineIndex) => (
-            <Fragment key={lineIndex}>
-              {lineIndex > 0 ? <br /> : null}
-              {line}
-            </Fragment>
-          ))}
-        </BodyCopy>
-      ))}
+      <FrameCopy paragraphs={[frame.greeting, ...frame.above]} />
+      <MessageCopy text={clientMessage} />
       <DataCard title="Request Summary">
         <DetailRow label="Request" value={requestNumber} />
         {eventName ? <DetailRow label="Event" value={eventName} /> : null}

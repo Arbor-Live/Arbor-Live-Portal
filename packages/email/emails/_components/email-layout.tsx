@@ -14,7 +14,8 @@ import {
   Section,
   Text,
 } from "react-email";
-import type { CSSProperties, ReactNode } from "react";
+import { Fragment, type CSSProperties, type ReactNode } from "react";
+import { emailSignOff, messageParagraphs, type EmailText } from "@arbor/format";
 import {
   ARBOR_CONTACT_EMAIL,
   ARBOR_MASTHEAD_URL,
@@ -220,6 +221,56 @@ export function MutedCopy({ children }: { children: ReactNode }) {
   return <Text className={DARK.muted} style={mutedText}>{children}</Text>;
 }
 
+function lineBreaks(lines: string[]) {
+  return lines.map((line, index) => (
+    <Fragment key={index}>
+      {index > 0 ? <br /> : null}
+      {line}
+    </Fragment>
+  ));
+}
+
+/** A sentence from the email's frame (`@arbor/format`), which the composer shows too. */
+export function FrameText({ text }: { text: EmailText }) {
+  return text.map((part, index) =>
+    typeof part === "string" ? (
+      <Fragment key={index}>{lineBreaks(part.split("\n"))}</Fragment>
+    ) : (
+      <strong key={index}>{part.strong}</strong>
+    ),
+  );
+}
+
+export function FrameCopy({ paragraphs }: { paragraphs: (EmailText | null | undefined)[] }) {
+  return paragraphs.map((text, index) =>
+    text ? (
+      <BodyCopy key={index}>
+        <FrameText text={text} />
+      </BodyCopy>
+    ) : null,
+  );
+}
+
+/** Text a person typed, as its own paragraphs, with their line breaks. */
+export function MessageCopy({ text }: { text?: string }) {
+  return messageParagraphs(text ?? "").map((lines, index) => <BodyCopy key={index}>{lineBreaks(lines)}</BodyCopy>);
+}
+
+/** Text a person typed, inside a details row, with their line breaks. */
+export function MessageLines({ text }: { text: string }) {
+  return messageParagraphs(text).map((lines, index) => (
+    <Fragment key={index}>
+      {index > 0 ? (
+        <>
+          <br />
+          <br />
+        </>
+      ) : null}
+      {lineBreaks(lines)}
+    </Fragment>
+  ));
+}
+
 export function AlertBanner({ children }: { children: ReactNode }) {
   return (
     <Section className={DARK.alert} style={alertBannerStyle}>
@@ -413,17 +464,7 @@ export function CtaButton({
 export function EmailSignOff({ senderName }: { senderName?: string }) {
   return (
     <Text className={DARK.muted} style={signOffStyle}>
-      Best regards,
-      <br />
-      {senderName ? (
-        <>
-          {senderName}
-          <br />
-          Arbor Live
-        </>
-      ) : (
-        "The Arbor Live Team"
-      )}
+      {lineBreaks(emailSignOff(senderName))}
     </Text>
   );
 }

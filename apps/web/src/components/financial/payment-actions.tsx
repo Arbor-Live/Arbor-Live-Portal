@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation } from "convex/react";
+import { EmailMessageField } from "@/components/email-message/email-message-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,10 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
 import { MarkReceivedDialog, type MarkReceivedValues } from "@/components/financial/mark-received-dialog";
 import { useSessionViewer } from "@/components/session-shell-provider";
-import { Textarea } from "@/components/ui/textarea";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
@@ -154,7 +153,7 @@ export function usePaymentActions() {
         }}
       >
         <DialogContent
-          className="sm:max-w-md"
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
           data-testid="invalidate-proof-dialog"
         >
           <DialogHeader>
@@ -165,18 +164,21 @@ export function usePaymentActions() {
                 : null}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
-            <Label htmlFor="invalidate-proof-note">Reason (the client sees this)</Label>
-            <Textarea
-              id="invalidate-proof-note"
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder="Reason for invalidation (required)"
-            />
+          <EmailMessageField
+            // A held frame names the client, so another proof starts a new field.
+            key={invalidating?.submissionId}
+            id="invalidate-proof-note"
+            label="Reason (the client sees this)"
+            value={note}
+            onChange={setNote}
+            placeholder="Reason for invalidation (required)"
+            source={invalidating && { kind: "payment_proof_rejection", submissionId: invalidating.submissionId }}
+            sending={invalidateBusy}
+          >
             {!note.trim() ? (
               <p className="text-xs text-muted-foreground">A reason is required.</p>
             ) : null}
-          </div>
+          </EmailMessageField>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setInvalidating(null)}>
               Cancel

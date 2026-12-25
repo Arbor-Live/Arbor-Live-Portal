@@ -200,6 +200,9 @@ uppercase type chip per row (`TypeChip` and `RAIL_STYLES` in
   `ArtistSelect` / `UserSelect`), `Button`, `ToggleGroup`, `DropdownMenu`,
   `Dialog`, `Sheet`, `Switch`, `Label`. No raw `<select>`, `<textarea>`, or
   hand-rolled `<div role="dialog">` overlays.
+- Text that goes out in an email uses `EmailMessageField`
+  (`components/email-message/email-message-field.tsx`), never a bare
+  `Textarea`: it shows what the email puts around the text and previews it.
 - Every `Label` has `htmlFor` pointing at its input `id`. Use distinct id
   prefixes when two forms can render at once.
 - Dropdowns inside a `Dialog` or `Sheet` must not shift the layout. The shared
@@ -320,6 +323,7 @@ labels (`TAB_ICONS` in `event-workspace-nav.tsx`, `MOMENT_ICONS` in
 | Opens elsewhere / new tab | `ArrowSquareOutIcon` (`size-3`, after the label) |
 | Copy | `CopyIcon` |
 | Email / invite | `EnvelopeSimpleIcon` |
+| Preview (the finished email, a page as others see it) | `EyeIcon` |
 | Phone number | `PhoneIcon` (`size-3.5`, before a `tel:` link) |
 | Artist outreach (acts we asked to play) | `PhoneOutgoingIcon` |
 | Filter (the FilterBar button) | `FunnelSimpleIcon` |
