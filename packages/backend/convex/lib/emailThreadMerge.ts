@@ -1,6 +1,7 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { docBytes } from "./docBytes";
 import { loadThreadDocs, seenFrom, teamMailCheck } from "./emailInboxState";
 import {
   type BookingDocCache,
@@ -41,9 +42,6 @@ export function newMoveBudget(): MoveBudget {
   return { messages: MOVE_BATCH, bytes: MOVE_BYTES };
 }
 
-function approxBytes(doc: object) {
-  return JSON.stringify(doc).length;
-}
 /** Read marks per thread: one per staff member who opened it. */
 const READ_MARK_LIMIT = 200;
 /** Threads still emptying into one thread, handed on per mutation when it is deleted. */
@@ -112,7 +110,11 @@ async function isOnlyEventsQuote(
   refs: BookingRefs,
 ) {
   const invoiceId = owner.invoiceId;
-  if (!invoiceId || owner.requestId || !refs.eventId || thread.eventId !== refs.eventId) return false;
+  // Only an event with no request: one that has a request is that request's booking, and a
+  // quote it was moved onto and off again is someone else's.
+  if (!invoiceId || owner.requestId || refs.requestId || !refs.eventId || thread.eventId !== refs.eventId) {
+    return false;
+  }
   const onQuote = await ctx.db
     .query("events")
     .withIndex("by_invoiceId", (q) => q.eq("invoiceId", invoiceId))
@@ -388,7 +390,7 @@ export async function moveThread(
     await ctx.db.patch(message._id, { threadId: into._id });
     messages.push(message);
     budget.messages -= 1;
-    budget.bytes -= approxBytes(message);
+    budget.bytes -= docBytes(message);
   }
 
   // Booking emails the same way, against what is left of the same budget.
@@ -408,7 +410,7 @@ export async function moveThread(
       booking: { ...notification.booking, threadId: into._id },
     });
     notificationsMoved += 1;
-    budget.bytes -= approxBytes(notification);
+    budget.bytes -= docBytes(notification);
   }
   const more = spent() || notificationsLeft;
 

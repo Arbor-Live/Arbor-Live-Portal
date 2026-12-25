@@ -193,6 +193,36 @@ describe("getThreadHeaders", () => {
     ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
   });
 
+  it("reads the thread a mid-merge thread is emptying into, where its earlier mail went", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    await insertMessage(t, threadId, 1, "m1@x.test");
+    const { emptying, notificationId } = await t.run(async (ctx) => {
+      const emptying = await ctx.db.insert("emailThreads", {
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+        mergingIntoId: threadId,
+      });
+      // Its email hasn't moved yet: the next batch takes it.
+      const notificationId = await ctx.db.insert("emailNotifications", {
+        template: "booking_reply",
+        status: "queued",
+        to: "maya@client.test",
+        subject: "Re: Winter Gala",
+        booking: { threadId: emptying, from: '"Arbor Live" <bookings@arbor.st>' },
+        idempotencyKey: "booking_reply:mid-merge",
+        payload: {},
+        createdAt: SENT_AT,
+      });
+      return { emptying, notificationId };
+    });
+
+    expect(
+      await t.query(internal.emailOutbound.getThreadHeaders, { threadId: emptying, notificationId }),
+    ).toEqual({ inReplyTo: "m1@x.test", references: ["m1@x.test"] });
+  });
+
   it("is empty for a thread with no messages", async () => {
     const t = makeTest();
     const { threadId } = await seedThread(t);

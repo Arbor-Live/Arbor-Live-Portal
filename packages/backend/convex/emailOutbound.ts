@@ -10,6 +10,7 @@ import {
 } from "./_generated/server";
 import { resendClient } from "./email/resendClient";
 import { buildThreadReferences } from "./lib/bookingEmail";
+import { mergeDestination } from "./lib/emailThreadMerge";
 import { MAX_BODY_CHARS, normalizeMessageId } from "./lib/inboundEmail";
 
 const RESEND_EMAILS_URL = "https://api.resend.com/emails";
@@ -42,18 +43,34 @@ export const getThreadHeaders = internalQuery({
   handler: async (ctx, args) => {
     const notification = args.notificationId ? await ctx.db.get(args.notificationId) : null;
     const threadId = notification?.booking?.threadId ?? args.threadId;
-    const oldest = await ctx.db
-      .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
-      .take(HEADER_SCAN_LIMIT);
-    const newest = await ctx.db
-      .query("emailMessages")
-      .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
-      .order("desc")
-      .take(HEADER_SCAN_LIMIT);
+    // Mid-merge the conversation is split: the older mail has moved on (oldest first) and the
+    // rest, perhaps none, is still here. Read both, so the reply threads either way.
+    const thread = await ctx.db.get(threadId);
+    const end = thread?.mergingIntoId ? await mergeDestination(ctx, thread) : null;
+    const threadIds = end && end._id !== threadId ? [threadId, end._id] : [threadId];
+    const oldest: Doc<"emailMessages">[] = [];
+    const newest: Doc<"emailMessages">[] = [];
+    for (const id of threadIds) {
+      oldest.push(
+        ...(await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", id))
+          .take(HEADER_SCAN_LIMIT)),
+      );
+      newest.push(
+        ...(await ctx.db
+          .query("emailMessages")
+          .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", id))
+          .order("desc")
+          .take(HEADER_SCAN_LIMIT)),
+      );
+    }
+    const byTime = (a: Doc<"emailMessages">, b: Doc<"emailMessages">) => a.receivedAt - b.receivedAt;
+    oldest.sort(byTime);
+    newest.sort(byTime);
     return buildThreadReferences({
       root: oldest.find((message) => message.messageId)?.messageId,
-      recent: newest.reverse().flatMap((message) => message.messageId ?? []),
+      recent: newest.slice(-HEADER_SCAN_LIMIT).flatMap((message) => message.messageId ?? []),
     });
   },
 });

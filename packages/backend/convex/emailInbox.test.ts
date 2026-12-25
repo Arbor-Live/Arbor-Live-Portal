@@ -628,18 +628,20 @@ describe("emailInbox unread state", () => {
     });
     await expect(
       as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-CCCCCCC", fromThreadId: null }),
-    ).rejects.toThrow(/Someone else just moved/);
+    ).rejects.toThrow(/moved since you opened it/);
     await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: lost._id, fromThreadId: null })).rejects.toThrow(
-      /Someone else just moved/,
+      /moved since you opened it/,
     );
     expect((await t.run((ctx) => ctx.db.get(lost._id)))!.threadId).toBe(threadId);
   });
 
-  it("knows the quote's manager by their account email when the quote names none", async () => {
+  it.each([undefined, "alex at stanford"])(
+    "knows the quote's manager by their account email when the quote's is %s",
+    async (managerEmail) => {
     const t = makeTest();
     const manager = await createUser(t, { email: "alex@stanford.edu" });
     const ids = await seedBooking(t);
-    await t.run((ctx) => ctx.db.patch(ids.invoiceId, { managerUserId: manager._id, managerEmail: undefined }));
+    await t.run((ctx) => ctx.db.patch(ids.invoiceId, { managerUserId: manager._id, managerEmail }));
     await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 4, 18) }));
     // The manager replies all from the address replies copy them on.
     await t.mutation(
@@ -653,7 +655,8 @@ describe("emailInbox unread state", () => {
     );
     const { as } = await opsViewer(t);
     expect((await as.query(api.emailInbox.listThreads, {})).threads[0]).toMatchObject({ needsReply: false });
-  });
+    },
+  );
 
   it("lists less of Unmatched rather than read past one query's limit", async () => {
     const t = makeTest();
@@ -677,6 +680,51 @@ describe("emailInbox unread state", () => {
     const { as } = await opsViewer(t);
     const listed = await as.query(api.emailInbox.listUnmatched, { now: Date.now() });
     expect(listed.length).toBeGreaterThan(0);
+    expect(listed.length).toBeLessThanOrEqual(Math.ceil(INBOX_READ_BYTES / 900_000));
+  });
+
+  it("refuses a move made on a view of a conversation that has since merged away", async () => {
+    const t = makeTest();
+    await seedAnswered(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    // Opened on a thread that merged and was deleted; where the email went since is unknown.
+    const gone = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 });
+      await ctx.db.delete(id);
+      return id;
+    });
+    const { as } = await opsViewer(t);
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-CCCCCCC", fromThreadId: gone }),
+    ).rejects.toThrow(/moved since you opened it/);
+    await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: gone })).rejects.toThrow(
+      /moved since you opened it/,
+    );
+  });
+
+  it("counts text outside ASCII as the bytes it takes when budgeting a read", async () => {
+    const t = makeTest();
+    for (let index = 0; index < 10; index += 1) {
+      await t.mutation(
+        internal.emailInbound.recordInboundEmail,
+        inbound({
+          resendEmailId: `re_euro_${index}`,
+          messageId: `euro${index}@client.test`,
+          to: ["hello@arbor.st"],
+          fromEmail: `sender${index}@client.test`,
+          receivedAt: Date.UTC(2026, 10, 3, 18) + index,
+        }),
+      );
+    }
+    // 300k characters, 900 kB in UTF-8.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { fullText: "€".repeat(300_000) });
+      }
+    });
+    const { as } = await opsViewer(t);
+    const listed = await as.query(api.emailInbox.listUnmatched, { now: Date.now() });
     expect(listed.length).toBeLessThanOrEqual(Math.ceil(INBOX_READ_BYTES / 900_000));
   });
 

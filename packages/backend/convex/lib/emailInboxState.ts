@@ -3,7 +3,8 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { BOOKING_CC_EMAIL } from "../email/constants";
 import { findAuthUsersByIds } from "./auth";
 import { bookingsAddress } from "./bookingEmail";
-import { inboundEmailDomain } from "./emailAddresses";
+import { docBytes } from "./docBytes";
+import { inboundEmailDomain, normalizePlainAddress } from "./emailAddresses";
 
 /**
  * What the inbox's unread state is made of, shared by everything that puts
@@ -77,7 +78,8 @@ export async function teamMailCheck(
   cache: Map<string, string | null> = new Map(),
 ) {
   let account: string | null = null;
-  if (invoice && !invoice.managerEmail?.trim() && invoice.managerUserId) {
+  // As the reply's CC does: the account email when the quote's is missing or not an address.
+  if (invoice && !normalizePlainAddress(invoice.managerEmail ?? "") && invoice.managerUserId) {
     const cached = cache.get(invoice.managerUserId);
     if (cached !== undefined) account = cached;
     else {
@@ -123,8 +125,9 @@ export async function lateMarkOnArrival(
 }
 
 /**
- * The late-mail mark from the client mail still on the thread, after one
- * email left it: the latest arrival of client mail that arrived after a
+ * The late-mail mark after one email left the thread: unchanged while the
+ * client email that set it is still there; otherwise worked out from the
+ * client mail still on the thread: the latest arrival of client mail that arrived after a
  * newer-dated email was already there. Undefined when none is left. A thread
  * longer than one read (by count or by size, checked as it reads) keeps its
  * mark: late mail is older-dated, so it may be in the part not read, and a
@@ -141,12 +144,20 @@ export async function lateMarkFromMessages(ctx: MutationCtx, thread: Doc<"emailT
   let bytes = 0;
   let earliestNewer = Number.POSITIVE_INFINITY;
   let mark: number | undefined;
+  const current = thread.lateInboundAt;
   for await (const message of newestFirst) {
     count += 1;
-    bytes += JSON.stringify(message).length;
-    if (count > LATE_SCAN_LIMIT || bytes > LATE_SCAN_BYTES) return thread.lateInboundAt;
+    bytes += docBytes(message);
+    if (count > LATE_SCAN_LIMIT || bytes > LATE_SCAN_BYTES) return current;
+    if (fromTeam(message)) {
+      earliestNewer = Math.min(earliestNewer, arrivedAt(message));
+      continue;
+    }
+    // The client email that set the mark is still here (late delivery, filing and merges all set
+    // it to when that email could first be seen): the mark stands, whatever left the thread.
+    if (current !== undefined && seenFrom(message) >= current) return current;
     const arrived = arrivedAt(message);
-    if (arrived > earliestNewer && !fromTeam(message)) mark = Math.max(mark ?? 0, arrived);
+    if (arrived > earliestNewer) mark = Math.max(mark ?? 0, arrived);
     earliestNewer = Math.min(earliestNewer, arrived);
   }
   return mark;

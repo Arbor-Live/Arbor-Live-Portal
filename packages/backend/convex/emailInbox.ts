@@ -23,6 +23,7 @@ import {
   type ThreadDocs,
 } from "./lib/emailInboxState";
 import { bookingsForSender } from "./lib/emailSenderMatch";
+import { docBytes } from "./lib/docBytes";
 import { mergeDestination, mergeThreadWithBooking } from "./lib/emailThreadMerge";
 
 /** Where staff saw an email when they chose to move it: its thread, or null for Unmatched. */
@@ -42,12 +43,15 @@ async function requireStillWhereSeen(
   const now = message.threadId ?? null;
   if (now === seenOn) return;
   if (seenOn && now) {
+    // Still merging on: the email is in the conversation they saw. A thread already gone can't
+    // say where its mail went, so that is refused too; the page shows where the email is now.
     const was = await ctx.db.get(seenOn);
-    // That thread finished merging, and its mail went with it.
-    if (!was) return;
-    if ((await mergeDestination(ctx, was))?._id === now) return;
+    if (was && (await mergeDestination(ctx, was))?._id === now) return;
   }
-  appError("EMAIL_MOVED_MEANWHILE", "Someone else just moved this email. Check where it is now, then try again.");
+  appError(
+    "EMAIL_MOVED_MEANWHILE",
+    "This email moved since you opened it (someone moved it, or its conversation merged). Check where it is now, then try again.",
+  );
 }
 import { getOrCreateThreadForBooking } from "./lib/emailThreads";
 import { appError } from "./lib/errors";
@@ -73,9 +77,6 @@ const UNMATCHED_LIMIT = 50;
  */
 export const INBOX_READ_BYTES = 6_000_000;
 
-function docBytes(doc: object) {
-  return JSON.stringify(doc).length;
-}
 /** The viewer's own follows read to decide "Mine". */
 const FOLLOW_LIMIT = 500;
 /** Events the viewer manages, read to count their quotes' conversations as "Mine". */

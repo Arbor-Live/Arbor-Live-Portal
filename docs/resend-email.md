@@ -170,7 +170,8 @@ from there (see [Staff replies](#staff-replies)).
   request's only if it names the same client or billing contact. A live quote
   for the same client (billing contact, else email) takes over from a voided
   one, so re-issuing a quote keeps the conversation. An event taken off a quote
-  that no event is on any more keeps its conversation, unless the event left more
+  that no event is on any more keeps its conversation (an event with no request
+  only: one with a request is that request's booking), unless the event left more
   than one such quote: then each stays its own client's, and the event starts
   a fresh one. A booking whose threads are all still emptying elsewhere joins
   where they end up only if that is its own thread; otherwise it starts its
@@ -227,12 +228,15 @@ from there (see [Staff replies](#staff-replies)).
   kept). Unmatched mail has the Inbox's own gate: Operations or admins, in Arbor
   Live's context (an admin previewing an artist's organization can't read it).
   Filing, moving and unfiling name where staff saw the email (`fromThreadId`,
-  null for Unmatched) and are refused if someone else moved it since (its
-  thread merging on doesn't count). Filing (or moving) stamps `filedAt`: the email is new on its thread from
+  null for Unmatched) and are refused if it moved since: someone moved it, or
+  the conversation it was seen on merged and is gone (it merging on, still
+  there, doesn't count). Filing (or moving) stamps `filedAt`: the email is new on its thread from
   then on, and filed under a newer email it sets the thread's `lateInboundAt`
   like late delivery. Moving or unfiling one works the source thread's
   `lateInboundAt` out again from the mail left (up to 200 messages or about
-  4 MB read; a bigger thread keeps its mark). Moving or unfiling mail already
+  4 MB read; a bigger thread keeps its mark). While the client email that set
+  the mark (late delivery, filing or a merge) is still on the thread, the mark
+  stands. Moving or unfiling mail already
   on a booking needs Operations access in Arbor Live's context
   (`requireOperationsAccess`), the same context its booking page is read in.
 - **Stored text.** `bodyText` is the reply with quoted history cut
@@ -308,7 +312,8 @@ notification stores `booking: { threadId, from }`.
   uses the raw SDK (see [Outbound sending](#outbound-sending)).
   `emailOutbound.getThreadHeaders` reads the stored messages, inbound and
   outbound, of the thread the email is on when the headers are built (a merge
-  during rendering moves it): `In-Reply-To` is the newest message's id and `References` is the
+  during rendering moves it), and, while that thread is still emptying into
+  another, of that one too: `In-Reply-To` is the newest message's id and `References` is the
   thread's first id plus the newest nine (ten in all, well under the 998-character
   header line limit).
 - **Recording.** `emailOutbound.markBookingEmailSent` marks the notification sent
@@ -349,11 +354,13 @@ box as the booking's Email card
   `getThreadSummary`.
 - **Needs reply.** The newest email is from outside Arbor Live: not ours, not
   the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager (its
-  `managerEmail`, else the manager's account email, which replies copy), and
+  `managerEmail`, else, when that is missing or not an address, the manager's
+  account email, which replies copy), and
   not from the inbound domain (`teamMailCheck`).
 - **Read budget.** The list, Unmatched and the badge read emails one at a time
-  and stop at about 6 MB (`INBOX_READ_BYTES`), since an email can carry 100k
-  characters; the list then shows fewer rows and says it is truncated.
+  and stop at about 6 MB (`INBOX_READ_BYTES`, counted as UTF-8 bytes by
+  `lib/docBytes.ts`, as are the merge and late-mail budgets), since an email
+  can carry 100k characters; the list then shows fewer rows and says it is truncated.
 - **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
   newest email arrived after the viewer last opened it. "Arrived" is the latest
   of its send time, when it was stored and when it was filed (`filedAt`), so

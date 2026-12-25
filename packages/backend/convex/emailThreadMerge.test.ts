@@ -1016,6 +1016,50 @@ describe("merging a booking's email threads", () => {
     }
   });
 
+  it("keeps a merge's unread mark when another email is taken off the thread", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    // Our reply ends the quote's thread; the event's client email ends up behind it.
+    await answer(t, ids.quoteThreadId, Date.UTC(2026, 11, 1));
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+    const { as } = await opsViewer(t);
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]).toMatchObject({ unread: true });
+
+    // A newer email filed there by mistake, then taken off again.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ fromEmail: "stranger@else.test", receivedAt: Date.UTC(2026, 11, 3) }),
+    );
+    const stray = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
+      (row) => row.fromEmail === "stranger@else.test",
+    )!;
+    await as.mutation(api.emailInbox.fileEmail, { messageId: stray._id, reference: "ALINV-BBBBBBB", fromThreadId: null });
+    await as.mutation(api.emailInbox.unfileEmail, { messageId: stray._id, fromThreadId: ids.quoteThreadId });
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]).toMatchObject({ unread: true });
+  });
+
+  it("doesn't merge an event's request into a quote the event was moved onto and off", async () => {
+    const t = makeTest();
+    const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
+    const eventId = await seedEvent(t, { sourceEventRequestId: requestId });
+    const otherQuote = await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC", clientEmail: "sam@other.test" });
+    const threads = await t.run(async (ctx) => [
+      await ctx.db.insert("emailThreads", { requestId, lastMessageAt: 0, messageCount: 0, createdAt: 0 }),
+      // The other client's conversation, from while the event was on their quote.
+      await ctx.db.insert("emailThreads", {
+        invoiceId: otherQuote,
+        eventId,
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+      }),
+    ]);
+
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId }));
+    for (const thread of threads) expect(await t.run((ctx) => ctx.db.get(thread))).not.toBeNull();
+  });
+
   it("follows a chain of unfinished merges to the conversation a deep link opens", async () => {
     const t = makeTest();
     const ids = await seedSplitBooking(t);
