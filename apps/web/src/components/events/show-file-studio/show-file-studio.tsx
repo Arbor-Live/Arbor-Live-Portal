@@ -18,6 +18,7 @@ import {
   SHOW_TARGETS,
   SHOW_TARGET_LABEL,
   BOX_CAPACITY,
+  showTargetDesk,
   type PortAssignment,
   type ShowTarget,
   type SnakeId,
@@ -43,7 +44,8 @@ import { ChannelInspector } from "@/components/events/show-file-studio/channel-i
 import { ChannelList } from "@/components/events/show-file-studio/channel-list";
 import { DeskImportDialog, type DeskFileText } from "@/components/events/show-file-studio/desk-import-dialog";
 import { FxRackView } from "@/components/events/show-file-studio/fx-rack-view";
-import { DeskLayersPreview, NightPanel } from "@/components/events/show-file-studio/night-panel";
+import { NightPanel } from "@/components/events/show-file-studio/night-panel";
+import { FaderSetupView } from "@/components/events/show-file-studio/fader-setup-view";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
 import { StartingFileCard } from "@/components/events/show-file-studio/starting-file-card";
 import {
@@ -322,7 +324,13 @@ export function ShowFileStudio({
               canEdit={canEdit}
             />
           ) : (
-            <DeskLayersPreview allocation={allocation} />
+            <FaderSetupView
+              allocation={allocation}
+              plan={plan}
+              wing={showTargetDesk(target) === "wing"}
+              apply={apply}
+              canEdit={canEdit}
+            />
           )}
 
           {view === "faceplate" && allocation.removed.length > 0 ? (

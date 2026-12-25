@@ -68,6 +68,12 @@ function assertPlanBounds(plan: Infer<typeof patchPlanValue>): void {
       throw new Error("Patch edit is too long.");
     }
   }
+  if ((plan.faders?.custom?.length ?? 0) > 24) throw new Error("Too many faders.");
+  for (const ref of plan.faders?.custom ?? []) {
+    if ((ref.kind === "channel" ? ref.key : ref.kind === "dca" ? ref.group : "").length > 200) {
+      throw new Error("Fader entry is too long.");
+    }
+  }
   const vocalFx = plan.fx?.vocals ?? [];
   if (vocalFx.length > MAX_VOCAL_FX) throw new Error("Too many vocal FX settings.");
   for (const entry of vocalFx) {

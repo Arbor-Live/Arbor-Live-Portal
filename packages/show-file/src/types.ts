@@ -97,7 +97,30 @@ export type PatchPlan = {
    * default: every vocal gets pitch correction and a de-esser. See `fx-rack.ts`.
    */
   fx?: PatchFx;
+  /**
+   * How the night lands on the WING Compact's USER1 faders. Absent means the
+   * smart layout (vocals exploded, kit on a DCA, band by group). See `layers.ts`.
+   */
+  faders?: FaderSetup;
 };
+
+/** A fader preset (`FADER_PRESETS` in `layers.ts`). */
+export type FaderPreset = "smart" | "dcas" | "channels";
+
+/** What one fader carries in a custom layout. */
+export type FaderRef =
+  /** A DCA: a desk group id, or "fx" (Vox FX) / "melody". */
+  | { kind: "dca"; group: string }
+  /** A channel, by night row key. */
+  | { kind: "channel"; key: string }
+  /** Left blank on purpose. */
+  | { kind: "empty" };
+
+/**
+ * The crew's fader setup: a preset, or a custom order of faders 1–24 (fader 12
+ * is always USB walk-in music and is skipped). `custom` wins when set.
+ */
+export type FaderSetup = { preset?: FaderPreset; custom?: FaderRef[] };
 
 /** Which effects of the vocal chain a vocal gets. */
 export type VocalFxChoice = {
