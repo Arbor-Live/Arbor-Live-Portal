@@ -126,6 +126,7 @@ export type {
   ChannelSignalPath,
   FaderSpot,
   NightSignalOverview,
+  RigEngine,
   SignalDca,
   SignalInsert,
   SignalOutput,

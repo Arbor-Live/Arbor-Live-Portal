@@ -247,7 +247,8 @@ vocal inserts (`vocalFxCandidates` + `planVocalFx`) and scene recall
 (`sceneRecallStrips`), so the view cannot disagree with the download. The
 browser has no copy of the 350 KB template, so the template's loaded FX
 engines are listed in `DEFAULT_TEMPLATE_FX_ENGINES`, and a test fails if they
-drift from `Default.snap`. Definitions live in
+drift from `Default.snap`. When the show builds on a house file, the view uses
+that file's engines instead (`StartingFileSummary.fxEngines`). Definitions live in
 `apps/web/src/components/events/show-file-studio/glossary.ts`; wrap a label in
 `<Term id="…">` to teach it. Never put a `<Term>` inside another button.
 

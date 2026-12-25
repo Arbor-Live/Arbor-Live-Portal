@@ -4,13 +4,14 @@ import {
   DEFAULT_PATCH_PLAN,
   allocateEventPatch,
   channelSignalPath,
+  checkStartingFile,
   fileStem,
   nightSignalOverview,
   portForRow,
   type ShowBandInput,
 } from "./index";
 import { DEFAULT_TEMPLATE_FX_ENGINES } from "./fx-plan";
-import { buildBandSnap, buildNightSnap, loadDefaultTemplate } from "./node";
+import { buildBandSnap, buildNightSnap, loadDefaultTemplate, loadStartingBlueprint } from "./node";
 
 function input(
   partial: Partial<RiderInputChannel> & Pick<RiderInputChannel, "id" | "channel" | "source">,
@@ -165,6 +166,23 @@ describe("channel signal path", () => {
 
   it("returns null for a row that is not on the patch", () => {
     expect(channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "nope#0")).toBeNull();
+  });
+
+  it("follows a house file's own engines, never the ones it uses itself", () => {
+    const house = loadDefaultTemplate();
+    // The only de-esser is on the mains, and one PCORR is all the house loads.
+    for (const slot of ["12", "13", "14"]) house.ae_data.fx![slot] = { mdl: "NONE" };
+    (house.ae_data.main as Record<string, Record<string, unknown>>)["1"]!.postins = { on: true, ins: "FX11" };
+    const check = checkStartingFile(JSON.stringify(house));
+    if (!check.ok) throw new Error(check.error);
+    const path = channelSignalPath(allocation, DEFAULT_PATCH_PLAN, "vox.lead#0", check.summary.fxEngines)!;
+    expect(path.processing.inserts).toEqual([{ point: "pre", model: "PCORR", slot: 15 }]);
+    expect(path.processing.complete).toBe(false);
+    const channel = buildNightSnap(loadStartingBlueprint(house), allocation).ae_data.ch[
+      String(path.strip.strip)
+    ] as Record<string, { ins?: string }>;
+    expect(channel.preins?.ins).toBe("FX15");
+    expect(channel.postins?.ins).toBe("NONE");
   });
 
   it("leaves a vocal past the loaded engines without that insert", () => {

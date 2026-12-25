@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction } from "convex/react";
+import { useAction, useQuery } from "convex/react";
 import {
   ArrowClockwiseIcon,
   ArrowCounterClockwiseIcon,
@@ -123,6 +123,7 @@ export function ShowFileStudio({
     redo,
     apply,
   });
+  const startingFile = useQuery(api.showTemplates.forEvent, { eventId });
   const deskWarnings = useDeskWarnings(eventId, target, plan, studio.saveStatus);
 
   if (studio.status === "loading") {
@@ -310,7 +311,14 @@ export function ShowFileStudio({
               canEdit={canEdit}
             />
           ) : view === "flow" ? (
-            <SignalFlowView allocation={allocation} plan={plan} selectedKey={selectedKey} onSelect={setSelectedKey} />
+            <SignalFlowView
+              allocation={allocation}
+              plan={plan}
+              wing={showTargetDesk(target) === "wing"}
+              fxEngines={startingFile?.active?.summary.fxEngines}
+              selectedKey={selectedKey}
+              onSelect={setSelectedKey}
+            />
           ) : view === "list" ? (
             <ChannelList
               allocation={allocation}

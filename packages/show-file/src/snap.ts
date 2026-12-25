@@ -13,7 +13,7 @@ import {
 import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_BUSES, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { inUse, planVocalFx, vocalFxCandidates } from "./fx-plan";
+import { inUse, isVocalPort, planVocalFx, vocalFxCandidates } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";

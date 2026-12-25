@@ -1,6 +1,6 @@
 import type { RiderInputType } from "@arbor/rider-document";
 import { stageBoxOutputs } from "./diagram";
-import { DEFAULT_TEMPLATE_FX_ENGINES, DEESSER_MODEL, PCORR_MODEL, planVocalFx, vocalFxCandidates } from "./fx-plan";
+import { DEFAULT_TEMPLATE_FX_ENGINES, DEESSER_MODEL, PCORR_MODEL, inUse, planVocalFx, vocalFxCandidates } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import type { LayerPage } from "./layers";
 import { portWingColor } from "./palette";
@@ -31,6 +31,9 @@ import type {
  * plan, or the generator's own constants (`processing.ts`, `fx-plan.ts`,
  * `slots.ts`), so the Studio's flow view can never disagree with the download.
  */
+
+/** An FX engine the starting file loads; `reserved` ones already sit on a bus or the mains. */
+export type RigEngine = BlueprintEngine & { reserved?: boolean };
 
 /** A fader on the WING Compact's USER1 layer. */
 export type FaderSpot = { page: number; fader: number };
@@ -91,6 +94,8 @@ export type ChannelSignalPath = {
     inserts: SignalInsert[];
     /** A vocal past the loaded engines gets no insert of that model. */
     vocal: boolean;
+    /** A vocal with every effect the crew left on for it (none missing an engine). */
+    complete: boolean;
   };
   /** 6. Groups and where the engineer reaches it on the faders. */
   control: {
@@ -188,13 +193,15 @@ function boxOutput(outputs: StageBoxOutput[], desk: number): StageBoxOutput | un
 /**
  * Vocal inserts per strip, exactly as the build assigns them: PCORR on the pre
  * insert, DE-S2 on the post insert, leads first, one engine each while slots
- * last. Defaults to the shipped template's engines.
+ * last. Defaults to the shipped template's engines; pass a house file's own
+ * (`StartingFileSummary.fxEngines`) when the show builds on one.
  */
 export function vocalInsertsByStrip(
   allocation: Pick<EventPatchAllocation, "ports">,
-  engines: readonly BlueprintEngine[] = DEFAULT_TEMPLATE_FX_ENGINES,
+  engines: readonly RigEngine[] = DEFAULT_TEMPLATE_FX_ENGINES,
 ): Map<number, SignalInsert[]> {
-  const { assignments } = planVocalFx(vocalFxCandidates(allocation), [...engines]);
+  const offered = engines.map((engine) => (engine.reserved ? inUse(engine) : engine));
+  const { assignments } = planVocalFx(vocalFxCandidates(allocation), offered);
   const byStrip = new Map<number, SignalInsert[]>();
   for (const { strip, pcorrSlot, deesserSlot } of assignments) {
     const inserts: SignalInsert[] = [];
@@ -210,6 +217,7 @@ export function channelSignalPath(
   allocation: EventPatchAllocation,
   plan: Pick<PatchPlan, "scopeScenes">,
   rowKey: string,
+  engines?: readonly RigEngine[],
 ): ChannelSignalPath | null {
   const port = liveChannels(allocation).find((entry) => entry.rowKey === rowKey);
   if (!port || port.strip === null) return null;
@@ -223,7 +231,7 @@ export function channelSignalPath(
   });
 
   const preset = processingForFamily(port.family);
-  const vocalInserts = vocalInsertsByStrip(allocation);
+  const vocalInserts = vocalInsertsByStrip(allocation, engines);
   const vocal = vocalInserts.has(strip);
 
   const { dcas: dcaNumbers, mutes } = parseTags(port.tags);
@@ -311,6 +319,10 @@ export function channelSignalPath(
       eq: { on: preset.eq.on },
       inserts: vocalInserts.get(strip) ?? [],
       vocal,
+      complete:
+        !vocal ||
+        (vocalInserts.get(strip)?.length ?? 0) ===
+          Number(port.vocalFx?.pitchCorrection ?? true) + Number(port.vocalFx?.deEsser ?? true),
     },
     control: { dcas, muteGroups: mutes, fader, riddenFrom },
     outputs: { main, monitors, fxReturns },

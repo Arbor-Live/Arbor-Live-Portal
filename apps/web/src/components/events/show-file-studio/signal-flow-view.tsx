@@ -12,6 +12,7 @@ import {
   type FaderSpot,
   type NightSignalOverview,
   type PatchPlan,
+  type RigEngine,
   type SignalOutput,
 } from "@arbor/show-file";
 import { Button } from "@/components/ui/button";
@@ -30,18 +31,24 @@ import { cn } from "@/lib/utils";
 export function SignalFlowView({
   allocation,
   plan,
+  wing = true,
+  fxEngines,
   selectedKey,
   onSelect,
 }: {
   allocation: EventPatchAllocation;
   plan: PatchPlan;
+  /** Whether the desk picked in the toolbar is the WING, which this view describes. */
+  wing?: boolean;
+  /** The starting file's FX engines, when the show builds on a house file. */
+  fxEngines?: readonly RigEngine[];
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
 }) {
   const night = useMemo(() => nightSignalOverview(allocation, plan), [allocation, plan]);
   const path = useMemo(
-    () => (selectedKey ? channelSignalPath(allocation, plan, selectedKey) : null),
-    [allocation, plan, selectedKey],
+    () => (selectedKey ? channelSignalPath(allocation, plan, selectedKey, fxEngines) : null),
+    [allocation, plan, selectedKey, fxEngines],
   );
   const options = useMemo(
     () =>
@@ -73,6 +80,12 @@ export function SignalFlowView({
           </Button>
         ) : null}
       </div>
+      {!wing ? (
+        <p className="border border-status-blue-500/40 bg-status-blue-500/10 px-3 py-2 text-sm text-status-blue-700 dark:text-status-blue-200">
+          This shows the night on the WING. The desk you picked patches the same sockets, but its own processing,
+          faders and effects differ.
+        </p>
+      ) : null}
       {path ? <ChannelFlow key={path.rowKey} path={path} /> : <NightFlow night={night} />}
     </div>
   );
@@ -439,13 +452,16 @@ function channelStages(path: ChannelSignalPath): { stage: Stage[]; desk: Stage[]
           <>
             {" "}
             <Term id="insert">Inserts</Term>:{" "}
-            {pcorr ? `pitch correction (PCORR, FX${pcorr.slot}) before the compressor` : null}
+            {pcorr ? `pitch correction (PCORR, FX${pcorr.slot}) on the pre insert` : null}
             {pcorr && deesser ? ", " : null}
-            {deesser ? `a de-esser (DE-S2, FX${deesser.slot}) after it` : null}.
+            {deesser ? `a de-esser (DE-S2, FX${deesser.slot}) on the post insert` : null}.
           </>
-        ) : processing.vocal ? (
-          " No pitch-correction or de-esser engine was left for this vocal."
         ) : null}
+        {!processing.complete
+          ? " No engine was left for the rest of this vocal’s effects. The FX view says which."
+          : processing.vocal && processing.inserts.length === 0
+            ? " Its pitch correction and de-esser are switched off in the FX view."
+            : null}
       </>
     ),
   };
@@ -531,7 +547,8 @@ function channelStages(path: ChannelSignalPath): { stage: Stage[]; desk: Stage[]
         {outputs.fxReturns ? (
           <>
             {" "}
-            The vocal reverbs come back as <Term id="fxReturn">FX returns</Term> on buses{" "}
+            Its send to the vocal reverb (bus {outputs.fxReturns.buses[0]}) is on but starts at −∞, so turn it up to
+            hear the effect. The reverbs come back as <Term id="fxReturn">FX returns</Term> on buses{" "}
             {outputs.fxReturns.buses.join(" and ")}, ridden by the {outputs.fxReturns.dca.name}
             {outputs.fxReturns.fader ? ` on ${fader(outputs.fxReturns.fader)}` : ""}.
           </>

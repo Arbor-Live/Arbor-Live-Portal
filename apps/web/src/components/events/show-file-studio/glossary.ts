@@ -72,7 +72,7 @@ export const GLOSSARY = {
   insert: {
     term: "Insert",
     definition:
-      "An effect placed inside one channel's path. Vocals get pitch correction (PCORR) before the compressor and a de-esser (DE-S2) after it.",
+      "An effect placed inside one channel's path. Vocals get pitch correction (PCORR) on the first insert and a de-esser (DE-S2) on the second.",
   },
   dca: {
     term: "DCA",
@@ -121,7 +121,7 @@ export const GLOSSARY = {
   userLayer: {
     term: "USER layer",
     definition:
-      "A custom fader page on the WING Compact. USER1 holds two pages of 12, vocals first, and fader 12 is always the walk-in music.",
+      "A custom fader page on the WING Compact. USER1 holds two pages of 12, laid out in the Faders view, and fader 12 is always the walk-in music.",
   },
   writeIn: {
     term: "Write-in",
