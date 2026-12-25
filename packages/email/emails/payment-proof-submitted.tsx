@@ -23,6 +23,7 @@ export function PaymentProofSubmittedEmail({
   paymentReference,
   financeContactEmail,
   portalUrl,
+  ctaLabel,
   managerName,
   managerEmail,
 }: PaymentProofSubmittedEmailProps) {
@@ -50,7 +51,7 @@ export function PaymentProofSubmittedEmail({
         ) : null}
       </DataCard>
       <ContactNote managerName={managerName} managerEmail={managerEmail} />
-      <CtaButton href={portalUrl} label="View event portal" />
+      <CtaButton href={portalUrl} label={ctaLabel ?? "View event portal"} />
       <EmailSignOff />
     </EmailLayout>
   );

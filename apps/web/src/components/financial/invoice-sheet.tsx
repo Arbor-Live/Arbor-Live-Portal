@@ -22,7 +22,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
 import { invoiceLifecycle, lifecycleStatusText, lifecycleTone } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
-import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
+import { useCopyClientLink } from "@/components/financial/use-share-quote-link";
 import { receivedAmountText } from "@/lib/received-amount";
 
 /**
@@ -31,6 +31,10 @@ import { receivedAmountText } from "@/lib/received-amount";
  */
 export function invoiceIdParam(value: string | null): Id<"invoices"> | null {
   return value && /^[0-9a-z]{20,40}$/.test(value) ? (value as Id<"invoices">) : null;
+}
+
+export function clientPortalLinkLabel(portal: "request" | "quote") {
+  return portal === "request" ? "Copy request link" : "Copy quote link";
 }
 
 /**
@@ -67,7 +71,7 @@ function InvoiceSheetBody({
   onClose: () => void;
 }) {
   const { confirm } = useAppDialog();
-  const shareQuoteLink = useShareQuoteLink();
+  const copyClientLink = useCopyClientLink();
   const data = useQuery(api.invoices.get, { id: invoiceId });
   const payment = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
   const voidInvoice = useMutation(api.invoices.voidInvoice);
@@ -305,22 +309,22 @@ function InvoiceSheetBody({
         }
       >
         <InvoicePdfDownloadButton invoiceId={invoiceId} invoiceNumber={invoice.invoiceNumber} size="sm" label="PDF" />
-        {invoice.publicApprovalToken && invoice.status !== "void" ? (
+        {data.clientPortal ? (
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() =>
-              void shareQuoteLink({
+              void copyClientLink({
                 invoiceId,
-                token: invoice.publicApprovalToken!,
+                clientPortal: data.clientPortal!,
                 // Undefined is "the server didn't say": copy, as before, and mark nothing.
                 alreadySent: data.send?.sentAt !== null,
               })
             }
           >
             <LinkSimpleIcon />
-            Copy quote link
+            {clientPortalLinkLabel(data.clientPortal.portal)}
           </Button>
         ) : null}
         <Button asChild size="sm">

@@ -258,6 +258,7 @@ export type PaymentProofSubmittedEmailProps = {
   paymentReference: string;
   financeContactEmail?: string;
   portalUrl: string;
+  ctaLabel?: string;
   managerName: string;
   managerEmail?: string;
 };
@@ -519,6 +520,8 @@ export type EquipmentBorrowRequestDecidedEmailProps = {
   approved: boolean;
   reviewNote?: string;
   requestsUrl: string;
+  /** Submitted through a one-time link: `requestsUrl` opens that one request, not the dashboard. */
+  viaLink?: boolean;
 };
 
 /** One pending-activity group in the weekly digest; rows render as "label • detail". */

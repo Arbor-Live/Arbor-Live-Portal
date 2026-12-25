@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { z } from "zod";
 import { api } from "@/lib/convex-api";
+import { goToDashboardAfterOrganizationSwitch } from "@/lib/active-organization-navigation";
+import { withArtistParam } from "@/lib/admin-artist-selection";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 import { useConvexForm } from "@/hooks/use-convex-form";
@@ -114,10 +116,7 @@ export function useOrganizationActions() {
       try {
         await setActiveOrganization({ organizationId: org.id });
         notify.success(`Viewing as ${org.displayName}.`);
-        // A full reload (not router.push) re-runs the dashboard's server
-        // components under the new active org; a pushed entry keeps Back working.
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.href = "/dashboard";
+        goToDashboardAfterOrganizationSwitch();
         return true;
       } catch (error) {
         notify.error(getConvexErrorMessage(error));
@@ -332,9 +331,11 @@ function ArtistProfileSection({ artist, archived }: { artist: BandOrgRow; archiv
       </fieldset>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {form.saveError ? <p className="mr-auto text-sm text-destructive">{form.saveError}</p> : null}
-        <Button type="button" variant="outline" size="sm" asChild>
-          <Link href="/dashboard/artists">Edit profile</Link>
-        </Button>
+        {archived ? null : (
+          <Button type="button" variant="outline" size="sm" asChild>
+            <Link href={withArtistParam("/dashboard/artists", artist.organizationId)}>Edit profile</Link>
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"

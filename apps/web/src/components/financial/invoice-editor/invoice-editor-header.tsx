@@ -26,7 +26,7 @@ import { AdminCascadeDeleteDialog } from "@/components/admin/admin-cascade-delet
 import { useInvoicePdfDownload } from "@/components/financial/invoice-pdf-download-button";
 import type { SendAsArgs } from "@/components/email-threads/send-as-select";
 import { SendQuoteToClientSheet } from "@/components/financial/send-quote-to-client-sheet";
-import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
+import { useCopyClientLink } from "@/components/financial/use-share-quote-link";
 import { FollowButton } from "@/components/booking-follow-button";
 import { MetaItem, PageHeader, StatusPill, StatusPillSelect } from "@/components/page-header";
 import { useSessionViewer } from "@/components/session-shell-provider";
@@ -113,7 +113,7 @@ export function InvoiceEditorHeader({
   const withdrawFromClientReview = useMutation(api.invoices.withdrawFromClientReview);
   const recalculateSeriesEquipmentLines = useMutation(api.invoices.recalculateSeriesEquipmentLines);
   const markReadyForClientReview = useMutation(api.invoices.markReadyForClientReview);
-  const shareQuoteLink = useShareQuoteLink();
+  const copyClientLink = useCopyClientLink();
   const deleteInvoiceAdmin = useMutation(api.adminDeletes.deleteInvoiceAdmin);
   const deletePreview = useQuery(
     api.adminDeletes.previewInvoiceDeletion,
@@ -270,9 +270,9 @@ export function InvoiceEditorHeader({
 
   async function copyQuoteLink() {
     if (!activeInvoiceId || !draft.approvalToken) return;
-    await shareQuoteLink({
+    await copyClientLink({
       invoiceId: activeInvoiceId,
-      token: draft.approvalToken,
+      clientPortal: { portal: "quote", path: `/event/${draft.approvalToken}` },
       alreadySent: stage !== "not_sent",
       beforeShare: async () => !draft.linkFillPending && (!draft.isDraftDirty || (await draft.persistDraft())),
     });

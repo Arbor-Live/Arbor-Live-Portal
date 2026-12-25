@@ -13,8 +13,8 @@ import {
   type FilterDefinition,
   type FilterState,
 } from "@/components/filter-bar";
-import { InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
-import { useShareQuoteLink } from "@/components/financial/use-share-quote-link";
+import { clientPortalLinkLabel, InvoiceSheet, invoiceIdParam } from "@/components/financial/invoice-sheet";
+import { useCopyClientLink } from "@/components/financial/use-share-quote-link";
 import { usePaymentActions } from "@/components/financial/payment-actions";
 import { EmptyState, ListSummary, RowCell, RowGroup, RowMenu, RowText } from "@/components/list-page";
 import { ListRow } from "@/components/list-row";
@@ -91,7 +91,7 @@ export function InvoicesListClient() {
   const viewer = useSessionViewer();
   const isAdmin = viewer?.isAdmin ?? false;
   const payments = usePaymentActions();
-  const shareQuoteLink = useShareQuoteLink();
+  const copyClientLink = useCopyClientLink();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
 
   // A `?stage=` link (the Ops Center's "View all") opens on exactly that stage. Otherwise it starts
@@ -299,18 +299,18 @@ export function InvoicesListClient() {
                             <DropdownMenuItem asChild>
                               <Link href={`/dashboard/ops-center/invoices/${invoice._id}`}>Open invoice</Link>
                             </DropdownMenuItem>
-                            {invoice.publicApprovalToken && invoice.status !== "void" ? (
+                            {invoice.clientPortal ? (
                               <DropdownMenuItem
                                 onSelect={() =>
-                                  void shareQuoteLink({
+                                  void copyClientLink({
                                     invoiceId: invoice._id,
-                                    token: invoice.publicApprovalToken!,
+                                    clientPortal: invoice.clientPortal!,
                                     // Undefined is "the server didn't say": copy, as before, and mark nothing.
                                     alreadySent: invoice.sentAt !== null,
                                   })
                                 }
                               >
-                                Copy quote link
+                                {clientPortalLinkLabel(invoice.clientPortal.portal)}
                               </DropdownMenuItem>
                             ) : null}
                             <DropdownMenuItem onSelect={() => void duplicate(invoice)}>Duplicate</DropdownMenuItem>

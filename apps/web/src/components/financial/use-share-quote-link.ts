@@ -6,30 +6,34 @@ import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 
+/** The link the server offers for a quote's client (`clientPortalPathForInvoice`). */
+export type ClientPortalLink = { portal: "request" | "quote"; path: string };
+
 /**
- * Copy a standalone quote's client link. Copying a never-sent quote's link is
- * how staff share it over text, so it counts as sending it: it asks once,
- * copies, then marks the quote sent. A quote the client already has is just
- * copied.
+ * Copy the client's link for a quote. A booking request's link is its request
+ * portal, which never shows an unsent quote, so it is just copied. A quote
+ * page link shows the quote itself: copying a never-sent quote's link is how
+ * staff share it over text, so it counts as sending it. It asks once, copies,
+ * then marks the quote sent. A quote the client already has is just copied.
  */
-export function useShareQuoteLink() {
+export function useCopyClientLink() {
   const { confirm } = useAppDialog();
   const convex = useConvex();
   const markSharedByLink = useMutation(api.invoices.markSharedByLink);
 
-  return async function shareQuoteLink(args: {
+  return async function copyClientLink(args: {
     invoiceId: Id<"invoices">;
-    token: string;
+    clientPortal: ClientPortalLink;
     /** The client has the quote already, so there is nothing to mark. */
     alreadySent: boolean;
     /** Runs before the quote is marked sent, e.g. saving the editor. Return false to stop. */
     beforeShare?: () => Promise<boolean>;
   }) {
-    const url = `${window.location.origin}/event/${args.token}`;
-    if (args.alreadySent) {
+    const url = `${window.location.origin}${args.clientPortal.path}`;
+    if (args.alreadySent || args.clientPortal.portal === "request") {
       try {
         await navigator.clipboard.writeText(url);
-        notify.success("Quote link copied.");
+        notify.success("Link copied.");
       } catch {
         notify.error("Could not copy the link.");
       }

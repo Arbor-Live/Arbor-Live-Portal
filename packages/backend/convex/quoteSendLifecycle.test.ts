@@ -1378,3 +1378,48 @@ test("the version a client was sent keeps hand-added crew hours marked as hand-a
     undefined,
   ]);
 });
+
+test("an unsent quote's link is offered for staff to share, and opens only once copying it has marked the quote sent", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  const row = async () => (await staff.query(api.invoices.listEnriched, {})).find((quote) => quote._id === invoiceId);
+  const link = { portal: "quote", path: `/event/${TOKEN}` };
+
+  // Staff can copy it, since students share links over text. The page asks
+  // first, because `sentAt` says nobody has it; emails never carry it.
+  expect(await row()).toMatchObject({ clientPortal: link, sentAt: null });
+  expect((await staff.query(api.invoices.get, { id: invoiceId }))?.clientPortal).toEqual(link);
+  expect(await staff.query(api.invoices.shareByLinkBlocker, { id: invoiceId })).toBeNull();
+  expect(await t.run(async (ctx) => resolvePortalTokenForInvoice(ctx, (await ctx.db.get(invoiceId))!))).toBeNull();
+  // Until that copy, the link shows nothing.
+  expect(await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN })).toBeNull();
+
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+
+  const shared = await row();
+  expect(shared?.clientPortal).toEqual(link);
+  expect(shared?.sentAt).toBeTypeOf("number");
+  expect((await t.query(api.invoices.getPublicQuoteByToken, { token: TOKEN }))?.invoice.totalUsd).toBe(500);
+});
+
+test("no link is offered for a withdrawn quote with a change request open, or a booking-request quote's own token", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  await t.mutation(api.invoices.requestChangesByToken, { token: TOKEN, note: "Drop the photographer" });
+  await staff.mutation(api.invoices.withdrawFromClientReview, { id: invoiceId });
+  const termsId = await seedTerms(t, "Standard");
+  const { invoiceId: requestQuoteId } = await seedUnsentRequestQuote(t, [termsId]);
+
+  const rows = await staff.query(api.invoices.listEnriched, {});
+  // A bare link can't answer their request: it is answered by a send with a message.
+  expect(rows.find((quote) => quote._id === invoiceId)?.clientPortal).toBeNull();
+  // A request's client link is its portal, which shows no quote until one is sent.
+  expect(rows.find((quote) => quote._id === requestQuoteId)?.clientPortal).toEqual({
+    portal: "request",
+    path: `/request/track/${REQUEST_TOKEN}`,
+  });
+  expect(await t.query(api.eventRequests.getPublicRequestQuoteByToken, { token: REQUEST_TOKEN })).toBeNull();
+});

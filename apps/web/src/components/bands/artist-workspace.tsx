@@ -110,16 +110,18 @@ function WorkspaceTabs({
   tabs,
   activeTab,
   badges,
+  artistId,
 }: {
   tabs: readonly ArtistWorkspaceTabId[];
   activeTab: ArtistWorkspaceTabId;
   badges?: Partial<Record<ArtistWorkspaceTabId, React.ReactNode>>;
+  artistId?: string | null;
 }) {
   return (
     <PageTabs
       label="Artist sections"
       tabs={tabs.map((tab) => ({
-        href: getArtistWorkspaceTabPath(tab),
+        href: getArtistWorkspaceTabPath(tab, artistId),
         label: ARTIST_WORKSPACE_TAB_LABELS[tab],
         icon: TAB_ICONS[tab],
         active: tab === activeTab,
@@ -234,7 +236,11 @@ function AdminWorkspaceChrome({ activeTab }: { activeTab: ArtistWorkspaceTabId }
         </div>
       </WorkspaceHeader>
       {/* On an artist-only tab (team, payments) nothing is highlighted; the page explains. */}
-      <WorkspaceTabs tabs={ADMIN_ARTIST_WORKSPACE_TABS} activeTab={activeTab} />
+      <WorkspaceTabs
+        tabs={ADMIN_ARTIST_WORKSPACE_TABS}
+        activeTab={activeTab}
+        artistId={organizationId}
+      />
     </>
   );
 }

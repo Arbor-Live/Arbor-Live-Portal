@@ -16,6 +16,7 @@ export function EquipmentBorrowRequestDecidedEmail({
   approved,
   reviewNote,
   requestsUrl,
+  viaLink,
 }: EquipmentBorrowRequestDecidedEmailProps) {
   const heading = approved ? "Borrow request approved" : "Borrow request not approved";
   return (
@@ -36,9 +37,13 @@ export function EquipmentBorrowRequestDecidedEmail({
         {reviewNote ? <DetailRow label="Note" value={reviewNote} /> : null}
       </DataCard>
       {approved ? (
-        <BodyCopy>Check the borrow requests page for checkout details.</BodyCopy>
+        <BodyCopy>
+          {viaLink
+            ? "Open your request for the pickup and return times."
+            : "Check the borrow requests page for checkout details."}
+        </BodyCopy>
       ) : null}
-      <CtaButton href={requestsUrl} label="View requests" />
+      <CtaButton href={requestsUrl} label={viaLink ? "View request" : "View requests"} />
       <EmailSignOff />
     </EmailLayout>
   );
