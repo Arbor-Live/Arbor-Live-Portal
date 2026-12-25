@@ -178,6 +178,48 @@ describe("summarizeForInvoice", () => {
     expect(await notesOf(t, eventIds)).toEqual([null]);
   });
 
+  it("leaves mail matched only by its sender out until staff confirm its booking", async () => {
+    const t = makeTest();
+    const { invoiceId } = await seedBooking(t);
+    const guessed = await t.run(async (ctx) => {
+      const inbound = (await ctx.db.query("emailMessages").collect()).find((row) => row.direction === "inbound")!;
+      const { _id, _creationTime, ...fields } = inbound;
+      return await ctx.db.insert("emailMessages", {
+        ...fields,
+        resendEmailId: "in-guessed",
+        bodyText: "About our other event: the band needs parking.",
+        matchedBy: "sender",
+        receivedAt: inbound.receivedAt + 1,
+      });
+    });
+    const bodiesSent = async () => {
+      fetchMock.mockClear();
+      await t.action(internal.bookingSummary.summarizeForInvoice, { invoiceId });
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const transcript = JSON.parse(JSON.parse(init.body as string).messages[1].content) as { body: string }[];
+      return transcript.map((message) => message.body);
+    };
+    const known = [
+      "Your quote is ready.",
+      "We are in the Old Union ballroom. Load-in via the dock after 3pm.",
+    ];
+    expect(await bodiesSent()).toEqual(known);
+
+    await t.run((ctx) => ctx.db.patch(guessed, { matchedBy: "manual" }));
+    expect(await bodiesSent()).toEqual([...known, "About our other event: the band needs parking."]);
+  });
+
+  it("makes no call when the only client mail is an unconfirmed sender match", async () => {
+    const t = makeTest();
+    const { invoiceId } = await seedBooking(t);
+    await t.run(async (ctx) => {
+      const inbound = (await ctx.db.query("emailMessages").collect()).find((row) => row.direction === "inbound")!;
+      await ctx.db.patch(inbound._id, { matchedBy: "sender" });
+    });
+    await t.action(internal.bookingSummary.summarizeForInvoice, { invoiceId });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("sends the thread to the pinned model as a JSON array, oldest first", async () => {
     const t = makeTest();
     const { invoiceId } = await seedBooking(t);

@@ -162,5 +162,11 @@ test.describe("email inbox", () => {
     const fresh = page.getByTestId("booking-message").filter({ hasText: "music stand" });
     await expect(fresh).toContainText("Matched by sender", { timeout: 30_000 });
     await expect(fresh.getByRole("button", { name: "Wrong booking?" })).toBeVisible();
+
+    // Confirmed, it's no longer a guess; it can still be moved.
+    await fresh.getByRole("button", { name: "Right booking" }).click();
+    await expect(fresh).toContainText("Filed by staff", { timeout: 15_000 });
+    await expect(fresh.getByRole("button", { name: "Right booking" })).toHaveCount(0);
+    await expect(fresh.getByRole("button", { name: "Wrong booking?" })).toBeVisible();
   });
 });

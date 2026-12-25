@@ -400,6 +400,8 @@ describe("emailInbox unread state", () => {
     const unreadOf = async (id: typeof threadId) =>
       (await as.query(api.emailInbox.listThreads, {})).threads.find((row) => row.threadId === id)?.unread;
     expect(await unreadOf(threadId)).toBe(true);
+    // Filed on its sender (only mail filed for a booking moves off it).
+    await t.run((ctx) => ctx.db.patch(late._id, { matchedBy: "sender" }));
 
     await as.mutation(api.emailInbox.fileEmail, { messageId: late._id, reference: "ALREQ-CCCCCCC", fromThreadId: late.threadId ?? null });
     expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toBeUndefined();
@@ -444,6 +446,7 @@ describe("emailInbox unread state", () => {
     const moved = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
       (message) => message.resendEmailId === "re_late_1",
     )!;
+    await t.run((ctx) => ctx.db.patch(moved._id, { matchedBy: "sender" }));
 
     await as.mutation(api.emailInbox.fileEmail, { messageId: moved._id, reference: "ALREQ-CCCCCCC", fromThreadId: moved.threadId ?? null });
     expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toEqual(expect.any(Number));
@@ -688,6 +691,7 @@ describe("emailInbox unread state", () => {
     await seedAnswered(t);
     await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
     const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    await t.run((ctx) => ctx.db.patch(message._id, { matchedBy: "manual" }));
     // Opened on a thread that merged and was deleted; where the email went since is unknown.
     const gone = await t.run(async (ctx) => {
       const id = await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 });
@@ -701,6 +705,28 @@ describe("emailInbox unread state", () => {
     await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: gone })).rejects.toThrow(
       /moved since you opened it/,
     );
+  });
+
+  it("keeps mail that named its booking on it, as the card offers moving only mail filed for it", async () => {
+    const t = makeTest();
+    await seedAnswered(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    const { as } = await opsViewer(t);
+    for (const matchedBy of ["address", "header", undefined] as const) {
+      await t.run((ctx) => ctx.db.patch(message._id, { matchedBy }));
+      await expect(
+        as.mutation(api.emailInbox.fileEmail, {
+          messageId: message._id,
+          reference: "ALREQ-CCCCCCC",
+          fromThreadId: message.threadId ?? null,
+        }),
+      ).rejects.toThrow(/sent to its booking/);
+      await expect(
+        as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: message.threadId ?? null }),
+      ).rejects.toThrow(/sent to its booking/);
+    }
+    expect((await t.run((ctx) => ctx.db.get(message._id)))?.threadId).toBe(message.threadId);
   });
 
   it("counts text outside ASCII as the bytes it takes when budgeting a read", async () => {

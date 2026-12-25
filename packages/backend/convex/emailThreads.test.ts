@@ -670,6 +670,15 @@ describe("emailThreads.makeChangeRequest", () => {
     expect((await t.run((ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe("changes_requested");
   });
 
+  it("takes a change request as confirming that a sender-matched email is on the right booking", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    await t.run((ctx) => ctx.db.patch(ids.messageId, { matchedBy: "sender" }));
+    await staff.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
+    expect((await t.run((ctx) => ctx.db.get(ids.messageId)))?.matchedBy).toBe("manual");
+  });
+
   it("files the client's message as the quote change request and stamps it", async () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);

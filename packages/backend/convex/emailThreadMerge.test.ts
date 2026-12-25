@@ -1178,6 +1178,25 @@ describe("who can merge a booking's mail by linking it", () => {
     }
   });
 
+  it("lets the lead of only a day past the 200th link the series' quote", async () => {
+    const t = makeTest();
+    const ids = await seedSeriesAndQuote(t);
+    const crew = await crewViewer(t);
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...day } = (await ctx.db.get(ids.eventId))!;
+      for (let index = 1; index <= 201; index += 1) {
+        await ctx.db.insert("events", {
+          ...day,
+          occurrenceIndex: index,
+          ...(index === 201 ? { dayOfLeadUserId: crew.user._id } : {}),
+        });
+      }
+    });
+    await crew.as.mutation(api.eventSeries.linkInvoice, { id: ids.seriesId, invoiceId: ids.invoiceId });
+    expect((await t.run((ctx) => ctx.db.get(ids.seriesId)))?.invoiceId).toBe(ids.invoiceId);
+    expect((await crew.as.query(api.eventSeries.get, { id: ids.seriesId }))?.canEdit).toBe(true);
+  });
+
   it("refuses to start a series' quote for someone who can't edit it", async () => {
     const t = makeTest();
     const ids = await seedSeriesAndQuote(t);
@@ -1291,6 +1310,78 @@ describe("matching mail by its sender", () => {
       "ALINV-STANDAL",
       "ALREQ-AAAAAAA",
     ]);
+  });
+
+  it("lets staff confirm a sender match, without making the email new again", async () => {
+    const t = makeTest();
+    await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    const { as } = await opsViewer(t);
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    expect(message.matchedBy).toBe("sender");
+    await as.mutation(api.emailInbox.markRead, { threadId: message.threadId! });
+
+    const crew = await createUser(t, { email: "crew@arbor.st" });
+    await expect(
+      asUser(t, crew).mutation(api.emailInbox.confirmBooking, {
+        messageId: message._id,
+        fromThreadId: message.threadId!,
+      }),
+    ).rejects.toThrow();
+    await expect(
+      as.mutation(api.emailInbox.confirmBooking, { messageId: message._id, fromThreadId: null }),
+    ).rejects.toThrow(/moved since you opened it/);
+    expect((await t.run((ctx) => ctx.db.get(message._id)))?.matchedBy).toBe("sender");
+
+    await as.mutation(api.emailInbox.confirmBooking, { messageId: message._id, fromThreadId: message.threadId! });
+    expect(await t.run((ctx) => ctx.db.get(message._id))).toMatchObject({
+      matchedBy: "manual",
+      threadId: message.threadId,
+    });
+    const row = (await as.query(api.emailInbox.listThreads, {})).threads.find(
+      (thread) => thread.threadId === message.threadId,
+    );
+    expect(row?.unread).toBe(false);
+  });
+
+  it("names the events that keep a file copied from an email that moves", async () => {
+    const t = makeTest();
+    await liveRequest(t, "ALREQ-AAAAAAA", "Spring Gala");
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound());
+    await seedRequest(t, { requestNumber: "ALREQ-CCCCCCC", email: "someone@else.test" });
+    const { as } = await opsViewer(t);
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    const copyOnto = (eventId: Id<"events">, index: number, active: boolean) =>
+      t.run((ctx) =>
+        ctx.db.insert("eventArtifacts", {
+          eventId,
+          artifactType: "document",
+          title: `file-${index}.pdf`,
+          sourceEmailAttachment: { messageId: message._id, index },
+          version: 1,
+          active,
+          createdAt: 0,
+          updatedAt: 0,
+        }),
+      );
+    const event = (await t.run((ctx) => ctx.db.query("events").first()))!;
+    // Its first file there was replaced; two others are still in use.
+    await copyOnto(event._id, 0, false);
+    await copyOnto(event._id, 1, true);
+    await copyOnto(event._id, 2, true);
+    await copyOnto(await seedEvent(t, {}), 0, false);
+
+    const moved = await as.mutation(api.emailInbox.fileEmail, {
+      messageId: message._id,
+      reference: "ALREQ-CCCCCCC",
+      fromThreadId: message.threadId!,
+    });
+    expect(moved.filesStillOn).toEqual([event.title]);
+    expect(
+      await as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: moved.threadId }),
+    ).toEqual({ filesStillOn: [event.title] });
+    // The copies themselves are staff's to remove.
+    expect(await t.run((ctx) => ctx.db.query("eventArtifacts").collect())).toHaveLength(4);
   });
 
   it("moves an email that landed on the wrong booking, or back to Unmatched", async () => {

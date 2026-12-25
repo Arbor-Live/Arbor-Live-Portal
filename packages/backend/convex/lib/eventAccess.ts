@@ -35,18 +35,35 @@ export async function canEditEvent(
   return await canEditEventForUser(ctx, user, event);
 }
 
-type EventLeads = Parameters<typeof isEventLead>[1];
-
-/** A group (series or multi-day booking) is open to whoever may edit it or any of its days. */
+/**
+ * A group (series or multi-day booking) is open to whoever may edit it or any of
+ * its days. Days are looked up by lead through an index, so a lead of the 201st
+ * day counts as much as a lead of the first.
+ */
 export async function canEditEventGroupForUser(
   ctx: QueryCtx | MutationCtx,
   user: AuthUser,
-  group: EventLeads,
-  days: readonly EventLeads[],
+  group: Pick<Doc<"eventSeries">, "_id" | "dayOfLeadUserId" | "eventManagerUserId">,
 ): Promise<boolean> {
   const userId = getUserId(user);
-  if (userId && [group, ...days].some((row) => isEventLead(userId, row))) return true;
+  if (userId && (isEventLead(userId, group) || (await leadsAnyDayOf(ctx, userId, group._id)))) return true;
   return await hasOperationsAccess(ctx, user);
+}
+
+async function leadsAnyDayOf(ctx: QueryCtx | MutationCtx, userId: string, seriesId: Id<"eventSeries">) {
+  const [managed, led] = await Promise.all([
+    ctx.db
+      .query("events")
+      .withIndex("by_seriesId_and_eventManagerUserId", (q) =>
+        q.eq("seriesId", seriesId).eq("eventManagerUserId", userId),
+      )
+      .first(),
+    ctx.db
+      .query("events")
+      .withIndex("by_seriesId_and_dayOfLeadUserId", (q) => q.eq("seriesId", seriesId).eq("dayOfLeadUserId", userId))
+      .first(),
+  ]);
+  return managed !== null || led !== null;
 }
 
 /**
@@ -58,11 +75,7 @@ export async function requireEventGroupEditAccess(
   group: Doc<"eventSeries">,
 ) {
   const user = await requireAuth(ctx);
-  const days = await ctx.db
-    .query("events")
-    .withIndex("by_seriesId_and_occurrenceIndex", (q) => q.eq("seriesId", group._id))
-    .take(200);
-  if (!(await canEditEventGroupForUser(ctx, user, group, days))) {
+  if (!(await canEditEventGroupForUser(ctx, user, group))) {
     appError("EVENT_EDIT_FORBIDDEN", "You do not have permission to edit this event.");
   }
 }

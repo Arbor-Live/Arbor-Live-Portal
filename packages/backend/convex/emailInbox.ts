@@ -593,6 +593,39 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
 }
 
 /**
+ * Events that still have a file copied from this email. Moving the email leaves
+ * those copies where staff put them, so the person moving it is told which.
+ * Goes event by event, however many files each has.
+ */
+async function eventsWithItsFiles(ctx: QueryCtx, messageId: Id<"emailMessages">) {
+  const titles: string[] = [];
+  let after: Id<"events"> | null = null;
+  while (true) {
+    const last: Id<"events"> | null = after;
+    const copy: Doc<"eventArtifacts"> | null = await ctx.db
+      .query("eventArtifacts")
+      .withIndex("by_sourceEmailMessage_and_eventId_and_index", (q) => {
+        const ofMessage = q.eq("sourceEmailAttachment.messageId", messageId);
+        return last ? ofMessage.gt("eventId", last) : ofMessage;
+      })
+      .first();
+    if (!copy) return titles;
+    after = copy.eventId;
+    const active =
+      copy.active ||
+      (await ctx.db
+        .query("eventArtifacts")
+        .withIndex("by_sourceEmailMessage_and_eventId_and_index", (q) =>
+          q.eq("sourceEmailAttachment.messageId", messageId).eq("eventId", copy.eventId),
+        )
+        .filter((q) => q.eq(q.field("active"), true))
+        .first()) !== null;
+    const event = active ? await ctx.db.get(copy.eventId) : null;
+    if (event) titles.push(event.title);
+  }
+}
+
+/**
  * File a received email on a booking, as if it had been addressed there: an
  * unmatched one, or one that landed on the wrong booking (moved). The booking
  * is named the way staff know it: its ALREQ / ALINV number, or its booking
@@ -600,7 +633,11 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
  */
 export const fileEmail = mutation({
   args: { messageId: v.id("emailMessages"), reference: v.string(), fromThreadId: seenOnValue },
-  returns: v.object({ threadId: v.id("emailThreads") }),
+  returns: v.object({
+    threadId: v.id("emailThreads"),
+    /** Titles of events that still have a file copied from it. */
+    filesStillOn: v.array(v.string()),
+  }),
   handler: async (ctx, args) => {
     const found = await ctx.db.get(args.messageId);
     // Unmatched mail is the Inbox's; mail already on a booking is also moved from its page,
@@ -611,6 +648,7 @@ export const fileEmail = mutation({
     if (found.changeRequestedAt) {
       appError("EMAIL_MOVE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
     }
+    if (found.threadId) requireFiledForBooking(found);
     await requireStillWhereSeen(ctx, found, args.fromThreadId);
 
     const address = referenceToAddress(args.reference);
@@ -643,14 +681,45 @@ export const fileEmail = mutation({
       messageCount: target.messageCount + 1,
       ...(lateInboundAt !== undefined ? { lateInboundAt } : {}),
     });
-    return { threadId: thread._id };
+    return { threadId: thread._id, filesStillOn: await eventsWithItsFiles(ctx, message._id) };
   },
 });
+
+/**
+ * Staff say a sender-matched email is on the right booking. Until then the match
+ * is a guess, and the email stays out of AI summaries (`bookingSummary`).
+ */
+export const confirmBooking = mutation({
+  args: { messageId: v.id("emailMessages"), fromThreadId: seenOnValue },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await requireOperationsAccess(ctx);
+    const message = await ctx.db.get(args.messageId);
+    if (!message || message.direction !== "inbound" || !message.threadId) {
+      appError("EMAIL_MESSAGE_NOT_FOUND", "Email not found.");
+    }
+    await requireStillWhereSeen(ctx, message, args.fromThreadId);
+    // Someone else confirmed it first, or it named its booking: nothing to settle.
+    if (message.matchedBy === "sender") await ctx.db.patch(message._id, { matchedBy: "manual" });
+    return null;
+  },
+});
+
+/**
+ * Only mail filed for a booking (by its sender, or by staff) moves off it, as the
+ * card offers: mail that named its booking (its address, or a reply's headers) is
+ * where the client sent it.
+ */
+function requireFiledForBooking(message: Doc<"emailMessages">) {
+  if (message.matchedBy !== "sender" && message.matchedBy !== "manual") {
+    appError("EMAIL_MOVE_NAMED_BOOKING", "This email was sent to its booking, so it stays there.");
+  }
+}
 
 /** Take a received email off its booking and back to Unmatched, for one that isn't about it. */
 export const unfileEmail = mutation({
   args: { messageId: v.id("emailMessages"), fromThreadId: seenOnValue },
-  returns: v.null(),
+  returns: v.object({ filesStillOn: v.array(v.string()) }),
   handler: async (ctx, args) => {
     // Like the booking page it is used from: Arbor Live's context only.
     await requireOperationsAccess(ctx);
@@ -661,10 +730,11 @@ export const unfileEmail = mutation({
     if (message.changeRequestedAt) {
       appError("EMAIL_UNFILE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
     }
+    requireFiledForBooking(message);
     await requireStillWhereSeen(ctx, message, args.fromThreadId);
     await detachFromThread(ctx, message);
     await ctx.db.patch(message._id, { matchedBy: undefined });
-    return null;
+    return { filesStillOn: await eventsWithItsFiles(ctx, message._id) };
   },
 });
 

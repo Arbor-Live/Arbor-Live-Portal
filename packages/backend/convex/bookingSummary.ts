@@ -85,12 +85,17 @@ export const loadSummaryInput = internalQuery({
       : [];
     return {
       threadId: thread?._id ?? null,
-      messages: newest.reverse().map((message) => ({
-        direction: message.direction,
-        fromName: message.fromName,
-        fromEmail: message.fromEmail,
-        bodyText: message.bodyText,
-      })),
+      // Mail filed on its sender alone is a guess until staff confirm it (`emailInbox.confirmBooking`
+      // makes it `manual`), so it stays out of what goes to the model.
+      messages: newest
+        .reverse()
+        .filter((message) => message.matchedBy !== "sender")
+        .map((message) => ({
+          direction: message.direction,
+          fromName: message.fromName,
+          fromEmail: message.fromEmail,
+          bodyText: message.bodyText,
+        })),
       eventIds,
       invoice: invoice ? { id: invoice._id, number: invoice.invoiceNumber } : null,
       approvedAt:
