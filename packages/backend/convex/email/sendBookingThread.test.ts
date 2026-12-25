@@ -348,7 +348,7 @@ describe("sendQueuedEmail for a staff reply", () => {
       async (t: Test, invoiceId: Id<"invoices">) => {
         await t.run(async (ctx) => ctx.db.patch(invoiceId, { clientEmail: "someone-else@client.test" }));
       },
-      /has changed since/,
+      "The client's email on this quote has changed since. Write a new reply, so the quote goes to the right person.",
     ],
     [
       "lost its lines",
@@ -359,7 +359,7 @@ describe("sendQueuedEmail for a staff reply", () => {
           }
         });
       },
-      /has no lines yet/,
+      "This quote has no lines yet. Open it to add them, then attach it.",
     ],
   ])("fails an automatic retry whose quote has %s, and sends nothing", async (_case, edit, error) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -378,7 +378,7 @@ describe("sendQueuedEmail for a staff reply", () => {
     await t.action(internal.email.send.sendQueuedEmail, { notificationId: notification._id, attempt: 1 });
 
     expect(resend.sdkSends).toHaveLength(1);
-    expect(await stored()).toMatchObject({ status: "failed", error: expect.stringMatching(error) });
+    expect(await stored()).toMatchObject({ status: "failed", error });
   }, SEND_TEST_TIMEOUT_MS);
 
   it("goes through the component without an attachment when the reply does not ask for the quote", async () => {
