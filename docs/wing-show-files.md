@@ -152,6 +152,27 @@ nothing shifts to make room.
 Model: `SHOW_FILE_AI_MODEL` / `SHOW_FILE_AI_PROVIDERS`, else the booking
 summary's `AI_MODEL` / `AI_PROVIDERS`; needs `AI_GATEWAY_API_KEY`. Without a
 key the quick commands still work and the bar says the AI isn't set up.
+### Importing from the desk
+
+Crews rename and recolour on the console during soundcheck. The Studio's
+**Import from the desk** (or dropping the file on the Studio) reads a WING
+`.snap` saved on the console, or an X32 / M32 `.scn`, and lists how it differs
+from the patch: names, colours, 48V, width, and any named socket the patch
+leaves empty (offered as a write-in on that socket). The crew ticks what to
+adopt; it applies as one undoable step (`desk-import.ts`).
+Adopting a width keeps every other channel on its socket, because the stage is
+already cabled. On an X32 the socket comes from the channel's source and the
+input routing, and 48V from headamps 32–63 (0–31 are the desk's own jacks).
+
+Everything matches by **stage-box socket**, the one thing both sides share. A
+WING strip's name and colour count for the socket its `in.conn` patches from,
+so a re-patch on the desk still lands on the right input. Desk defaults
+("Ch 12", "A.5") are ignored, and kick/snare never take 48V from a file. Our
+own generated `Default.snap` reads back with nothing to change (tested).
+
+Desk files uploaded to the event's Files (`.snap`, `.scn`) are listed in the
+same dialog; `eventDeskFiles.read` fetches them server-side from R2 (only the
+event's own uploads, never an arbitrary URL).
 
 ### Groups and desk pages
 

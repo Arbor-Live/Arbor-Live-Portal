@@ -66,4 +66,23 @@ test.describe("show file studio", () => {
     await page.getByRole("button", { name: "Undo" }).last().click();
     await expect(vox).not.toContainText("Maya Vox");
   });
+
+  test("adopts a name changed on the desk from a scene file", async ({ page }) => {
+    const seeded = runConvex("e2eHelpers:seedShowFileNight", {
+      eventTitle: `E2E Desk Import ${Date.now()}`,
+    }) as { eventPath: string };
+    await page.goto(`${seeded.eventPath}/show-file`);
+    await expect(page.getByTestId("show-file-studio")).toBeVisible({ timeout: 30_000 });
+
+    // Channel 10 is the first guitar on this bill; the desk renamed it.
+    await page.getByTestId("desk-import-open").click();
+    await page.locator("#desk-import-file").setInputFiles({
+      name: "soundcheck.scn",
+      mimeType: "text/plain",
+      buffer: Buffer.from('#4.0# "Soundcheck"\n/ch/10/config "Strat" 1 RD 10\n'),
+    });
+    await expect(page.getByTestId("desk-import-changes")).toContainText("Guitar → Strat");
+    await page.getByTestId("desk-import-apply").click();
+    await expect(page.locator('[data-testid="faceplate-socket"][data-row-key="gtr#0"]')).toContainText("Strat");
+  });
 });

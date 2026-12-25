@@ -93,6 +93,7 @@ import type * as eventBriefDownload from "../eventBriefDownload.js";
 import type * as eventContacts from "../eventContacts.js";
 import type * as eventCrew from "../eventCrew.js";
 import type * as eventCrewAvailability from "../eventCrewAvailability.js";
+import type * as eventDeskFiles from "../eventDeskFiles.js";
 import type * as eventFeedback from "../eventFeedback.js";
 import type * as eventFeedbackActions from "../eventFeedbackActions.js";
 import type * as eventGroupsReport from "../eventGroupsReport.js";
@@ -451,6 +452,7 @@ declare const fullApi: ApiFromModules<{
   eventContacts: typeof eventContacts;
   eventCrew: typeof eventCrew;
   eventCrewAvailability: typeof eventCrewAvailability;
+  eventDeskFiles: typeof eventDeskFiles;
   eventFeedback: typeof eventFeedback;
   eventFeedbackActions: typeof eventFeedbackActions;
   eventGroupsReport: typeof eventGroupsReport;
