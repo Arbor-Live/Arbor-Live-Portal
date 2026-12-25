@@ -75,6 +75,8 @@ describe("greetings the email already has", () => {
     "Hi Alex, Setup and teardown: 2 hours each.",
     "Hi Alex, Friday and Saturday - both work for us.",
     "Hi Alex, Priya and Sam, our techs, will run sound.",
+    "Hi Alex, Jordan, here you go.",
+    "Hi Ph.D. students, here you go.",
     "Hi A.J., here you go.",
     "Hi A. J., here you go.",
     "Dear Dr. A. Smith, here you go.",

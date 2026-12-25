@@ -306,6 +306,9 @@ function greetingLength(message: string, recipientName: string | undefined) {
       (new RegExp(`^${GREETING_WORD}(?: +\\p{Ll}+)?[^\\p{L}]*$`, "u").test(match) && STARTS_WITH_A_NAME.test(rest)) ||
       // "Hi Alex, Setup and teardown: 2 hours." and "Hi Alex, Priya and Sam: …" look the same.
       new RegExp(`^${GREETING_WORD} +\\p{L}[^,]*, *[^,]+ (?:and|&) [^,]*,?$`, "u").test(match) ||
+      // "Hi Alex, Jordan, here…" may greet two people.
+      (match.endsWith(",") && new RegExp(`^ +${NAME},`, "u").test(rest)) ||
+      (match.endsWith(".") && /^\S/.test(rest)) ||
       ENDS_MID_NAME.test(match);
     return isPartial ? 0 : match.length;
   }
