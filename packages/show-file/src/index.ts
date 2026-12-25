@@ -39,6 +39,7 @@ export { buildX32Scene } from "./x32";
 export type { ConsoleScene } from "./x32";
 export { buildXAirScene } from "./xair";
 
+export { mergePatchPlans, patchPlanKey } from "./merge-plan";
 export {
   DEFAULT_PATCH_PLAN,
   MAX_DESK_NAME,

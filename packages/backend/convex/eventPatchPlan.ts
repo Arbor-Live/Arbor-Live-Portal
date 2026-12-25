@@ -1,6 +1,8 @@
 import { v, type Infer } from "convex/values";
+import { patchPlanKey } from "@arbor/show-file";
 import { mutation, query } from "./_generated/server";
 import { requireArborInternalContext } from "./lib/auth";
+import { requireEventEditAccess } from "./lib/eventAccess";
 import { patchPlanValue } from "./schema";
 
 /**
@@ -18,20 +20,34 @@ export const get = query({
   },
 });
 
+/**
+ * Save the plan. `expected` is the plan the caller last saw; when someone else
+ * saved in between, nothing is written and their plan comes back, so the caller
+ * can merge and try again instead of overwriting it.
+ */
 export const set = mutation({
-  args: { eventId: v.id("events"), plan: patchPlanValue },
-  returns: v.null(),
+  args: {
+    eventId: v.id("events"),
+    plan: patchPlanValue,
+    expected: v.union(v.null(), patchPlanValue),
+  },
+  returns: v.union(
+    v.object({ saved: v.literal(true) }),
+    v.object({ saved: v.literal(false), current: v.union(v.null(), patchPlanValue) }),
+  ),
   handler: async (ctx, args) => {
     await requireArborInternalContext(ctx);
-    const event = await ctx.db.get(args.eventId);
-    if (!event) throw new Error("Event not found.");
+    const event = await requireEventEditAccess(ctx, args.eventId);
     assertPlanBounds(args.plan);
+    if (patchPlanKey(event.patchPlan) !== patchPlanKey(args.expected)) {
+      return { saved: false as const, current: event.patchPlan ?? null };
+    }
 
     await ctx.db.patch(args.eventId, {
       patchPlan: args.plan,
       updatedAt: Date.now(),
     });
-    return null;
+    return { saved: true as const };
   },
 });
 
