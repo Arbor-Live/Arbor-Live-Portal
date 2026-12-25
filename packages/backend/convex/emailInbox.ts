@@ -15,7 +15,7 @@ import {
   normalizePlainAddress,
 } from "./lib/emailAddresses";
 import {
-  isFromTeam,
+  teamMailCheck,
   lateMarkFromMessages,
   lateMarkOnArrival,
   loadThreadDocs,
@@ -24,6 +24,31 @@ import {
 } from "./lib/emailInboxState";
 import { bookingsForSender } from "./lib/emailSenderMatch";
 import { mergeDestination, mergeThreadWithBooking } from "./lib/emailThreadMerge";
+
+/** Where staff saw an email when they chose to move it: its thread, or null for Unmatched. */
+const seenOnValue = v.optional(v.union(v.id("emailThreads"), v.null()));
+
+/**
+ * Refuse a move made on a stale view: someone else filed or moved the email
+ * since this person saw it. Its thread merging on is not a move: the email is
+ * still in the conversation they saw.
+ */
+async function requireStillWhereSeen(
+  ctx: MutationCtx,
+  message: Doc<"emailMessages">,
+  seenOn: Id<"emailThreads"> | null | undefined,
+) {
+  if (seenOn === undefined) appError("EMAIL_FILE_RELOAD", "Reload the page to move this email.");
+  const now = message.threadId ?? null;
+  if (now === seenOn) return;
+  if (seenOn && now) {
+    const was = await ctx.db.get(seenOn);
+    // That thread finished merging, and its mail went with it.
+    if (!was) return;
+    if ((await mergeDestination(ctx, was))?._id === now) return;
+  }
+  appError("EMAIL_MOVED_MEANWHILE", "Someone else just moved this email. Check where it is now, then try again.");
+}
 import { getOrCreateThreadForBooking } from "./lib/emailThreads";
 import { appError } from "./lib/errors";
 
@@ -41,6 +66,16 @@ const BADGE_SCAN_LIMIT = 30;
 const SNIPPET_CHARS = 160;
 /** Unmatched emails listed; a pile past this is spam, not traffic. */
 const UNMATCHED_LIMIT = 50;
+/**
+ * Roughly how much email one inbox read may load (as JSON). An email can carry
+ * 100k characters of text, so a count alone could pass Convex's 16 MiB read
+ * limit and take the whole inbox down; past this the list stops early.
+ */
+export const INBOX_READ_BYTES = 6_000_000;
+
+function docBytes(doc: object) {
+  return JSON.stringify(doc).length;
+}
 /** The viewer's own follows read to decide "Mine". */
 const FOLLOW_LIMIT = 500;
 /** Events the viewer manages, read to count their quotes' conversations as "Mine". */
@@ -216,16 +251,19 @@ async function summarizeThread(
   thread: Doc<"emailThreads">,
   userId: string,
   followed: Set<string>,
+  managers: Map<string, string | null> = new Map(),
+  budget: { bytes: number } = { bytes: INBOX_READ_BYTES },
 ) {
   const [latest, docs, read] = await Promise.all([
     latestMessage(ctx, thread._id),
     loadThreadDocs(ctx, thread),
     readStateFor(ctx, userId, thread._id),
   ]);
+  if (latest) budget.bytes -= docBytes(latest);
   const target = threadTarget(docs);
   if (!latest || !target) return null;
   const { record, href } = target;
-  const fromTeam = isFromTeam(latest, docs.invoice);
+  const fromTeam = (await teamMailCheck(ctx, docs.invoice, managers))(latest);
   return {
     threadId: thread._id,
     record,
@@ -275,6 +313,7 @@ export const listThreads = query({
   handler: async (ctx) => {
     const userId = await requireInboxViewer(ctx);
     const followed = await myFollowedIds(ctx, userId);
+    const managers = new Map<string, string | null>();
 
     const recent = await ctx.db
       .query("emailThreads")
@@ -283,14 +322,21 @@ export const listThreads = query({
       .take(INBOX_SCAN_LIMIT + 1);
     const truncated = recent.length > INBOX_SCAN_LIMIT;
 
-    // A thread still emptying into another is shown as the one it merges into.
-    const rows = await Promise.all(
-      recent
-        .slice(0, INBOX_SCAN_LIMIT)
-        .filter((thread) => !thread.mergingIntoId)
-        .map((thread) => summarizeThread(ctx, thread, userId, followed)),
-    );
-    return { threads: rows.filter((row) => row !== null), truncated };
+    // A thread still emptying into another is shown as the one it merges into. One at a time,
+    // so the read stops once the newest emails reach the budget.
+    const budget = { bytes: INBOX_READ_BYTES };
+    const rows: NonNullable<Awaited<ReturnType<typeof summarizeThread>>>[] = [];
+    let stopped = false;
+    for (const thread of recent.slice(0, INBOX_SCAN_LIMIT)) {
+      if (thread.mergingIntoId) continue;
+      if (budget.bytes <= 0) {
+        stopped = true;
+        break;
+      }
+      const row = await summarizeThread(ctx, thread, userId, followed, managers, budget);
+      if (row) rows.push(row);
+    }
+    return { threads: rows, truncated: truncated || stopped };
   },
 });
 
@@ -316,30 +362,45 @@ export const getThreadSummary = query({
  * badges are decoration (see `navBadges.getNavBadges`).
  */
 export async function countUnreadInboxThreads(ctx: QueryCtx, userId: string) {
+  const managers = new Map<string, string | null>();
   const recent = await ctx.db
     .query("emailThreads")
     .withIndex("by_lastMessageAt")
     .order("desc")
     .take(BADGE_SCAN_LIMIT);
-  const flags = await Promise.all(
-    recent.map(async (thread) => {
-      // Counted as the thread it merges into.
-      if (thread.mergingIntoId) return false;
-      const [latest, read] = await Promise.all([
-        latestMessage(ctx, thread._id),
-        readStateFor(ctx, userId, thread._id),
-      ]);
-      if (!latest) return false;
-      if (latest.direction === "outbound" && !read.markedUnread && !lateUnread(thread, read.readAt)) {
-        return false;
-      }
-      // The booking's records only matter for inbound mail: a deleted booking, or the manager writing.
-      const docs = await loadThreadDocs(ctx, thread);
-      if (!threadTarget(docs)) return false;
-      return isUnread(thread, latest, isFromTeam(latest, docs.invoice), read);
-    }),
-  );
-  return flags.filter(Boolean).length;
+  // One at a time, stopping once the newest emails read reach the budget.
+  const budget = { bytes: INBOX_READ_BYTES };
+  let count = 0;
+  for (const thread of recent) {
+    if (budget.bytes <= 0) break;
+    if (await isThreadUnread(ctx, thread, userId, managers, budget)) count += 1;
+  }
+  return count;
+}
+
+/** One badge thread: unread for the viewer, counting its newest email against `budget`. */
+async function isThreadUnread(
+  ctx: QueryCtx,
+  thread: Doc<"emailThreads">,
+  userId: string,
+  managers: Map<string, string | null>,
+  budget: { bytes: number },
+) {
+  // Counted as the thread it merges into.
+  if (thread.mergingIntoId) return false;
+  const [latest, read] = await Promise.all([
+    latestMessage(ctx, thread._id),
+    readStateFor(ctx, userId, thread._id),
+  ]);
+  if (!latest) return false;
+  budget.bytes -= docBytes(latest);
+  if (latest.direction === "outbound" && !read.markedUnread && !lateUnread(thread, read.readAt)) {
+    return false;
+  }
+  // The booking's records only matter for inbound mail: a deleted booking, or the manager writing.
+  const docs = await loadThreadDocs(ctx, thread);
+  if (!threadTarget(docs)) return false;
+  return isUnread(thread, latest, (await teamMailCheck(ctx, docs.invoice, managers))(latest), read);
 }
 
 /**
@@ -451,13 +512,19 @@ export const listUnmatched = query({
   handler: async (ctx, args) => {
     await requireInboxViewer(ctx);
     // Dismissed mail is out of the index range, so a pile of junk never buries a real email.
-    const rows = await ctx.db
+    // Read one at a time, up to the count or the byte budget, whichever comes first.
+    const rows: Doc<"emailMessages">[] = [];
+    let bytes = 0;
+    for await (const row of ctx.db
       .query("emailMessages")
       .withIndex("by_threadId_and_dismissedAt_and_receivedAt", (q) =>
         q.eq("threadId", undefined).eq("dismissedAt", undefined),
       )
-      .order("desc")
-      .take(UNMATCHED_LIMIT);
+      .order("desc")) {
+      rows.push(row);
+      bytes += docBytes(row);
+      if (rows.length >= UNMATCHED_LIMIT || bytes >= INBOX_READ_BYTES) break;
+    }
     const now = args.now;
     const bySender = new Map<string, Infer<typeof suggestionValue>[]>();
     const result: Infer<typeof unmatchedValue>[] = [];
@@ -531,7 +598,7 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
  * address.
  */
 export const fileEmail = mutation({
-  args: { messageId: v.id("emailMessages"), reference: v.string() },
+  args: { messageId: v.id("emailMessages"), reference: v.string(), fromThreadId: seenOnValue },
   returns: v.object({ threadId: v.id("emailThreads") }),
   handler: async (ctx, args) => {
     const found = await ctx.db.get(args.messageId);
@@ -543,6 +610,7 @@ export const fileEmail = mutation({
     if (found.changeRequestedAt) {
       appError("EMAIL_MOVE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
     }
+    await requireStillWhereSeen(ctx, found, args.fromThreadId);
 
     const address = referenceToAddress(args.reference);
     const ref = address ? await matchByAddress(ctx, [address]) : null;
@@ -580,7 +648,7 @@ export const fileEmail = mutation({
 
 /** Take a received email off its booking and back to Unmatched, for one that isn't about it. */
 export const unfileEmail = mutation({
-  args: { messageId: v.id("emailMessages") },
+  args: { messageId: v.id("emailMessages"), fromThreadId: seenOnValue },
   returns: v.null(),
   handler: async (ctx, args) => {
     // Like the booking page it is used from: Arbor Live's context only.
@@ -592,6 +660,7 @@ export const unfileEmail = mutation({
     if (message.changeRequestedAt) {
       appError("EMAIL_UNFILE_CHANGE_REQUEST", "This email became a change request; it stays on its booking.");
     }
+    await requireStillWhereSeen(ctx, message, args.fromThreadId);
     await detachFromThread(ctx, message);
     await ctx.db.patch(message._id, { matchedBy: undefined });
     return null;

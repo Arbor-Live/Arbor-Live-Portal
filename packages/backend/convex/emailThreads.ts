@@ -18,6 +18,7 @@ import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
 import { isRequestPublicTokenExpired } from "./lib/requestToken";
 import {
   bookingRefFromArgs,
+  bookingScope,
   changeRequestBlocker,
   clientReplyAddress,
   findThreadForBooking,
@@ -62,6 +63,8 @@ function replyBody(payload: unknown) {
 
 const messageValue = v.object({
   _id: v.id("emailMessages"),
+  /** The conversation it is on, which a move names as where staff saw it. */
+  threadId: v.id("emailThreads"),
   direction: v.union(v.literal("inbound"), v.literal("outbound")),
   fromEmail: v.string(),
   fromName: v.optional(v.string()),
@@ -164,8 +167,8 @@ export const getForRecord = query({
     standingCc: v.array(recipientValue),
     /** Others who have been on the thread, newest first, offered as CCs for a reply. */
     threadPeople: v.array(recipientValue),
-    /** The booking's quote as resolved now (an event moved to another quote names that one). */
-    quoteId: v.union(v.id("invoices"), v.null()),
+    /** Which booking a reply here is for (`bookingScope`): keys its draft, and `sendReply` checks it. */
+    draftScope: v.string(),
     /** The booking has a quote (not void) that a reply can attach as a PDF. */
     canAttachQuote: v.boolean(),
     /** Who a reply can be sent as besides the sender; null until the booking has a quote. */
@@ -235,7 +238,7 @@ export const getForRecord = query({
         address,
         clientEmail,
         ...people,
-        quoteId: invoice?._id ?? null,
+        draftScope: bookingScope(request, invoice, refs),
         canAttachQuote,
         manager,
         canReply,
@@ -284,7 +287,7 @@ export const getForRecord = query({
       address,
       clientEmail,
       ...people,
-      quoteId: invoice?._id ?? null,
+      draftScope: bookingScope(request, invoice, refs),
       canAttachQuote,
       manager,
       canReply,
@@ -299,6 +302,7 @@ export const getForRecord = query({
       },
       messages: [...newest].reverse().map((message) => ({
         _id: message._id,
+        threadId: thread._id,
         direction: message.direction,
         fromEmail: message.fromEmail,
         fromName: message.fromName,
@@ -385,10 +389,19 @@ export const sendReply = mutation({
     clientRequestId: v.string(),
     sendAs: sendAsValidator,
     asManagerUserId: asManagerUserIdValidator,
+    /**
+     * What the composer showed: `getForRecord.draftScope` and the client's address. Required:
+     * optional in the validator only so a tab from before them gets "reload", not a schema error.
+     */
+    expectedScope: v.optional(v.string()),
+    expectedTo: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const user = await requireOperationsAccess(ctx);
+    if (args.expectedScope === undefined || args.expectedTo === undefined) {
+      appError("EMAIL_REPLY_RELOAD", "Reload the page to send this reply.");
+    }
 
     const body = args.body.trim();
     if (!body) appError("EMAIL_REPLY_EMPTY", "Write a message before sending.");
@@ -418,6 +431,14 @@ export const sendReply = mutation({
         appError("EMAIL_REPLY_BAD_CLIENT", `The client email "${unusable}" is not a valid address.`);
       }
       appError("EMAIL_REPLY_NO_CLIENT", "This booking has no client email to reply to.");
+    }
+    // The booking changed under the composer (its event moved to another quote, the client's
+    // address was edited): never send what was written for one client to another.
+    if (bookingScope(request, invoice, refs) !== args.expectedScope || toAddress !== args.expectedTo) {
+      appError(
+        "EMAIL_REPLY_MOVED",
+        "This booking changed while you were writing. Check who the reply goes to, then send it again.",
+      );
     }
 
     const cc: string[] = [];

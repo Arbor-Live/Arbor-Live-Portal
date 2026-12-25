@@ -818,6 +818,100 @@ describe("merging a booking's email threads", () => {
     expect(messages.map((message) => message.threadId)).toEqual([end]);
   });
 
+  it("starts a booking's own thread rather than adopt one emptying into another booking", async () => {
+    const t = makeTest();
+    const first = await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA" });
+    const second = await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC" });
+    const eventId = await seedEvent(t, { invoiceId: second });
+    // The event's old thread is still emptying into the first quote's; the second quote has none.
+    const { firstThread, emptying } = await t.run(async (ctx) => {
+      const firstThread = await ctx.db.insert("emailThreads", {
+        invoiceId: first,
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+      });
+      const emptying = await ctx.db.insert("emailThreads", {
+        eventId,
+        lastMessageAt: 0,
+        messageCount: 0,
+        createdAt: 0,
+        mergingIntoId: firstThread,
+      });
+      return { firstThread, emptying };
+    });
+
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-ccccccc@arbor.st"] }));
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    expect([firstThread, emptying]).not.toContain(message.threadId);
+    expect(await t.run((ctx) => ctx.db.get(message.threadId!))).toMatchObject({ invoiceId: second });
+    const stillEmptying = (await t.run((ctx) => ctx.db.get(emptying)))!;
+    expect(stillEmptying.mergingIntoId).toBe(firstThread);
+    expect(stillEmptying.invoiceId).toBeUndefined();
+  });
+
+  it("keeps two former quotes' conversations apart when an event has left both", async () => {
+    const t = makeTest();
+    const eventId = await seedEvent(t, {});
+    // Two clients' quotes the event was on, one after the other; it is on neither now.
+    const quotes = [
+      await seedInvoice(t, { invoiceNumber: "ALINV-AAAAAAA", clientEmail: "maya@client.test" }),
+      await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC", clientEmail: "sam@other.test" }),
+    ];
+    const threads = await t.run(async (ctx) => {
+      const ids = [];
+      for (const invoiceId of quotes) {
+        ids.push(
+          await ctx.db.insert("emailThreads", { invoiceId, eventId, lastMessageAt: 0, messageCount: 0, createdAt: 0 }),
+        );
+      }
+      return ids;
+    });
+
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({ to: [bookingAddressFor({ kind: "event", id: eventId })] }),
+    );
+    for (const thread of threads) expect(await t.run((ctx) => ctx.db.get(thread))).not.toBeNull();
+    const message = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    expect(threads).not.toContain(message.threadId);
+  });
+
+  it("leaves the merged thread unread for mail that reached one half after it was read", async () => {
+    const t = makeTest();
+    const ids = await seedSplitBooking(t);
+    const { user } = await opsViewer(t);
+    const quoteRead = Date.now();
+    await t.run((ctx) =>
+      ctx.db.insert("emailThreadReads", { userId: user._id, threadId: ids.quoteThreadId, readAt: quoteRead }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Delivered late: dated before that read, newest on its thread all the same.
+    await t.run(async (ctx) => {
+      const thread = (await ctx.db.get(ids.quoteThreadId))!;
+      const existing = (await ctx.db.query("emailMessages").collect()).find(
+        (row) => row.threadId === ids.quoteThreadId,
+      )!;
+      const { _id, _creationTime, ...copy } = existing;
+      await ctx.db.insert("emailMessages", {
+        ...copy,
+        resendEmailId: "re_late",
+        messageId: "late@client.test",
+        receivedAt: thread.lastMessageAt + 1,
+      });
+      await ctx.db.patch(ids.quoteThreadId, { messageCount: 2, lastMessageAt: thread.lastMessageAt + 1 });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.run((ctx) =>
+      ctx.db.insert("emailThreadReads", { userId: user._id, threadId: ids.eventThreadId, readAt: Date.now() }),
+    );
+
+    await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+    await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+    const reads = await t.run((ctx) => ctx.db.query("emailThreadReads").collect());
+    expect(reads).toEqual([expect.objectContaining({ readAt: quoteRead })]);
+  });
+
   it("finds a series' conversation on an occurrence past the first look", async () => {
     vi.useFakeTimers();
     try {
@@ -943,22 +1037,23 @@ describe("matching mail by its sender", () => {
     const { threadId } = await as.mutation(api.emailInbox.fileEmail, {
       messageId: message._id,
       reference: "ALREQ-CCCCCCC",
+      fromThreadId: springThread,
     });
     expect(threadId).not.toBe(springThread);
     expect(await t.run((ctx) => ctx.db.get(springThread))).toMatchObject({ requestId: springId, messageCount: 0 });
     expect(await t.run((ctx) => ctx.db.get(threadId))).toMatchObject({ messageCount: 1 });
     await expect(
-      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-CCCCCCC" }),
+      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-CCCCCCC", fromThreadId: threadId }),
     ).rejects.toThrow(/already on that booking/);
 
     // A change request stays where its quote is.
     await t.run((ctx) => ctx.db.patch(message._id, { changeRequestedAt: Date.now() }));
     await expect(
-      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-AAAAAAA" }),
+      as.mutation(api.emailInbox.fileEmail, { messageId: message._id, reference: "ALREQ-AAAAAAA", fromThreadId: threadId }),
     ).rejects.toThrow(/change request/);
     await t.run((ctx) => ctx.db.patch(message._id, { changeRequestedAt: undefined }));
 
-    await as.mutation(api.emailInbox.unfileEmail, { messageId: message._id });
+    await as.mutation(api.emailInbox.unfileEmail, { messageId: message._id, fromThreadId: threadId });
     expect(await t.run((ctx) => ctx.db.get(threadId))).toMatchObject({ messageCount: 0 });
     expect((await as.query(api.emailInbox.listUnmatched, { now: Date.now() })).map((row) => row._id)).toEqual([message._id]);
   });

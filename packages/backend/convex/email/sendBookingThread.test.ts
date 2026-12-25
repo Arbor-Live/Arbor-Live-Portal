@@ -17,6 +17,7 @@ import {
   setVerticals,
   type Test,
 } from "../test/setup.helpers";
+import { withExpected } from "../test/replyExpected.helpers";
 
 /** Renders React Email (and a PDF for quotes); a loaded CI runner needs more than the 5s default. */
 const SEND_TEST_TIMEOUT_MS = 15_000;
@@ -306,12 +307,12 @@ describe("sendQueuedEmail for a staff reply", () => {
     await addMembership(t, user._id, arbor.organizationId, "member", true);
     await setActiveOrg(t, user._id, arbor.organizationId);
     await setVerticals(t, user._id, ["Operations"]);
-    await asUser(t, user).mutation(api.emailThreads.sendReply, {
+    await asUser(t, user).mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId,
       body: "Quote attached.\nThanks!",
       attachQuote,
       clientRequestId: "attempt-1",
-    });
+    }));
     const notification = await queuedNotification(t, "booking_reply");
     await t.action(internal.email.send.sendQueuedEmail, { notificationId: notification._id });
     return { t, notification };

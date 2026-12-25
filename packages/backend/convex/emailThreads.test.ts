@@ -18,6 +18,7 @@ import {
   setVerticals,
   type Test,
 } from "./test/setup.helpers";
+import { withExpected } from "./test/replyExpected.helpers";
 
 async function seedBooking(t: ReturnType<typeof makeTest>) {
   const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
@@ -273,7 +274,7 @@ describe("emailThreads.getForRecord", () => {
       client: { email: "maya@client.test", name: "Maya Rivera", role: "client" },
       standingCc: [{ email: "arborlive@stanford.edu", name: "Arbor Live", role: "team" }],
       threadPeople: [],
-      quoteId: ids.invoiceId,
+      draftScope: `request:${ids.requestId}`,
       canAttachQuote: true,
       manager: { userId: "manager", name: "Alex Manager" },
       canReply: true,
@@ -408,7 +409,7 @@ describe("emailThreads.sendReply", () => {
     const ids = await seedReviewedBooking(t);
     const { staff } = await namedStaff(t, "Jamie Park");
     const args = { invoiceId: ids.invoiceId, body: "Wired mics it is.", attachQuote: false, clientRequestId: "attempt-1" };
-    await staff.mutation(api.emailThreads.sendReply, args);
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, args));
 
     // The thread it went out on merged away; the reply now lives on the surviving thread.
     await t.run(async (ctx) => {
@@ -425,7 +426,7 @@ describe("emailThreads.sendReply", () => {
       }
       await ctx.db.delete(old._id);
     });
-    await staff.mutation(api.emailThreads.sendReply, args);
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, args));
 
     const replies = await t.run(async (ctx) =>
       (await ctx.db.query("emailNotifications").collect()).filter((n) => n.template === "booking_reply"),
@@ -438,13 +439,13 @@ describe("emailThreads.sendReply", () => {
     const ids = await seedReviewedBooking(t);
     const { staff, user } = await namedStaff(t, "Jamie Park");
 
-    await staff.mutation(api.emailThreads.sendReply, {
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
       invoiceId: ids.invoiceId,
       body: "  Yes, wired mics work.\n\nI will update the quote.  ",
       attachQuote: true,
       cc: ["Colleague@Arbor.st", "colleague@arbor.st", "maya@client.test"],
       clientRequestId: "attempt-1",
-    });
+    }));
 
     const rows = await t.run(async (ctx) =>
       (await ctx.db.query("emailNotifications").collect()).filter((n) => n.template === "booking_reply"),
@@ -481,9 +482,9 @@ describe("emailThreads.sendReply", () => {
       attachQuote: false,
       clientRequestId: "attempt-1",
     };
-    await staff.mutation(api.emailThreads.sendReply, reply);
-    await staff.mutation(api.emailThreads.sendReply, reply);
-    await staff.mutation(api.emailThreads.sendReply, { ...reply, clientRequestId: "attempt-2" });
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply));
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply));
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, clientRequestId: "attempt-2" }));
 
     const rows = await t.run(async (ctx) =>
       (await ctx.db.query("emailNotifications").collect()).filter((n) => n.template === "booking_reply"),
@@ -496,13 +497,13 @@ describe("emailThreads.sendReply", () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);
     const reply = { requestId: ids.requestId, body: "Hi", attachQuote: false, clientRequestId: "a" };
-    await expect(t.mutation(api.emailThreads.sendReply, reply)).rejects.toThrow();
+    await expect(t.mutation(api.emailThreads.sendReply, await withExpected(t, reply))).rejects.toThrow();
 
     const band = await createUser(t, { email: "band@example.com" });
     const bandOrg = await createOrg(t, { type: "band" });
     await addMembership(t, band._id, bandOrg.organizationId, "member", true);
     await setActiveOrg(t, band._id, bandOrg.organizationId);
-    await expect(asUser(t, band).mutation(api.emailThreads.sendReply, reply)).rejects.toThrow();
+    await expect(asUser(t, band).mutation(api.emailThreads.sendReply, await withExpected(t, reply))).rejects.toThrow();
     expect(await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).toHaveLength(0);
   });
 
@@ -513,23 +514,23 @@ describe("emailThreads.sendReply", () => {
     const base = { requestId: ids.requestId, body: "Hi", attachQuote: false, clientRequestId: "a" };
 
     await expect(
-      staff.mutation(api.emailThreads.sendReply, { ...base, cc: ["not-an-email"] }),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...base, cc: ["not-an-email"] })),
     ).rejects.toThrow(/EMAIL_REPLY_BAD_CC/);
     await expect(
-      staff.mutation(api.emailThreads.sendReply, { ...base, cc: ["a <b@c.com>"] }),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...base, cc: ["a <b@c.com>"] })),
     ).rejects.toThrow(/EMAIL_REPLY_BAD_CC/);
     await expect(
-      staff.mutation(api.emailThreads.sendReply, {
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
         ...base,
         cc: Array.from({ length: 11 }, (_, i) => `person${i}@arbor.st`),
-      }),
+      })),
     ).rejects.toThrow(/At most 10 CC addresses, got 11/);
-    await expect(staff.mutation(api.emailThreads.sendReply, { ...base, body: "  " })).rejects.toThrow(
+    await expect(staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...base, body: "  " }))).rejects.toThrow(
       /Write a message/,
     );
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { status: "void" }));
     await expect(
-      staff.mutation(api.emailThreads.sendReply, { ...base, attachQuote: true }),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...base, attachQuote: true })),
     ).rejects.toThrow(/no quote to attach/);
     expect(
       (await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).filter(
@@ -542,12 +543,12 @@ describe("emailThreads.sendReply", () => {
     const t = makeTest();
     const requestId = await seedRequest(t, { requestNumber: "ALREQ-QQQQQQQ" });
     const { staff } = await namedStaff(t, "Jamie Park");
-    await staff.mutation(api.emailThreads.sendReply, {
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId,
       body: "Hello",
       attachQuote: false,
       clientRequestId: "a",
-    });
+    }));
     const [row] = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
     expect(row).toMatchObject({
       to: "maya@client.test",
@@ -558,12 +559,12 @@ describe("emailThreads.sendReply", () => {
     const invoiceId = await seedInvoice(t, { invoiceNumber: "ALINV-ZZZZZZZ" });
     await t.run(async (ctx) => ctx.db.patch(invoiceId, { clientEmail: undefined }));
     await expect(
-      staff.mutation(api.emailThreads.sendReply, {
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
         invoiceId,
         body: "Hello",
         attachQuote: false,
         clientRequestId: "b",
-      }),
+      })),
     ).rejects.toThrow(/no client email/);
   });
 });
@@ -777,7 +778,7 @@ describe("who may email clients", () => {
     const reply = { requestId: ids.requestId, body: "Hi", attachQuote: false, clientRequestId: "a" };
 
     for (const viewer of [viewers.plain, viewers.crew, viewers.bandAdmin]) {
-      await expect(viewer.mutation(api.emailThreads.sendReply, reply)).rejects.toThrow();
+      await expect(viewer.mutation(api.emailThreads.sendReply, await withExpected(t, reply))).rejects.toThrow();
       await expect(
         viewer.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId }),
       ).rejects.toThrow();
@@ -794,23 +795,23 @@ describe("who may email clients", () => {
     const t = makeTest();
     const ids = await seedReviewedBooking(t);
     const viewers = await viewersByRole(t);
-    await viewers.admin.mutation(api.emailThreads.sendReply, {
+    await viewers.admin.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId: ids.requestId,
       body: "From admin",
       attachQuote: false,
       clientRequestId: "a",
-    });
+    }));
     await viewers.admin.mutation(api.emailThreads.makeChangeRequest, { messageId: ids.messageId, invoiceId: ids.invoiceId });
     expect((await t.run(async (ctx) => ctx.db.get(ids.invoiceId)))?.clientApprovalStatus).toBe(
       "changes_requested",
     );
 
-    await viewers.ops.mutation(api.emailThreads.sendReply, {
+    await viewers.ops.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId: ids.requestId,
       body: "From operations",
       attachQuote: false,
       clientRequestId: "b",
-    });
+    }));
     expect(
       (await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).filter(
         (n) => n.template === "booking_reply",
@@ -939,6 +940,51 @@ describe("change requests from an email", () => {
   });
 });
 
+describe("emailThreads.sendReply checks the booking the composer showed", () => {
+  it("refuses a reply once the booking changed under the composer, and asks an old tab to reload", async () => {
+    const t = makeTest();
+    const ids = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const base = { invoiceId: ids.invoiceId, body: "Wired mics work.", attachQuote: false, clientRequestId: "a1" };
+
+    await expect(staff.mutation(api.emailThreads.sendReply, base)).rejects.toThrow(/Reload the page/);
+    const shown = await withExpected(t, base);
+    await expect(
+      staff.mutation(api.emailThreads.sendReply, { ...shown, expectedScope: "request:somewhere-else" }),
+    ).rejects.toThrow(/changed while you were writing/);
+    await expect(
+      staff.mutation(api.emailThreads.sendReply, { ...shown, expectedTo: "someone@else.test" }),
+    ).rejects.toThrow(/changed while you were writing/);
+    expect(await t.run((ctx) => ctx.db.query("emailNotifications").collect())).toHaveLength(0);
+
+    await staff.mutation(api.emailThreads.sendReply, shown);
+    expect(await t.run((ctx) => ctx.db.query("emailNotifications").collect())).toHaveLength(1);
+  });
+
+  it("scopes a booking by the request its quote came from, not the one its event came from", async () => {
+    const t = makeTest();
+    const staff = await staffViewer(t);
+    const first = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
+    const eventId = await seedEvent(t, { sourceEventRequestId: first });
+    const scopeOf = async () => (await staff.query(api.emailThreads.getForRecord, { eventId })).draftScope;
+    expect(await scopeOf()).toBe(`request:${first}`);
+
+    // Its own request quoted: still that booking.
+    const own = await seedInvoice(t, { invoiceNumber: "ALINV-BBBBBBB", sourceEventRequestId: first });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(first, { linkedInvoiceId: own });
+      await ctx.db.patch(eventId, { invoiceId: own });
+    });
+    expect(await scopeOf()).toBe(`request:${first}`);
+
+    // Moved onto another request's quote, for the same client: that booking now.
+    const second = await seedRequest(t, { requestNumber: "ALREQ-CCCCCCC" });
+    const theirs = await seedInvoice(t, { invoiceNumber: "ALINV-DDDDDDD", sourceEventRequestId: second });
+    await t.run((ctx) => ctx.db.patch(eventId, { invoiceId: theirs }));
+    expect(await scopeOf()).toBe(`request:${second}`);
+  });
+});
+
 describe("emailThreads.sendReply details", () => {
   const reply = (ids: { requestId: never }, overrides: Record<string, unknown> = {}) => ({
     requestId: ids.requestId,
@@ -953,7 +999,7 @@ describe("emailThreads.sendReply details", () => {
     const ids = await seedReviewedBooking(t);
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { managerName: "Rory Manager" }));
     const { staff } = await namedStaff(t, "");
-    await staff.mutation(api.emailThreads.sendReply, reply(ids as never));
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never)));
 
     const [row] = (await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).filter(
       (n) => n.template === "booking_reply",
@@ -971,7 +1017,7 @@ describe("emailThreads.sendReply details", () => {
     const ids = await seedReviewedBooking(t);
     await t.run(async (ctx) => ctx.db.patch(ids.invoiceId, { managerName: "Rory Manager" }));
     const { staff } = await namedStaff(t, "Jamie Park");
-    await staff.mutation(api.emailThreads.sendReply, reply(ids as never, { sendAs: "manager" }));
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never, { sendAs: "manager" })));
 
     const [row] = (await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).filter(
       (n) => n.template === "booking_reply",
@@ -987,11 +1033,11 @@ describe("emailThreads.sendReply details", () => {
     const noQuote = { requestId, body: "Hello", attachQuote: false };
 
     await expect(
-      staff.mutation(api.emailThreads.sendReply, { ...noQuote, clientRequestId: "a", sendAs: "manager" }),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...noQuote, clientRequestId: "a", sendAs: "manager" })),
     ).rejects.toThrow(/SEND_AS_NO_MANAGER/);
     expect(await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).toEqual([]);
 
-    await staff.mutation(api.emailThreads.sendReply, { ...noQuote, clientRequestId: "b", sendAs: "self" });
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...noQuote, clientRequestId: "b", sendAs: "self" }));
     const [row] = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
     expect(row!.booking?.from).toBe('"Jamie Park at Arbor Live" <bookings@arbor.st>');
   });
@@ -1001,10 +1047,10 @@ describe("emailThreads.sendReply details", () => {
     const ids = await seedReviewedBooking(t);
     const { staff } = await namedStaff(t, "Jamie Park");
     await expect(
-      staff.mutation(api.emailThreads.sendReply, reply(ids as never, { clientRequestId: "x".repeat(101) })),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never, { clientRequestId: "x".repeat(101) }))),
     ).rejects.toThrow(/max 100, got 101/);
     await expect(
-      staff.mutation(api.emailThreads.sendReply, reply(ids as never, { clientRequestId: "  " })),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never, { clientRequestId: "  " }))),
     ).rejects.toThrow(/missing its request id/);
   });
 
@@ -1019,7 +1065,7 @@ describe("emailThreads.sendReply details", () => {
     const view = await staff.query(api.emailThreads.getForRecord, { requestId: ids.requestId });
     expect(view.clientEmail).toBe("billing@client.test");
 
-    await staff.mutation(api.emailThreads.sendReply, reply(ids as never));
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never)));
     const [row] = (await t.run(async (ctx) => ctx.db.query("emailNotifications").collect())).filter(
       (n) => n.template === "booking_reply",
     );
@@ -1030,7 +1076,7 @@ describe("emailThreads.sendReply details", () => {
       (await staff.query(api.emailThreads.getForRecord, { requestId: ids.requestId })).clientEmail,
     ).toBeNull();
     await expect(
-      staff.mutation(api.emailThreads.sendReply, reply(ids as never, { clientRequestId: "b" })),
+      staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never, { clientRequestId: "b" }))),
     ).rejects.toThrow(/The client email .*Maya Rivera <not-an-address.* is not a valid address/);
   });
 
@@ -1045,7 +1091,7 @@ describe("emailThreads.sendReply details", () => {
         if (patch.request) await ctx.db.patch(ids.requestId, patch.request as never);
       });
       const { staff } = await namedStaff(t, "Jamie Park");
-      await staff.mutation(api.emailThreads.sendReply, reply(ids as never));
+      await staff.mutation(api.emailThreads.sendReply, await withExpected(t, reply(ids as never)));
       const rows = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
       const payload = rows.find((n) => n.template === "booking_reply")!.payload as Record<string, unknown>;
       return [payload.portalUrl ?? null, payload.portalLabel ?? null];
@@ -1095,12 +1141,12 @@ describe("emailThreads.sendReply details", () => {
 
 describe("failed replies", () => {
   async function sendOneReply(t: Test, ids: { requestId: never }, staff: Test) {
-    await staff.mutation(api.emailThreads.sendReply, {
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, {
       requestId: ids.requestId,
       body: "Wired mics work.",
       attachQuote: false,
       clientRequestId: "attempt-1",
-    });
+    }));
     const rows = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
     return rows.find((n) => n.template === "booking_reply")!;
   }

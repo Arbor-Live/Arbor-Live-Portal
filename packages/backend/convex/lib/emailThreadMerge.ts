@@ -1,6 +1,7 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { seenFrom } from "./emailInboxState";
 import {
   type BookingDocCache,
   type BookingRef,
@@ -127,6 +128,8 @@ export async function threadsOfBooking(
   cache: BookingDocCache,
 ): Promise<Doc<"emailThreads">[]> {
   const kept: Doc<"emailThreads">[] = [];
+  // Threads kept only because their quote is the event's former one, by quote.
+  const formerQuotes = new Map<Id<"emailThreads">, Id<"invoices">>();
   const current = refs.invoiceId ? await cache.get(refs.invoiceId) : null;
   for (const thread of candidates) {
     const owner = await threadOwner(ctx, thread, cache);
@@ -137,13 +140,17 @@ export async function threadsOfBooking(
     const sameRequest = owner.requestId !== undefined && owner.requestId === refs.requestId;
     // A live request or quote the booking doesn't have, with nothing else in common: someone else's.
     const foreignRequest = owner.requestId !== undefined && !refs.requestId && !sameQuote;
-    const foreignQuote =
-      owner.invoiceId !== undefined &&
-      !refs.invoiceId &&
-      !sameRequest &&
-      !(await isOnlyEventsQuote(ctx, thread, owner, refs));
-    if (!foreignRequest && !foreignQuote && sameBooking(owner, refs)) kept.push(thread);
+    const quoteOfOther = owner.invoiceId !== undefined && !refs.invoiceId && !sameRequest;
+    const formerQuote = quoteOfOther && (await isOnlyEventsQuote(ctx, thread, owner, refs));
+    const foreignQuote = quoteOfOther && !formerQuote;
+    if (!foreignRequest && !foreignQuote && sameBooking(owner, refs)) {
+      kept.push(thread);
+      if (formerQuote && owner.invoiceId) formerQuotes.set(thread._id, owner.invoiceId);
+    }
   }
+  // An event taken off more than one quote has no one former conversation: each is its own
+  // client's, so none of them joins the event's (merging them would mix clients for good).
+  if (new Set(formerQuotes.values()).size > 1) return kept.filter((thread) => !formerQuotes.has(thread._id));
   return kept;
 }
 
@@ -265,8 +272,15 @@ export async function mergeThreadsInto(
  * have not seen, so the merged thread reads as new for them. "Mark unread" on
  * either thread stays on the merged one.
  */
-function covers(readAt: number, thread: Doc<"emailThreads">) {
-  return thread.messageCount === 0 || readAt >= Math.max(thread.lastMessageAt, thread.lateInboundAt ?? 0);
+async function lastSeenAt(ctx: MutationCtx, thread: Doc<"emailThreads">) {
+  if (thread.messageCount === 0) return 0;
+  // When its newest email could first be seen (stored or filed late counts), as unread state reads it.
+  const newest = await ctx.db
+    .query("emailMessages")
+    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
+    .order("desc")
+    .first();
+  return Math.max(thread.lastMessageAt, thread.lateInboundAt ?? 0, newest ? seenFrom(newest) : 0);
 }
 
 async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into: Doc<"emailThreads">) {
@@ -280,6 +294,7 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
       .withIndex("by_threadId", (q) => q.eq("threadId", into._id))
       .take(READ_MARK_LIMIT),
   ]);
+  const [fromSeen, intoSeen] = await Promise.all([lastSeenAt(ctx, from), lastSeenAt(ctx, into)]);
   const intoByUser = new Map(intoReads.map((read) => [read.userId, read]));
   const fromUsers = new Set(fromReads.map((read) => read.userId));
   for (const read of fromReads) {
@@ -287,7 +302,7 @@ async function mergeReadMarks(ctx: MutationCtx, from: Doc<"emailThreads">, into:
     if (kept) {
       // Marked unread on either side: still unread on the merged thread.
       const markedUnread = read.markedUnread === true || kept.markedUnread === true;
-      const sawAll = !markedUnread && covers(read.readAt, from) && covers(kept.readAt, into);
+      const sawAll = !markedUnread && read.readAt >= fromSeen && kept.readAt >= intoSeen;
       const readAt = sawAll ? Math.max(read.readAt, kept.readAt) : Math.min(read.readAt, kept.readAt);
       if (readAt !== kept.readAt || markedUnread !== (kept.markedUnread === true)) {
         await ctx.db.patch(kept._id, { readAt, ...(markedUnread ? { markedUnread: true } : {}) });

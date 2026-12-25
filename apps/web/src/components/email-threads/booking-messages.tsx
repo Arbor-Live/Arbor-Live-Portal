@@ -147,7 +147,7 @@ export function BookingMessages(props: { record: BookingMessagesRecord; readOnly
                   threadPeople={data.threadPeople}
                   canAttachQuote={data.canAttachQuote}
                   manager={data.manager}
-                  quoteId={data.quoteId}
+                  draftScope={data.draftScope}
                 />
               </TooltipProvider>
             ) : null}

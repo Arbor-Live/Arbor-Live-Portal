@@ -35,7 +35,7 @@ export function InboxUnmatchedPane(props: {
     if (!target.trim()) return;
     setBusy(true);
     try {
-      const { threadId } = await fileEmail({ messageId: email._id, reference: target });
+      const { threadId } = await fileEmail({ messageId: email._id, reference: target, fromThreadId: null });
       notify.success("Filed on the booking.");
       props.onFiled(threadId);
     } catch (error) {

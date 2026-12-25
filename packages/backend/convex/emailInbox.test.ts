@@ -1,7 +1,7 @@
 // @vitest-environment edge-runtime
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
-import { countUnreadInboxThreads } from "./emailInbox";
+import { countUnreadInboxThreads, INBOX_READ_BYTES } from "./emailInbox";
 import { LATE_SCAN_BYTES, lateMarkFromMessages } from "./lib/emailInboxState";
 import { seedEvent, seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
 import { countingReads } from "./test/countingReads.helpers";
@@ -292,12 +292,13 @@ describe("emailInbox unmatched mail", () => {
       "Sound for our showcase?",
     ]);
     await expect(
-      as.mutation(api.emailInbox.fileEmail, { messageId, reference: "ALREQ-NOPE123" }),
+      as.mutation(api.emailInbox.fileEmail, { messageId, reference: "ALREQ-NOPE123", fromThreadId: null }),
     ).rejects.toThrow(/No booking matches/);
 
     const { threadId } = await as.mutation(api.emailInbox.fileEmail, {
       messageId,
       reference: " alreq-aaaaaaa ",
+      fromThreadId: null,
     });
     expect(await as.query(api.emailInbox.listUnmatched, { now: Date.now() })).toEqual([]);
     const thread = await t.run((ctx) => ctx.db.get(threadId));
@@ -400,7 +401,7 @@ describe("emailInbox unread state", () => {
       (await as.query(api.emailInbox.listThreads, {})).threads.find((row) => row.threadId === id)?.unread;
     expect(await unreadOf(threadId)).toBe(true);
 
-    await as.mutation(api.emailInbox.fileEmail, { messageId: late._id, reference: "ALREQ-CCCCCCC" });
+    await as.mutation(api.emailInbox.fileEmail, { messageId: late._id, reference: "ALREQ-CCCCCCC", fromThreadId: late.threadId ?? null });
     expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toBeUndefined();
     expect(await unreadOf(threadId)).toBe(false);
   });
@@ -444,7 +445,7 @@ describe("emailInbox unread state", () => {
       (message) => message.resendEmailId === "re_late_1",
     )!;
 
-    await as.mutation(api.emailInbox.fileEmail, { messageId: moved._id, reference: "ALREQ-CCCCCCC" });
+    await as.mutation(api.emailInbox.fileEmail, { messageId: moved._id, reference: "ALREQ-CCCCCCC", fromThreadId: moved.threadId ?? null });
     expect((await t.run((ctx) => ctx.db.get(threadId)))!.lateInboundAt).toEqual(expect.any(Number));
     const row = (await as.query(api.emailInbox.listThreads, {})).threads.find((thread) => thread.threadId === threadId);
     expect(row?.unread).toBe(true);
@@ -471,7 +472,7 @@ describe("emailInbox unread state", () => {
     )!;
     expect(lost.threadId).toBeUndefined();
 
-    await as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA" });
+    await as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA", fromThreadId: lost.threadId ?? null });
     expect((await as.query(api.emailInbox.listThreads, {})).threads[0]!.unread).toBe(true);
     expect(await t.run((ctx) => countUnreadInboxThreads(ctx, user._id))).toBe(1);
   });
@@ -573,9 +574,9 @@ describe("emailInbox unread state", () => {
     const as = asUser(t, admin);
 
     await expect(
-      as.mutation(api.emailInbox.fileEmail, { messageId: booked._id, reference: "ALREQ-CCCCCCC" }),
+      as.mutation(api.emailInbox.fileEmail, { messageId: booked._id, reference: "ALREQ-CCCCCCC", fromThreadId: booked.threadId ?? null }),
     ).rejects.toThrow(/Arbor internal/);
-    await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: booked._id })).rejects.toThrow(
+    await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: booked._id, fromThreadId: booked.threadId ?? null })).rejects.toThrow(
       /Arbor internal/,
     );
   });
@@ -612,6 +613,73 @@ describe("emailInbox unread state", () => {
     expect(await t.run((ctx) => ctx.db.get(split))).not.toBeNull();
   });
 
+  it("refuses to file an email someone else filed since it was opened", async () => {
+    const t = makeTest();
+    await seedBooking(t);
+    await seedBooking(t, "ALREQ-CCCCCCC", "ALINV-DDDDDDD");
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["hello@arbor.st"] }));
+    const lost = (await t.run((ctx) => ctx.db.query("emailMessages").first()))!;
+    const { as } = await opsViewer(t);
+    // Two people had it open in Unmatched.
+    const { threadId } = await as.mutation(api.emailInbox.fileEmail, {
+      messageId: lost._id,
+      reference: "ALREQ-AAAAAAA",
+      fromThreadId: null,
+    });
+    await expect(
+      as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-CCCCCCC", fromThreadId: null }),
+    ).rejects.toThrow(/Someone else just moved/);
+    await expect(as.mutation(api.emailInbox.unfileEmail, { messageId: lost._id, fromThreadId: null })).rejects.toThrow(
+      /Someone else just moved/,
+    );
+    expect((await t.run((ctx) => ctx.db.get(lost._id)))!.threadId).toBe(threadId);
+  });
+
+  it("knows the quote's manager by their account email when the quote names none", async () => {
+    const t = makeTest();
+    const manager = await createUser(t, { email: "alex@stanford.edu" });
+    const ids = await seedBooking(t);
+    await t.run((ctx) => ctx.db.patch(ids.invoiceId, { managerUserId: manager._id, managerEmail: undefined }));
+    await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ receivedAt: Date.UTC(2026, 10, 4, 18) }));
+    // The manager replies all from the address replies copy them on.
+    await t.mutation(
+      internal.emailInbound.recordInboundEmail,
+      inbound({
+        resendEmailId: "re_manager",
+        messageId: "manager@stanford.edu",
+        fromEmail: "Alex@Stanford.edu",
+        receivedAt: Date.UTC(2026, 10, 5, 18),
+      }),
+    );
+    const { as } = await opsViewer(t);
+    expect((await as.query(api.emailInbox.listThreads, {})).threads[0]).toMatchObject({ needsReply: false });
+  });
+
+  it("lists less of Unmatched rather than read past one query's limit", async () => {
+    const t = makeTest();
+    for (let index = 0; index < 10; index += 1) {
+      await t.mutation(
+        internal.emailInbound.recordInboundEmail,
+        inbound({
+          resendEmailId: `re_big_${index}`,
+          messageId: `big${index}@client.test`,
+          to: ["hello@arbor.st"],
+          fromEmail: `sender${index}@client.test`,
+          receivedAt: Date.UTC(2026, 10, 3, 18) + index,
+        }),
+      );
+    }
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { fullText: "x".repeat(900_000) });
+      }
+    });
+    const { as } = await opsViewer(t);
+    const listed = await as.query(api.emailInbox.listUnmatched, { now: Date.now() });
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.length).toBeLessThanOrEqual(Math.ceil(INBOX_READ_BYTES / 900_000));
+  });
+
   it("keeps Unmatched in Arbor Live's context, like the rest of the Inbox", async () => {
     const t = makeTest();
     const ids = await seedBooking(t);
@@ -631,7 +699,7 @@ describe("emailInbox unread state", () => {
       /Arbor internal/,
     );
     await expect(
-      as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA" }),
+      as.mutation(api.emailInbox.fileEmail, { messageId: lost._id, reference: "ALREQ-AAAAAAA", fromThreadId: lost.threadId ?? null }),
     ).rejects.toThrow(/Arbor internal/);
     expect(ids.requestId).toBeTruthy();
   });

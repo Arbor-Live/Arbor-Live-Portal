@@ -73,7 +73,14 @@ function Flag({ tone, children }: { tone: "blue" | "amber" | "emerald" | "neutra
  * For mail the portal or a person filed (rather than mail that named the
  * booking): move it to the booking it is really about, or back to Unmatched.
  */
-function MoveEmailButton({ messageId }: { messageId: Id<"emailMessages"> }) {
+function MoveEmailButton({
+  messageId,
+  threadId,
+}: {
+  messageId: Id<"emailMessages">;
+  /** Where it was shown: the server refuses the move if someone else moved it since. */
+  threadId: Id<"emailThreads">;
+}) {
   const fileEmail = useMutation(api.emailInbox.fileEmail);
   const unfileEmail = useMutation(api.emailInbox.unfileEmail);
   const [open, setOpen] = useState(false);
@@ -109,7 +116,7 @@ function MoveEmailButton({ messageId }: { messageId: Id<"emailMessages"> }) {
             const target = reference.trim();
             if (!target) return;
             void run(
-              () => fileEmail({ messageId, reference: target }),
+              () => fileEmail({ messageId, reference: target, fromThreadId: threadId }),
               `Moved to ${target.toUpperCase()}.`,
               "Could not move the email.",
             );
@@ -141,7 +148,7 @@ function MoveEmailButton({ messageId }: { messageId: Id<"emailMessages"> }) {
           disabled={busy}
           onClick={() =>
             void run(
-              () => unfileEmail({ messageId }),
+              () => unfileEmail({ messageId, fromThreadId: threadId }),
               "Back in Unmatched.",
               "Could not take the email off this booking.",
             )
@@ -408,7 +415,7 @@ export function MessageCard(props: {
             {message.canMakeChangeRequest && message.changeRequestQuoteId ? (
               <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} />
             ) : null}
-            {canMove ? <MoveEmailButton messageId={message._id} /> : null}
+            {canMove ? <MoveEmailButton messageId={message._id} threadId={message.threadId} /> : null}
           </div>
         ) : null}
       </div>

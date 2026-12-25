@@ -161,10 +161,15 @@ export function recipientLabel(recipient: { email: string; name?: string }) {
   return recipient.name?.trim() || recipient.email;
 }
 
-/** Case-insensitive match on name or address, for the suggestions list. */
+/**
+ * Case-insensitive match on name or address, for the suggestions list. A
+ * complete address matches only itself: typed `sam@x.com` must never be
+ * swapped by Enter for a suggested `asam@x.com`.
+ */
 export function matchesRecipient(recipient: { email: string; name?: string }, query: string) {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
+  if (isValidEmail(needle)) return recipient.email.toLowerCase() === needle;
   return (
     recipient.email.toLowerCase().includes(needle) ||
     (recipient.name?.toLowerCase().includes(needle) ?? false)

@@ -164,7 +164,7 @@ export function InboxThreadPane(props: {
                   threadPeople={data.threadPeople}
                   canAttachQuote={data.canAttachQuote}
                   manager={data.manager}
-                  quoteId={data.quoteId}
+                  draftScope={data.draftScope}
                 />
               </TooltipProvider>
             ) : (

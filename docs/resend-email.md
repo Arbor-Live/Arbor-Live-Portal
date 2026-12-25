@@ -170,11 +170,16 @@ from there (see [Staff replies](#staff-replies)).
   request's only if it names the same client or billing contact. A live quote
   for the same client (billing contact, else email) takes over from a voided
   one, so re-issuing a quote keeps the conversation. An event taken off a quote
-  that no event is on any more keeps its conversation. So each client keeps
+  that no event is on any more keeps its conversation, unless the event left more
+  than one such quote: then each stays its own client's, and the event starts
+  a fresh one. A booking whose threads are all still emptying elsewhere joins
+  where they end up only if that is its own thread; otherwise it starts its
+  own. So each client keeps
   their own conversation and replies. Merging can't be undone, so when in doubt the
   threads stay apart. A read mark survives
   only for someone who had read both threads: if they had seen everything in
-  each, the merged thread stays read; otherwise the earlier mark wins, so mail
+  each (by when each thread's newest email arrived or was filed, as for
+  unread), the merged thread stays read; otherwise the earlier mark wins, so mail
   they never saw shows as new. "Mark unread" on either thread stays on the
   merged one, and on a thread still emptying it goes to the one it merges into. A send that finishes after its thread merged is
   recorded on the merged thread (`markBookingEmailSent` reads the
@@ -216,7 +221,9 @@ from there (see [Staff replies](#staff-replies)).
   message), or set it aside (`dismissUnmatched` stamps `dismissedAt`; the row is
   kept). Unmatched mail has the Inbox's own gate: Operations or admins, in Arbor
   Live's context (an admin previewing an artist's organization can't read it).
-  Filing (or moving) stamps `filedAt`: the email is new on its thread from
+  Filing, moving and unfiling name where staff saw the email (`fromThreadId`,
+  null for Unmatched) and are refused if someone else moved it since (its
+  thread merging on doesn't count). Filing (or moving) stamps `filedAt`: the email is new on its thread from
   then on, and filed under a newer email it sets the thread's `lateInboundAt`
   like late delivery. Moving or unfiling one works the source thread's
   `lateInboundAt` out again from the mail left (up to 200 messages or about
@@ -336,8 +343,12 @@ box as the booking's Email card
   (`?thread=<id>`, the card's "Open in inbox") loads it through
   `getThreadSummary`.
 - **Needs reply.** The newest email is from outside Arbor Live: not ours, not
-  the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager, and not from
-  the inbound domain.
+  the shared inbox (`BOOKING_CC_EMAIL`), not the quote's manager (its
+  `managerEmail`, else the manager's account email, which replies copy), and
+  not from the inbound domain (`teamMailCheck`).
+- **Read budget.** The list, Unmatched and the badge read emails one at a time
+  and stop at about 6 MB (`INBOX_READ_BYTES`), since an email can carry 100k
+  characters; the list then shows fewer rows and says it is truncated.
 - **Unread.** Per person (`emailThreadReads`): a thread needing a reply whose
   newest email arrived after the viewer last opened it. "Arrived" is the latest
   of its send time, when it was stored and when it was filed (`filedAt`), so
@@ -389,9 +400,17 @@ with a hint, and the field stops at 10. Parsing mirrors the server's rule
 (`apps/web/src/lib/email-recipients.ts`). Drafts (message, CC, From and Attach
 quote, with the pending send id) persist per booking and per signed-in
 person in the browser's local storage (`apps/web/src/lib/reply-draft.ts`).
-Each draft records the booking it was written for (client and quote,
-`getForRecord.quoteId`) and is restored only there: an event moved to another
-quote keeps its page but starts an empty reply. The composer never restores a
+Each draft records the booking it was written for: the client and
+`getForRecord.draftScope` (`bookingScope`: the request a quote was made from,
+else the quote, the request, or the event), and is restored only there. A
+request's draft survives the request being quoted; an event moved to another
+request's quote keeps its page but starts an empty reply, even for the same
+client. An event with no request has no booking but itself, so its draft
+follows it onto a quote with no request, for the same client only.
+`sendReply` takes the same scope and the client's address
+(`expectedScope`, `expectedTo`) and refuses if the booking changed under the
+composer. In CC, a whole typed address only ever matches itself, so Enter never
+swaps it for a suggestion that contains it. The composer never restores a
 draft for another account, but the drafts are plain text in the browser, so
 they are not private from someone else using the same browser profile. The
 From and Attach controls lock while a reply sends. ⌘/Ctrl+Enter sends.

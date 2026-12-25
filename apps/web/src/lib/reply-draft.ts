@@ -17,31 +17,35 @@ export type SavedDraft = {
   requestId?: string;
   sendAs?: "self" | "manager";
   attachQuote?: boolean;
-  /** The booking it was written for: its client, and its quote when it had one. */
+  /** The booking it was written for. Every draft the composer saves has one. */
   booking?: DraftBooking;
 };
 
-export type DraftBooking = { client: string; quoteId?: string };
+/** A draft as the composer saves it: always naming its booking, so it can be checked on restore. */
+export type DraftToSave = SavedDraft & { booking: DraftBooking };
+
+/** The client's address, and `getForRecord.draftScope` (`request:…`, `quote:…`, `event:…`). */
+export type DraftBooking = { client: string; scope: string };
 
 /**
  * A saved draft is restored only on the booking it was written for: the same
- * client, and the same quote (or the quote a booking without one has gained
- * since, as a request does when converted). An event moved to another quote
- * keeps its page and storage key, so without this the other booking would get
- * the earlier one's text, CCs and pending send.
+ * client and the same scope. A request's draft survives the request being
+ * quoted (the quote counts as its request); a draft doesn't follow an event to
+ * another request's quote, even for the same client. An event with no request
+ * has no booking but itself, so its draft follows it onto a quote with no
+ * request (made for it, or moved onto), for the same client only. A pending
+ * send keeps its id only where it is restored.
  */
 export function draftFits(saved: SavedDraft, booking: DraftBooking) {
   if (!saved.booking || saved.booking.client !== booking.client) return false;
-  return saved.booking.quoteId === undefined || saved.booking.quoteId === booking.quoteId;
+  if (saved.booking.scope === booking.scope) return true;
+  return saved.booking.scope.startsWith("event:") && booking.scope.startsWith("quote:");
 }
 
 function isBooking(value: unknown): value is DraftBooking {
   if (!value || typeof value !== "object") return false;
   const booking = value as Record<string, unknown>;
-  return (
-    typeof booking.client === "string" &&
-    (booking.quoteId === undefined || typeof booking.quoteId === "string")
-  );
+  return typeof booking.client === "string" && typeof booking.scope === "string";
 }
 
 function isRecipient(value: unknown): value is ParsedRecipient {
@@ -95,7 +99,7 @@ export function saveDraft(key: string, draft: SavedDraft) {
  * under: an empty composer (just sent, or cleared) removes the stored draft only
  * if it is one of its own, never a newer one another tab or composer saved.
  */
-export function autosaveDraft(key: string, draft: SavedDraft, owned: Set<string>) {
+export function autosaveDraft(key: string, draft: DraftToSave, owned: Set<string>) {
   if (isEmpty(draft)) {
     const stored = loadDraft(key);
     if (stored?.requestId && !owned.has(stored.requestId)) return;

@@ -13,7 +13,14 @@ import { Toggle } from "@/components/ui/toggle";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { MAX_REPLY_CC, recipientLabel, splitRecipients } from "@/lib/email-recipients";
 import { notify } from "@/lib/notify";
-import { autosaveDraft, clearSentDraft, draftFits, loadDraft, type SavedDraft } from "@/lib/reply-draft";
+import {
+  autosaveDraft,
+  clearSentDraft,
+  draftFits,
+  loadDraft,
+  type DraftToSave,
+  type SavedDraft,
+} from "@/lib/reply-draft";
 import { cn } from "@/lib/utils";
 import { RecipientChip, type Recipient } from "./recipient-chip";
 import { RecipientInput, type DraftRecipient } from "./recipient-input";
@@ -84,8 +91,8 @@ type ReplyComposerProps = {
   threadPeople: Recipient[];
   canAttachQuote: boolean;
   manager: { userId: string; name: string } | null;
-  /** The booking's quote as resolved now (`getForRecord.quoteId`). */
-  quoteId: string | null;
+  /** Which booking this reply is for (`getForRecord.draftScope`). */
+  draftScope: string;
 };
 
 export function ReplyComposer(props: ReplyComposerProps) {
@@ -93,7 +100,7 @@ export function ReplyComposer(props: ReplyComposerProps) {
   const viewer = useSessionViewer();
   if (!viewer) return null;
   // A booking that changes under the page (its event moved quote) starts a fresh composer.
-  const owner = `${viewer.userId}:${props.client.email}:${props.quoteId ?? ""}`;
+  const owner = `${viewer.userId}:${props.client.email}:${props.draftScope}`;
   return <ReplyComposerForm key={owner} {...props} viewerId={viewer.userId} />;
 }
 
@@ -101,7 +108,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
   const sendReply = useMutation(api.emailThreads.sendReply);
   const key = draftKey(props.record, props.viewerId);
   // The composer only renders once the thread has loaded in the browser, so storage is readable here.
-  const booking = { client: props.client.email, quoteId: props.quoteId ?? undefined };
+  const booking = { client: props.client.email, scope: props.draftScope };
   const [initial] = useState(() => {
     const saved = typeof window === "undefined" ? null : loadDraft(key);
     // Another booking's draft (an event moved to another quote) is never restored here.
@@ -141,7 +148,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
     sendAs: picked === "manager" ? "manager" : undefined,
     attachQuote: attachQuote || undefined,
   };
-  const latest = useRef<SavedDraft>({ body, cc, typing, requestId: clientRequestId, ...options, booking });
+  const latest = useRef<DraftToSave>({ body, cc, typing, requestId: clientRequestId, ...options, booking });
   const dirty = useRef(false);
 
   useEffect(() => {
@@ -152,7 +159,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       requestId: clientRequestId,
       sendAs: picked === "manager" ? "manager" : undefined,
       attachQuote: attachQuote || undefined,
-      booking: { client: props.client.email, quoteId: props.quoteId ?? undefined },
+      booking: { client: props.client.email, scope: props.draftScope },
     };
     dirty.current = true;
     const timer = window.setTimeout(() => {
@@ -160,7 +167,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       autosaveDraft(key, latest.current, owned);
     }, DRAFT_SAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, body, cc, typing, clientRequestId, picked, attachQuote, owned, props.client.email, props.quoteId]);
+  }, [key, body, cc, typing, clientRequestId, picked, attachQuote, owned, props.client.email, props.draftScope]);
 
   // Switching conversations unmounts the composer: keep what was typed in the last moment.
   useEffect(
@@ -211,7 +218,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       return;
     }
     // Saved as sent, so a composer reopened mid-send restores exactly this, under the same id.
-    const sent: SavedDraft = { body, cc: all, typing: "", requestId: clientRequestId, ...options };
+    const sent: DraftToSave = { body, cc: all, typing: "", requestId: clientRequestId, ...options, booking };
     autosaveDraft(key, sent, owned);
     setSending(true);
     try {
@@ -222,6 +229,9 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
         cc: all.map((recipient) => recipient.email),
         clientRequestId,
         ...sendAs,
+        // The server refuses if the booking changed under the composer.
+        expectedScope: props.draftScope,
+        expectedTo: props.client.email,
       });
       clearSentDraft(key, sent);
       setClientRequestId(crypto.randomUUID());

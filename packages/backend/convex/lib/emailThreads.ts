@@ -5,6 +5,7 @@ import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
 import {
   findBookingThreads,
+  mergeDestination,
   mergeThreadsInto,
   primaryThread,
   threadsOfBooking,
@@ -299,7 +300,15 @@ export async function getOrCreateThreadForRefs(
   // A split booking (threads picked up before its records were linked) merges here.
   const found = await findBookingThreads(ctx, refs, cache);
   const threads = [...found, ...extra.filter((thread) => !found.some((known) => known._id === thread._id))];
-  const primary = primaryThread(threads, refs);
+  let primary = primaryThread(threads, refs);
+  if (primary?.mergingIntoId) {
+    // Every thread found is emptying elsewhere: the booking's mail goes where that ends up only
+    // if that thread is this booking's (an event moved to a quote with no thread yet leaves its
+    // old thread merging into the old booking). Otherwise the booking starts its own thread,
+    // rather than adopting one whose mail is on its way to someone else's.
+    const end = await mergeDestination(ctx, primary);
+    primary = end ? (await threadsOfBooking(ctx, [end], refs, cache))[0] : undefined;
+  }
   const existing =
     primary && threads.length > 1 ? await mergeThreadsInto(ctx, primary, threads) : primary;
   if (!existing) {
@@ -368,6 +377,29 @@ export async function loadBookingParties(
     ),
   );
   return { request, invoice, clientEmails };
+}
+
+/**
+ * Which booking a reply is written for, for the composer's saved draft and the
+ * send's check that it still goes where it was written. A quote counts as the
+ * request it was made from (its `sourceEventRequestId`, or the request linked
+ * to it), so a request's draft survives being quoted. It never counts as the
+ * request an event came from: an event moved onto another request's quote is
+ * that booking now, even for the same client. Then the quote, the request, and
+ * last the event.
+ */
+export function bookingScope(
+  request: Doc<"eventRequests"> | null,
+  invoice: Doc<"invoices"> | null,
+  refs: BookingRefs,
+): string {
+  if (invoice) {
+    const own =
+      invoice.sourceEventRequestId ?? (request?.linkedInvoiceId === invoice._id ? request._id : undefined);
+    return own ? `request:${own}` : `quote:${invoice._id}`;
+  }
+  if (request) return `request:${request._id}`;
+  return refs.eventId ? `event:${refs.eventId}` : "none";
 }
 
 /** The address staff reply to: the request's contact, else the invoice's, whichever is a usable address. */

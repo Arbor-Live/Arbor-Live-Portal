@@ -147,4 +147,11 @@ describe("matchesRecipient", () => {
     expect(matchesRecipient(sam, "maya")).toBe(false);
     expect(matchesRecipient(sam, "")).toBe(true);
   });
+
+  it("offers nothing but the same address once a whole address is typed", () => {
+    const asam = { email: "asam@stanford.edu", name: "A. Sam" };
+    expect(matchesRecipient(asam, "sam@stanford.edu")).toBe(false);
+    expect(matchesRecipient(asam, "ASAM@stanford.edu")).toBe(true);
+    expect(matchesRecipient(asam, "sam@stanford")).toBe(true);
+  });
 });

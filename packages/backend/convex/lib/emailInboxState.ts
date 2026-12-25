@@ -1,6 +1,7 @@
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { BOOKING_CC_EMAIL } from "../email/constants";
+import { findAuthUsersByIds } from "./auth";
 import { bookingsAddress } from "./bookingEmail";
 import { inboundEmailDomain } from "./emailAddresses";
 
@@ -65,6 +66,30 @@ export function isFromTeam(
   return from.endsWith(`@${inboundEmailDomain()}`);
 }
 
+/**
+ * `isFromTeam` for a booking, also knowing its manager by their account email
+ * when the quote names none (replies then copy that address, so the manager's
+ * reply-all comes from it). Looked up once per manager per `cache`.
+ */
+export async function teamMailCheck(
+  ctx: QueryCtx,
+  invoice: Doc<"invoices"> | null,
+  cache: Map<string, string | null> = new Map(),
+) {
+  let account: string | null = null;
+  if (invoice && !invoice.managerEmail?.trim() && invoice.managerUserId) {
+    const cached = cache.get(invoice.managerUserId);
+    if (cached !== undefined) account = cached;
+    else {
+      const user = (await findAuthUsersByIds(ctx, [invoice.managerUserId])).get(invoice.managerUserId);
+      account = user?.email?.trim().toLowerCase() || null;
+      cache.set(invoice.managerUserId, account);
+    }
+  }
+  return (message: Pick<Doc<"emailMessages">, "direction" | "fromEmail">) =>
+    isFromTeam(message, invoice) || (account !== null && message.fromEmail.trim().toLowerCase() === account);
+}
+
 /** When a message reached its thread: when it was stored, or when staff last filed it there. */
 export function arrivedAt(message: Doc<"emailMessages">) {
   return Math.max(message._creationTime, message.filedAt ?? 0);
@@ -93,7 +118,7 @@ export async function lateMarkOnArrival(
 ): Promise<number | undefined> {
   if (thread.messageCount === 0 || message.receivedAt >= thread.lastMessageAt) return undefined;
   const { invoice } = await loadThreadDocs(ctx, thread);
-  if (isFromTeam(message, invoice)) return undefined;
+  if ((await teamMailCheck(ctx, invoice))(message)) return undefined;
   return Math.max(thread.lateInboundAt ?? 0, now);
 }
 
@@ -107,6 +132,7 @@ export async function lateMarkOnArrival(
  */
 export async function lateMarkFromMessages(ctx: MutationCtx, thread: Doc<"emailThreads">) {
   const { invoice } = await loadThreadDocs(ctx, thread);
+  const fromTeam = await teamMailCheck(ctx, invoice);
   const newestFirst = ctx.db
     .query("emailMessages")
     .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", thread._id))
@@ -120,7 +146,7 @@ export async function lateMarkFromMessages(ctx: MutationCtx, thread: Doc<"emailT
     bytes += JSON.stringify(message).length;
     if (count > LATE_SCAN_LIMIT || bytes > LATE_SCAN_BYTES) return thread.lateInboundAt;
     const arrived = arrivedAt(message);
-    if (arrived > earliestNewer && !isFromTeam(message, invoice)) mark = Math.max(mark ?? 0, arrived);
+    if (arrived > earliestNewer && !fromTeam(message)) mark = Math.max(mark ?? 0, arrived);
     earliestNewer = Math.min(earliestNewer, arrived);
   }
   return mark;

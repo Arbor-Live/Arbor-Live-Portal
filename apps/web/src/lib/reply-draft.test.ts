@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { autosaveDraft, clearSentDraft, draftFits, loadDraft, saveDraft, type SavedDraft } from "./reply-draft";
+import {
+  autosaveDraft,
+  clearSentDraft,
+  draftFits,
+  type DraftToSave,
+  loadDraft,
+  saveDraft,
+  type SavedDraft,
+} from "./reply-draft";
 
 const KEY = "arbor:email-reply-draft:requestId:r1";
 const maya = { raw: "maya@x.com", email: "maya@x.com", valid: true };
 const sam = { raw: "sam@y.com", email: "sam@y.com", valid: true };
+const booking = { client: "maya@x.com", scope: "request:r1" };
 
 beforeEach(() => {
   const store = new Map<string, string>();
@@ -55,20 +64,20 @@ describe("two composers on one booking (two tabs)", () => {
   it("keeps the newer tab's draft when the older one finishes sending and empties", () => {
     const first = new Set<string>();
     const second = new Set<string>();
-    const sent: SavedDraft = { body: "Hi Maya", cc: [], typing: "", requestId: "attempt-1" };
+    const sent: DraftToSave = { body: "Hi Maya", cc: [], typing: "", requestId: "attempt-1", booking };
     autosaveDraft(KEY, sent, first);
     // The second tab writes a different reply while the first is still sending.
-    autosaveDraft(KEY, { body: "Also, parking?", cc: [], typing: "", requestId: "attempt-2" }, second);
+    autosaveDraft(KEY, { body: "Also, parking?", cc: [], typing: "", requestId: "attempt-2", booking }, second);
 
     clearSentDraft(KEY, sent);
-    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-3" }, first);
+    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-3", booking }, first);
     expect(loadDraft(KEY)?.body).toBe("Also, parking?");
   });
 
   it("still clears a composer's own draft when it is emptied", () => {
     const owned = new Set<string>();
-    autosaveDraft(KEY, { body: "Hi", cc: [], typing: "", requestId: "attempt-1" }, owned);
-    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-2" }, owned);
+    autosaveDraft(KEY, { body: "Hi", cc: [], typing: "", requestId: "attempt-1", booking }, owned);
+    autosaveDraft(KEY, { body: "", cc: [], typing: "", requestId: "attempt-2", booking }, owned);
     expect(loadDraft(KEY)).toBeNull();
   });
 });
@@ -109,31 +118,41 @@ describe("a pending send's options", () => {
 });
 
 describe("a draft belongs to its booking", () => {
-  const draft: SavedDraft = {
+  const draft: DraftToSave = {
     body: "Hi Maya",
     cc: [sam],
     typing: "",
     requestId: "attempt-1",
-    booking: { client: "maya@x.com", quoteId: "q1" },
+    booking: { client: "maya@x.com", scope: "request:r1" },
   };
 
-  it("comes back on the same booking, through a reload", () => {
-    saveDraft(KEY, draft);
+  it("comes back after a lost response with its send id, so the retry is the same email", () => {
+    // What the composer saves as it sends.
+    autosaveDraft(KEY, draft, new Set());
     const saved = loadDraft(KEY)!;
-    expect(draftFits(saved, { client: "maya@x.com", quoteId: "q1" })).toBe(true);
+    expect(draftFits(saved, { client: "maya@x.com", scope: "request:r1" })).toBe(true);
+    expect(saved.requestId).toBe("attempt-1");
   });
 
-  it("isn't restored once the event moved to another quote or client", () => {
-    saveDraft(KEY, draft);
-    const saved = loadDraft(KEY)!;
-    expect(draftFits(saved, { client: "maya@x.com", quoteId: "q2" })).toBe(false);
-    expect(draftFits(saved, { client: "sam@y.com", quoteId: "q1" })).toBe(false);
+  it("survives its own request being quoted (the quote counts as that request)", () => {
+    // `getForRecord.draftScope` stays `request:r1` once r1 has a quote.
+    expect(draftFits(draft, { client: "maya@x.com", scope: "request:r1" })).toBe(true);
   });
 
-  it("follows a booking that gained its quote, and never restores a draft that names no booking", () => {
-    expect(draftFits({ ...draft, booking: { client: "maya@x.com" } }, { client: "maya@x.com", quoteId: "q1" })).toBe(
-      true,
-    );
-    expect(draftFits({ ...draft, booking: undefined }, { client: "maya@x.com", quoteId: "q1" })).toBe(false);
+  it("doesn't follow an event to another request's quote, even for the same client", () => {
+    expect(draftFits(draft, { client: "maya@x.com", scope: "request:r2" })).toBe(false);
+    expect(draftFits(draft, { client: "maya@x.com", scope: "quote:q9" })).toBe(false);
+    expect(draftFits(draft, { client: "sam@y.com", scope: "request:r1" })).toBe(false);
+  });
+
+  it("follows an event with no request onto a quote with none, for the same client only", () => {
+    const eventDraft = { ...draft, booking: { client: "maya@x.com", scope: "event:e1" } };
+    expect(draftFits(eventDraft, { client: "maya@x.com", scope: "quote:q1" })).toBe(true);
+    expect(draftFits(eventDraft, { client: "maya@x.com", scope: "request:r1" })).toBe(false);
+    expect(draftFits(eventDraft, { client: "sam@y.com", scope: "quote:q1" })).toBe(false);
+  });
+
+  it("never restores a draft that names no booking", () => {
+    expect(draftFits({ ...draft, booking: undefined }, { client: "maya@x.com", scope: "request:r1" })).toBe(false);
   });
 });
