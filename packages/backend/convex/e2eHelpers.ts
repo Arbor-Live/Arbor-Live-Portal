@@ -6131,18 +6131,34 @@ export const markQuoteSentUnversioned = mutation({
 });
 
 /**
- * Test-only: flag terms templates as the default for new quotes, by label.
- * Clears the flag on every other template so a spec starts from a known set.
+ * Test-only: make the named terms templates the defaults for new quotes,
+ * creating any that don't exist. Clears the flag on every other template so a
+ * spec starts from a known set.
  */
 export const setDefaultInvoiceTerms = mutation({
   args: { labels: v.array(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
     assertE2eHelpersEnabled();
+    const now = Date.now();
     const templates = await ctx.db.query("invoiceTerms").take(200);
     for (const template of templates) {
       const isDefault = args.labels.includes(template.label);
-      if (Boolean(template.isDefault) !== isDefault) await ctx.db.patch(template._id, { isDefault });
+      if (Boolean(template.isDefault) !== isDefault || (isDefault && !template.active)) {
+        await ctx.db.patch(template._id, { isDefault, ...(isDefault ? { active: true } : {}) });
+      }
+    }
+    for (const label of args.labels) {
+      if (templates.some((template) => template.label === label)) continue;
+      await ctx.db.insert("invoiceTerms", {
+        label,
+        version: "v1",
+        markdown: `${label}: payment and cancellation terms.`,
+        active: true,
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now,
+      });
     }
     return null;
   },

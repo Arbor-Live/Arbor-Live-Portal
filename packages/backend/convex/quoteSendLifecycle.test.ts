@@ -482,6 +482,22 @@ test("a withdrawn quote with an open change request can't be shared by a bare li
   ]);
 });
 
+test("a quote PDF attached to an email is the version sent, and a never-sent quote's is as it stands", async () => {
+  const t = makeTest();
+  const invoiceId = await seedUnsentQuote(t);
+  const staff = await arborStaff(t);
+  const attachment = () =>
+    t.query(internal.email.invoiceEmailData.getInvoiceDocument, { invoiceId, asClientSees: true });
+
+  // Staff may attach a draft to a reply on purpose: there is no sent version to prefer.
+  await saveRate(staff, invoiceId, 600);
+  expect((await attachment())?.invoice.totalUsd).toBe(600);
+
+  await staff.mutation(api.invoices.markSharedByLink, { id: invoiceId });
+  await saveRate(staff, invoiceId, 900);
+  expect((await attachment())?.invoice.totalUsd).toBe(600);
+});
+
 test("voiding then restoring a quote shared before sends were recorded keeps the client's link", async () => {
   const t = makeTest();
   const invoiceId = await seedUnsentQuote(t, { status: "finalized" });

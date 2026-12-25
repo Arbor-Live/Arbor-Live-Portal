@@ -196,10 +196,7 @@ export function InvoiceEditorHeader({
 
   // Only offer moves the backend supports. Unvoid restores a quote the client
   // already had to sent, any other to not sent.
-  const restoredStage: QuoteSendStage =
-    invoice?.clientReviewReadyAt || invoice?.approvedAt || invoice?.paymentReceivedAt || approval === "approved"
-      ? "sent"
-      : "not_sent";
+  const restoredStage: QuoteSendStage = draft.send?.sentAt != null ? "sent" : "not_sent";
   // An approved standalone quote resets its approval before it can be withdrawn.
   const canWithdraw = stage === "sent" && (isRequestLinked || approval !== "approved");
   const reachable: QuoteSendStage[] =

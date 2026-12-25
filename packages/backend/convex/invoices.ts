@@ -2275,9 +2275,9 @@ export const unvoidInvoice = mutation({
     const invoice = await ctx.db.get(args.id);
     if (!invoice) appError("INVOICE_NOT_FOUND", "Invoice not found.");
     if (invoice.status !== "void") appError("INVOICE_NOT_VOID", "Invoice is not void.");
-    // Restore published/approved work to finalized; otherwise back to draft.
+    // Restore a quote the client has, or approved work, to finalized; otherwise back to draft.
     const nextStatus =
-      invoice.clientReviewReadyAt ||
+      quoteSentAt(invoice) !== null ||
       invoice.approvedAt ||
       invoice.paymentReceivedAt ||
       invoice.clientApprovalStatus === "approved"
