@@ -57,7 +57,7 @@ export default function SignInPage() {
     }
     // Better Auth rejects callback URLs with characters it doesn't allow, which
     // would block sign-in for a mangled link; navigate ourselves instead.
-    window.location.href = redirectTarget;
+    window.location.assign(redirectTarget);
     return result;
   });
 
