@@ -742,6 +742,68 @@ describe("merging a booking's email threads", () => {
     expect(await t.run((ctx) => ctx.db.get(end))).toMatchObject({ messageCount: 2 });
   });
 
+  it("keeps following a valid chain longer than one look, though the event moved meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      // The source's event now sits on another quote, which has its own conversation.
+      const otherQuote = await seedInvoice(t, { invoiceNumber: "ALINV-CCCCCCC" });
+      const eventId = await seedEvent(t, { invoiceId: otherQuote });
+      await t.mutation(internal.emailInbound.recordInboundEmail, inbound({ to: ["alinv-ccccccc@arbor.st"] }));
+      const otherThread = (await t.run((ctx) => ctx.db.query("emailThreads").first()))!;
+      const { chain, source } = await t.run(async (ctx) => {
+        // A chain of 12 unfinished merges, newest link first.
+        const chain = [await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0 })];
+        for (let index = 0; index < 12; index += 1) {
+          chain.unshift(
+            await ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 0, createdAt: 0, mergingIntoId: chain[0] }),
+          );
+        }
+        const source = await ctx.db.insert("emailThreads", {
+          lastMessageAt: 0,
+          messageCount: 1,
+          createdAt: 0,
+          eventId,
+          mergingIntoId: chain[0],
+        });
+        await ctx.db.insert("emailMessages", {
+          threadId: source,
+          direction: "inbound",
+          resendEmailId: "re_rest",
+          references: [],
+          fromEmail: "maya@client.test",
+          to: ["hello@arbor.st"],
+          cc: [],
+          subject: "About our booking",
+          bodyText: "The rest",
+          attachments: [],
+          receivedAt: Date.UTC(2026, 10, 3, 18),
+        });
+        return { chain, source };
+      });
+
+      await t.mutation(internal.emailThreadMerge.continueMerge, { fromId: source, intoId: chain[0]! });
+      const rest = (await t.run((ctx) => ctx.db.query("emailMessages").collect())).find(
+        (message) => message.resendEmailId === "re_rest",
+      )!;
+      // Not the other quote's conversation: somewhere along the chain, which carries it on.
+      expect(chain).toContain(rest.threadId);
+      expect(rest.threadId).not.toBe(otherThread._id);
+      expect(await t.run((ctx) => ctx.db.get(source))).toBeNull();
+
+      // Each link finishing its own merge hands the mail on to the chain's end.
+      for (const link of chain.slice(0, -1)) {
+        await t.mutation(internal.emailThreadMerge.continueMerge, { fromId: link, intoId: chain.at(-1)! });
+      }
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      const messages = await t.run((ctx) => ctx.db.query("emailMessages").collect());
+      expect(messages.find((message) => message.resendEmailId === "re_rest")!.threadId).toBe(chain.at(-1));
+      expect(messages.filter((message) => message.threadId === otherThread._id)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands the threads still emptying into one on, when it finishes merging", async () => {
     const t = makeTest();
     const { end, middle, source } = await seedMergeChain(t, 1);

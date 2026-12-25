@@ -199,9 +199,11 @@ from there (see [Staff replies](#staff-replies)).
   another quote meanwhile doesn't send the rest of its thread there. When the
   destination merges on itself, the rest follows it: `continueMerge` reads the
   thread's own `mergingIntoId` and follows a chain of unfinished merges to its
-  end (`mergeDestination`), and a thread that finishes merging hands the
+  end (`mergeDestination`, 10 links per look; past that it moves to the
+  furthest thread reached, which carries the mail on), and a thread that finishes merging hands the
   threads still emptying into it on to where it went, so every batch ends up
-  on the same booking. Only a broken chain starts over from the booking. Meanwhile
+  on the same booking. Only a broken or looping chain starts over from the
+  booking. Meanwhile
   the inbox lists and counts only the thread it merges into, a link to the
   emptying thread opens that one, and opening the destination doesn't mark it
   read until the merge is done (`getForRecord.thread.merging`; its rows keep

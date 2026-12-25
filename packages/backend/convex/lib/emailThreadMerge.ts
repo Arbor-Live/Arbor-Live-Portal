@@ -47,23 +47,25 @@ function approxBytes(doc: object) {
 const READ_MARK_LIMIT = 200;
 /** Threads still emptying into one thread, handed on per mutation when it is deleted. */
 const FOLLOWER_LIMIT = 50;
-/** Merges followed one after another to find where a thread's mail ends up. */
+/** Merges followed one after another, per call, to find where a thread's mail ends up. */
 const MERGE_HOPS = 10;
 
 /**
  * Where a merging thread's mail ends up: the end of its chain of unfinished
- * merges (itself when it isn't merging). Null when a link is gone or the
- * chain loops back.
+ * merges (itself when it isn't merging). A chain longer than one look gives
+ * the furthest thread reached, which is merging on itself, so mail put there
+ * follows on. Null only when a link is gone or the chain loops back.
  */
 export async function mergeDestination(ctx: QueryCtx, thread: Doc<"emailThreads">) {
+  const seen = new Set<Id<"emailThreads">>([thread._id]);
   let current = thread;
-  for (let hop = 0; hop < MERGE_HOPS; hop++) {
-    if (!current.mergingIntoId) return current;
+  for (let hop = 0; hop < MERGE_HOPS && current.mergingIntoId; hop++) {
     const next = await ctx.db.get(current.mergingIntoId);
-    if (!next || next._id === thread._id) return null;
+    if (!next || seen.has(next._id)) return null;
+    seen.add(next._id);
     current = next;
   }
-  return null;
+  return current;
 }
 
 type ThreadOwner = { requestId?: Id<"eventRequests">; invoiceId?: Id<"invoices"> };
