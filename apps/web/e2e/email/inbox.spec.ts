@@ -108,6 +108,27 @@ test.describe("email inbox", () => {
     await expect(pills).toHaveText(["tara@stanford.edu", "Jordan Lee", "venue-ops@bing.stanford.edu"]);
   });
 
+  test("shows the email around a reply, and previews it with everyone copied", async ({ page }) => {
+    await openGala(page);
+    const reply = page.getByTestId("booking-reply");
+    await expect(reply.getByTestId("email-frame-below")).toContainText("Arbor Live", { timeout: 25_000 });
+
+    const body = page.locator("#inbox-reply-body");
+    await body.fill("Load-in at 2pm is confirmed.\n\nThanks,\nArbor Live");
+    await expect(reply.getByTestId("doubled-sign-off")).toContainText("repeats the email's sign-off");
+    await reply.getByTestId("doubled-sign-off").getByRole("button").click();
+    await expect(body).toHaveValue("Load-in at 2pm is confirmed.");
+
+    // Still being typed, not a pill yet: Send would copy them, so the preview does too.
+    await page.locator("#inbox-reply-cc").fill("tara@stanford.edu");
+    await reply.getByTestId("email-preview-open").click();
+    const dialog = page.getByTestId("email-preview-dialog");
+    const envelope = dialog.getByTestId("email-preview-envelope");
+    await expect(envelope).toContainText("maya.rivera@stanford.edu", { timeout: 45_000 });
+    await expect(envelope).toContainText("tara@stanford.edu");
+    await expect(dialog.frameLocator("iframe").getByText("Load-in at 2pm is confirmed.")).toBeVisible();
+  });
+
   test("offers the sender's bookings for unmatched mail, and moves a misfiled email", async ({ page }) => {
     await page.goto(`/dashboard/inbox?view=unmatched&email=${seeded.unmatchedIds[0]}`);
     await expect(page.getByTestId("inbox-unmatched")).toContainText(label, { timeout: 30_000 });

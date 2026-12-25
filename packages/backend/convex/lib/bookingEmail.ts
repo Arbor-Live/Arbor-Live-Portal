@@ -241,14 +241,14 @@ export async function resolveBookingEmail(
 
 /**
  * What `resolveBookingEmail` would give the next email to `to`, without creating
- * a thread. `source` takes what a send would: records as they will be saved, and
- * the sender.
+ * a thread. `source` takes what a send would: records as they will be saved, the
+ * sender, and the CCs the writer added.
  */
 export async function previewBookingEmail(
   ctx: QueryCtx,
   ref: BookingRef,
   to: string,
-  source: Pick<BookingEmailSource, "loaded" | "senderName"> = {},
+  source: Pick<BookingEmailSource, "loaded" | "senderName"> & { cc?: string[] } = {},
 ) {
   const cache = bookingDocCache(ctx, source.loaded);
   const refs = await resolveBookingRefs(ctx, ref, cache);
@@ -260,5 +260,5 @@ export async function previewBookingEmail(
     cache,
     source.senderName,
   );
-  return { from, replyTo, cc: mergeCc(to, standingCc), subject };
+  return { from, replyTo, cc: mergeCc(to, source.cc, standingCc), subject };
 }

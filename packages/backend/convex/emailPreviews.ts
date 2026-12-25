@@ -18,6 +18,7 @@ import {
 import { previewBookingEmail, resolveSenderName } from "./lib/bookingEmail";
 import { type EditorQuote, type EmailSource, emailSourceValue, withEditor } from "./lib/emailSource";
 import { emailTemplateValue } from "./lib/emailTemplateValue";
+import { buildReplyEmail } from "./emailThreads";
 import { clientReachBlocker } from "./invoices";
 import { latestInvoiceRevision, openChangeRequest, snapshotInvoice } from "./lib/invoiceRevisions";
 import { resolvePortalTokenForInvoice } from "./lib/paymentProof";
@@ -30,6 +31,12 @@ type Draft = { problem: string } | { emails: [EnqueueEmailArgs, ...EnqueueEmailA
 function draftOf(emails: (EnqueueEmailArgs | null)[], problem: string): Draft {
   const [first, ...rest] = emails.filter((email) => email !== null);
   return first ? { emails: [first, ...rest] } : { problem };
+}
+
+/** What the send would refuse with. The composer stays usable: Send itself reports it too. */
+function problemFrom(error: unknown): Draft {
+  if (error instanceof ConvexError) return { problem: (error.data as { message: string }).message };
+  throw error;
 }
 
 /** The invoice once this send is through: with the form saved, and open to the client. */
@@ -54,9 +61,7 @@ async function draftQuoteEmail(ctx: QueryCtx, source: SourceOf<"quote">, message
   try {
     senderName = resolveSenderName(viewer, invoice, source.sendAs, source.asManagerUserId);
   } catch (error) {
-    // The composer stays usable: Send itself reports this too.
-    if (error instanceof ConvexError) return { problem: (error.data as { message: string }).message };
-    throw error;
+    return problemFrom(error);
   }
 
   const blocker = await clientReachBlocker(ctx, invoice);
@@ -197,6 +202,17 @@ async function draftArtistDecline(
   );
 }
 
+async function draftBookingReply(ctx: QueryCtx, source: SourceOf<"booking_reply">, message: string): Promise<Draft> {
+  const viewer = await requireAdminOrOperations(ctx);
+  try {
+    const email = await buildReplyEmail(ctx, viewer, { ...source, body: message });
+    // Never queued, so no send attempt to name.
+    return { emails: [{ ...email, idempotencyKey: "preview" }] };
+  } catch (error) {
+    return problemFrom(error);
+  }
+}
+
 /** Builds the email with the send's own payload builder, after the send's own access check. Reads only. */
 async function draftEmails(ctx: QueryCtx, source: EmailSource, typed: string): Promise<Draft> {
   const message = typed.trim();
@@ -213,6 +229,8 @@ async function draftEmails(ctx: QueryCtx, source: EmailSource, typed: string): P
       return await draftBorrowDecision(ctx, source, message);
     case "artist_decline":
       return await draftArtistDecline(ctx, source, message);
+    case "booking_reply":
+      return await draftBookingReply(ctx, source, message);
   }
 }
 
@@ -284,7 +302,7 @@ export const draft = internalQuery({
     if ("problem" in loaded) return loaded;
     const [email, ...others] = loaded.emails;
     const envelope = email.booking
-      ? await previewBookingEmail(ctx, email.booking.ref, email.to, email.booking)
+      ? await previewBookingEmail(ctx, email.booking.ref, email.to, { ...email.booking, cc: email.cc })
       : { from: EMAIL_FROM, cc: email.cc ?? [], subject: email.subject };
     return {
       problem: null,

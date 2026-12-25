@@ -1,6 +1,7 @@
 // @vitest-environment edge-runtime
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
   findThreadForBooking,
   getOrCreateThreadForBooking,
@@ -20,12 +21,30 @@ import {
 } from "./test/setup.helpers";
 import { withExpected } from "./test/replyExpected.helpers";
 
+/** One fee line: a quote with none can't be attached to a reply. */
+async function insertLine(t: Test, invoiceId: Id<"invoices">) {
+  await t.run(async (ctx) =>
+    ctx.db.insert("invoiceLineItems", {
+      invoiceId,
+      section: "fee",
+      order: 0,
+      label: "Photographer",
+      quantity: 1,
+      rateUsd: 500,
+      amountUsd: 500,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }),
+  );
+}
+
 async function seedBooking(t: ReturnType<typeof makeTest>) {
   const requestId = await seedRequest(t, { requestNumber: "ALREQ-AAAAAAA" });
   const invoiceId = await seedInvoice(t, {
     invoiceNumber: "ALINV-BBBBBBB",
     sourceEventRequestId: requestId,
   });
+  await insertLine(t, invoiceId);
   await t.run(async (ctx) => ctx.db.patch(requestId, { linkedInvoiceId: invoiceId }));
   const eventId = await seedEvent(t, { invoiceId, sourceEventRequestId: requestId });
   return { requestId, invoiceId, eventId };
@@ -537,6 +556,31 @@ describe("emailThreads.sendReply", () => {
         (n) => n.template === "booking_reply",
       ),
     ).toHaveLength(0);
+  });
+
+  it("never attaches a quote with no lines, and still sends the reply without it", async () => {
+    const t = makeTest();
+    const { requestId, invoiceId } = await seedReviewedBooking(t);
+    const { staff } = await namedStaff(t, "Jamie Park");
+    const canAttach = async () =>
+      (await staff.query(api.emailThreads.getForRecord, { requestId })).canAttachQuote;
+    const reply = { requestId, body: "Hi", clientRequestId: "a" };
+    expect(await canAttach()).toBe(true);
+
+    await t.run(async (ctx) => {
+      const lines = await ctx.db
+        .query("invoiceLineItems")
+        .withIndex("by_invoiceId_and_order", (q) => q.eq("invoiceId", invoiceId))
+        .collect();
+      for (const line of lines) await ctx.db.delete(line._id);
+    });
+    expect(await canAttach()).toBe(false);
+    await expect(staff.mutation(api.emailThreads.sendReply, { ...reply, attachQuote: true })).rejects.toThrow(
+      /QUOTE_NO_LINES/,
+    );
+    await staff.mutation(api.emailThreads.sendReply, { ...reply, attachQuote: false });
+    const queued = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
+    expect(queued.filter((n) => n.template === "booking_reply")).toHaveLength(1);
   });
 
   it("replies from a request with no invoice, and errors when there is no client email", async () => {

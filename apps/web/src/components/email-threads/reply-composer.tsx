@@ -4,6 +4,10 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { PaperPlaneTiltIcon, PaperclipIcon, PlusIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { api } from "@/lib/convex-api";
+import { DoubledFramingHint } from "@/components/email-message/doubled-framing-hint";
+import { EmailFrameAbove, EmailFrameBelow } from "@/components/email-message/email-frame";
+import { EmailPreviewButton } from "@/components/email-message/email-preview-button";
+import { type EmailSource, useEmailFrame } from "@/components/email-message/use-email-frame";
 import { useSendAs } from "@/components/email-threads/send-as-select";
 import { useSessionViewer } from "@/components/session-shell-provider";
 import { Button } from "@/components/ui/button";
@@ -186,6 +190,27 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
   );
   const room = MAX_REPLY_CC - added.size;
   const canSend = Boolean(body.trim()) && invalid.length === 0 && !sending;
+  const withQuote = props.canAttachQuote && attachQuote;
+
+  // The words around the message don't depend on the CCs or the attachment; only the preview shows those.
+  const reply: EmailSource = { kind: "booking_reply", ...props.record, attachQuote: false, ...sendAs };
+  const answer = useEmailFrame(sending ? null : reply);
+  const framed = answer?.problem === null ? answer : null;
+  const aboveId = `${props.idPrefix}-email-above`;
+  const belowId = `${props.idPrefix}-email-below`;
+
+  /** Everyone copied, with whatever is still being typed in CC counted exactly as if it were a pill. */
+  function allCc() {
+    const always = new Set([props.client.email, ...props.standingCc.map((copy) => copy.email)]);
+    return dedupe([...cc, ...splitRecipients(typing)]).filter(
+      (recipient) => !recipient.valid || !always.has(recipient.email),
+    );
+  }
+
+  function changeBody(next: string) {
+    edited();
+    setBody(next);
+  }
 
   function addPeople(people: Recipient[]) {
     const fresh = people
@@ -199,11 +224,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
 
   async function onSend() {
     if (sending || !body.trim()) return;
-    // Whatever is still being typed in CC counts, exactly as if it were a pill.
-    const always = new Set([props.client.email, ...props.standingCc.map((copy) => copy.email)]);
-    const all = dedupe([...cc, ...splitRecipients(typing)]).filter(
-      (recipient) => !recipient.valid || !always.has(recipient.email),
-    );
+    const all = allCc();
     if (typing.trim()) {
       setCc(all);
       setTyping("");
@@ -225,7 +246,7 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
       await sendReply({
         ...props.record,
         body,
-        attachQuote: props.canAttachQuote && attachQuote,
+        attachQuote: withQuote,
         cc: all.map((recipient) => recipient.email),
         clientRequestId,
         ...sendAs,
@@ -368,24 +389,37 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
         <label htmlFor={bodyId} className="sr-only">
           Message
         </label>
-        <textarea
-          ref={bodyRef}
-          id={bodyId}
-          value={body}
-          onChange={(event) => {
-            edited();
-            setBody(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void onSend();
-            }
-          }}
-          maxLength={MAX_REPLY_CHARS}
-          placeholder={`Write to ${recipientLabel(props.client)}…`}
-          className="block max-h-[60vh] min-h-32 w-full resize-none border-t border-border/70 bg-transparent px-3 py-3 text-sm leading-relaxed outline-none field-sizing-content placeholder:text-muted-foreground"
-        />
+        <div className="border-t border-border/70">
+          {framed ? <EmailFrameAbove id={aboveId} frame={framed.frame} /> : null}
+          <textarea
+            ref={bodyRef}
+            id={bodyId}
+            value={body}
+            aria-describedby={framed ? `${aboveId} ${belowId}` : undefined}
+            onChange={(event) => changeBody(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void onSend();
+              }
+            }}
+            maxLength={MAX_REPLY_CHARS}
+            placeholder={`Write to ${recipientLabel(props.client)}…`}
+            className="block max-h-[60vh] min-h-32 w-full resize-none bg-transparent px-3 py-3 text-sm leading-relaxed outline-none field-sizing-content placeholder:text-muted-foreground"
+          />
+          {framed ? <EmailFrameBelow id={belowId} frame={framed.frame} others={framed.others} /> : null}
+        </div>
+        {framed ? (
+          <div className="px-3 py-2 has-[>:empty]:hidden">
+            <DoubledFramingHint
+              frame={framed.frame}
+              recipientName={framed.recipientName}
+              value={body}
+              onChange={changeBody}
+            />
+          </div>
+        ) : null}
+        {answer?.problem ? <p className="px-3 py-2 text-xs text-muted-foreground">{answer.problem}</p> : null}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-2 py-2">
           <div className="flex items-center gap-2">
             {props.canAttachQuote ? (
@@ -405,6 +439,16 @@ function ReplyComposerForm(props: ReplyComposerProps & { viewerId: string }) {
                 <PaperclipIcon />
                 {attachQuote ? "Quote attached" : "Attach quote"}
               </Toggle>
+            ) : null}
+            {framed ? (
+              <EmailPreviewButton
+                source={{
+                  ...reply,
+                  attachQuote: withQuote,
+                  cc: allCc().flatMap((recipient) => (recipient.valid ? [recipient.email] : [])),
+                }}
+                message={body}
+              />
             ) : null}
           </div>
           <div className="flex items-center gap-3">

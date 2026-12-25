@@ -1,6 +1,8 @@
+import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
+import { hasStoredLines } from "./invoiceRevisions";
 import { quoteSentAt } from "./quoteSendState";
 import { normalizePlainAddress } from "./emailAddresses";
 import {
@@ -334,6 +336,13 @@ export async function getOrCreateThreadForRefs(
   return { ...existing, ...patch };
 }
 
+/** How a staff query or mutation names a booking: exactly one of these (`bookingRefFromArgs`). */
+export const bookingRecordArgs = {
+  requestId: v.optional(v.id("eventRequests")),
+  invoiceId: v.optional(v.id("invoices")),
+  eventId: v.optional(v.id("events")),
+};
+
 /** The one booking record a staff query or mutation names; anything else is a caller bug. */
 export function bookingRefFromArgs(args: {
   requestId?: Id<"eventRequests">;
@@ -431,9 +440,27 @@ export function truncateOnWord(text: string, max: number) {
   return `${cut.trimEnd()}…`;
 }
 
-/** An invoice whose current quote can go out as a PDF. */
-export function hasAttachableQuote(invoice: Doc<"invoices"> | null): invoice is Doc<"invoices"> {
+/** The booking has a quote that isn't void. */
+function hasCurrentQuote(invoice: Doc<"invoices"> | null): invoice is Doc<"invoices"> {
   return Boolean(invoice && invoice.status !== "void");
+}
+
+/** The quote a reply can carry as a PDF, or why it can carry none. A quote with no lines would arrive empty. */
+export async function attachableQuote(
+  ctx: QueryCtx | MutationCtx,
+  invoice: Doc<"invoices"> | null,
+): Promise<{ invoice: Doc<"invoices"> } | { invoice: null; code: string; message: string }> {
+  if (!hasCurrentQuote(invoice)) {
+    return { invoice: null, code: "EMAIL_REPLY_NO_QUOTE", message: "This booking has no quote to attach." };
+  }
+  if (!(await hasStoredLines(ctx, invoice._id))) {
+    return {
+      invoice: null,
+      code: "QUOTE_NO_LINES",
+      message: "This quote has no lines yet. Open it to add them, then attach it.",
+    };
+  }
+  return { invoice };
 }
 
 /**
@@ -452,7 +479,7 @@ export function changeRequestBlocker(args: {
   if (message.direction !== "inbound" || !message.threadId) {
     return { code: "EMAIL_CHANGE_NOT_INBOUND", message: "Only a client's reply can become a change request." };
   }
-  if (!hasAttachableQuote(invoice)) {
+  if (!hasCurrentQuote(invoice)) {
     return { code: "EMAIL_CHANGE_NO_QUOTE", message: "This booking has no quote to change." };
   }
   const sentAt = quoteSentAt(invoice);

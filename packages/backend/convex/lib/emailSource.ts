@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { asManagerUserIdValidator, sendAsValidator } from "./bookingEmail";
+import { bookingRecordArgs } from "./emailThreads";
 
 /**
  * The quote as the editor has it. Sending saves the form first, so an unsaved
@@ -38,6 +39,14 @@ export const emailSourceValue = v.union(
     approved: v.boolean(),
   }),
   v.object({ kind: v.literal("artist_decline"), applicationId: v.id("bandApplications") }),
+  v.object({
+    kind: v.literal("booking_reply"),
+    ...bookingRecordArgs,
+    attachQuote: v.boolean(),
+    cc: v.optional(v.array(v.string())),
+    sendAs: sendAsValidator,
+    asManagerUserId: asManagerUserIdValidator,
+  }),
 );
 
 export type EmailSource = Infer<typeof emailSourceValue>;

@@ -454,7 +454,7 @@ button and "Try again" when it is false. A band-org admin (Better Auth
 - **Body** is the message (max 10k chars) as paragraphs, the sender's name and a
   link to the request tracker, else the public quote. A void quote or an expired
   quote link is never sent. `attachQuote` adds the current
-  quote PDF (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
+  quote PDF, unless the quote is void or has no lines stored yet (`payload.invoiceId` plus `payload.attachQuote`, sent through the raw SDK like every attachment; `booking_quote_ready`
   always carries it).
 - **Idempotency.** `booking_reply:<userId>:<clientRequestId>`, not keyed on the
   thread, so an attempt resumed after its thread merged finds its email. The
@@ -512,7 +512,9 @@ Staff write into seven emails: `booking_quote_ready`, `quote_updated`,
   (`apps/web/src/components/email-message/`) with a `source` naming the action
   that will send. `emailPreviews.frame` answers with the frame, live, including
   Send as and the quote editor's unsaved edits. It points out a greeting or
-  sign-off the email already has and never changes or blocks the message.
+  sign-off the email already has and never changes or blocks the message. The
+  reply box (`reply-composer.tsx`) has its own layout, so it places the same
+  parts itself, with the `booking_reply` source.
 - **Preview email.** `emailPreviewRender.render` returns the finished HTML with
   its From, To, CC, subject and attachment name. It asks for the send's own
   access and reads only: nothing is sent, queued or stored. The web app shows it
