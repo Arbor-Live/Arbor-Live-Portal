@@ -594,6 +594,13 @@ export const addItem = mutation({
         .query("eventPullListItems")
         .withIndex("by_eventId", (q) => q.eq("eventId", args.eventId))
         .take(500);
+      // Putting a removed invoice line back must not double it once the invoice has been loaded again.
+      if ((args.item.source ?? "manual") !== "manual") {
+        const key = scaffoldKey(validated);
+        if (existing.some((row) => (row.source ?? "manual") !== "manual" && scaffoldKey(row) === key)) {
+          appError("PULL_LIST_LINE_EXISTS", "That invoice line is already on the list.");
+        }
+      }
       const sortOrder =
         args.item.sortOrder ?? existing.reduce((max, row) => Math.max(max, row.sortOrder), -1) + 1;
       const now = Date.now();
@@ -648,7 +655,9 @@ export const setQuantities = mutation({
           appError("PULL_LIST_QUANTITY_INVALID", "Quantity must be at least 1.");
         }
         const row = await ctx.db.get(id);
-        if (!row || row.eventId !== args.eventId) {
+        // A line removed elsewhere (another tab, a reload from the invoice) has nothing left to save.
+        if (!row) continue;
+        if (row.eventId !== args.eventId) {
           appError("PULL_LIST_ITEM_NOT_FOUND", "Pull list item not found.");
         }
         await ctx.db.patch(id, { quantityRequired: Math.floor(quantityRequired), updatedAt: now });

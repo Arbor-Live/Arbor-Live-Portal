@@ -15,6 +15,7 @@ import type { Placement } from "./use-bulk-inventory-actions";
 type MovedEntry = {
   key: number;
   label: string;
+  destination: string;
   previous: Placement;
   alreadyThere: boolean;
   undone: boolean;
@@ -57,7 +58,7 @@ export function MoveModePanel({
         return false;
       }
       setEntries((prev) => [
-        { key: nextKey, label: result.label, previous: result.previous, alreadyThere: result.alreadyThere, undone: false },
+        { key: nextKey, label: result.label, destination: location.label, previous: result.previous, alreadyThere: result.alreadyThere, undone: false },
         ...prev,
       ]);
       setNextKey((key) => key + 1);
@@ -117,7 +118,7 @@ export function MoveModePanel({
         <div className="space-y-1.5" data-testid="move-mode-log">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
-              {live.length} moved{location ? ` to ${location.label}` : ""}
+              {live.length} scanned
             </span>
             <Button
               type="button"
@@ -137,6 +138,7 @@ export function MoveModePanel({
                 className={cn("flex items-center gap-2 px-3 py-2 text-sm", entry.undone && "text-muted-foreground line-through")}
               >
                 <span className="min-w-0 flex-1 truncate font-medium">{entry.label}</span>
+                <span className="hidden truncate text-xs text-muted-foreground sm:block">{entry.destination}</span>
                 {entry.undone ? (
                   <span className="text-xs no-underline">Put back</span>
                 ) : (

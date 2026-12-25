@@ -93,6 +93,8 @@ async function placeItems(
       containedInAssetId: item.containedInAssetId,
     };
 
+    const carriedByCase = item.containedInAssetId ? movable.has(item.containedInAssetId) : false;
+
     if (target.kind === "container") {
       const { container } = target;
       if (await isInContainmentChain(ctx, container._id, item._id)) {
@@ -105,14 +107,16 @@ async function placeItems(
         });
         continue;
       }
-      await ctx.db.patch(item._id, {
-        containedInAssetId: container._id,
-        storageLocationId: container.storageLocationId,
-        updatedAt: now,
-      });
-      await cascadeLocationToDescendants(ctx, item._id, container.storageLocationId);
+      if (!carriedByCase) {
+        const storageLocationId = container.storageLocationId ?? item.storageLocationId;
+        await ctx.db.patch(item._id, {
+          containedInAssetId: container._id,
+          storageLocationId,
+          updatedAt: now,
+        });
+        await cascadeLocationToDescendants(ctx, item._id, storageLocationId);
+      }
     } else {
-      const carriedByCase = item.containedInAssetId ? movable.has(item.containedInAssetId) : false;
       await ctx.db.patch(item._id, {
         storageLocationId: target.storageLocationId,
         containedInAssetId: carriedByCase ? item.containedInAssetId : undefined,
@@ -237,7 +241,9 @@ export const restorePlacement = mutation({
           container !== null && !(await isInContainmentChain(ctx, container._id, item._id));
         // A shelf that was deleted since is no longer a place to go back to.
         const shelf = entry.storageLocationId ? await ctx.db.get(entry.storageLocationId) : null;
-        const storageLocationId = nestable ? container.storageLocationId : (shelf?._id ?? undefined);
+        const storageLocationId = nestable
+          ? (container.storageLocationId ?? shelf?._id)
+          : (shelf?._id ?? undefined);
         await ctx.db.patch(item._id, {
           containedInAssetId: nestable ? container._id : undefined,
           storageLocationId,

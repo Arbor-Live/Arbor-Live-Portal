@@ -283,3 +283,44 @@ test("setManyInRepair refuses a batch past the cap", async () => {
     new RegExp(`up to ${MAX_BULK_ITEMS} items`),
   );
 });
+
+test("putManyInContainer leaves a selected case's contents in it and moves the case", async () => {
+  const t = makeTest();
+  const staff = asUser(t, await staffIn(t, "member"));
+  const typeId = await seedType(t);
+  const shelf = await seedLocation(t, "Shelf A");
+  const trunkShelf = await seedLocation(t, "Truck");
+  const trunk = await seedItem(t, typeId, "TRUNK", { storageLocationId: trunkShelf });
+  const caseId = await seedItem(t, typeId, "CASE", { storageLocationId: shelf });
+  const mic = await seedItem(t, typeId, "MIC", { storageLocationId: shelf, containedInAssetId: caseId });
+
+  const result = await staff.mutation(api.inventoryBulk.putManyInContainer, {
+    ids: [mic, caseId],
+    containerId: trunk,
+  });
+
+  expect((await doc(t, caseId))?.containedInAssetId).toBe(trunk);
+  expect((await doc(t, mic))?.containedInAssetId).toBe(caseId);
+  expect((await doc(t, mic))?.storageLocationId).toBe(trunkShelf);
+  expect(result.skipped).toEqual([]);
+  expect(result.moved.find((entry) => entry.id === mic)?.storageLocationId).toBe(shelf);
+});
+
+test("putManyInContainer keeps a unit's own location when the container has none, and undo restores it", async () => {
+  const t = makeTest();
+  const staff = asUser(t, await staffIn(t, "member"));
+  const typeId = await seedType(t);
+  const shelf = await seedLocation(t, "Shelf A");
+  const rack = await seedLocation(t, "Rack 2");
+  const bare = await seedItem(t, typeId, "BARE");
+  const mic = await seedItem(t, typeId, "MIC", { storageLocationId: shelf });
+
+  const { moved } = await staff.mutation(api.inventoryBulk.putManyInContainer, { ids: [mic], containerId: bare });
+  expect((await doc(t, mic))?.storageLocationId).toBe(shelf);
+
+  await staff.mutation(api.inventoryBulk.moveMany, { ids: [mic], storageLocationId: rack });
+  await staff.mutation(api.inventoryBulk.restorePlacement, { entries: moved });
+  const restored = await doc(t, mic);
+  expect(restored?.containedInAssetId).toBe(bare);
+  expect(restored?.storageLocationId).toBe(shelf);
+});

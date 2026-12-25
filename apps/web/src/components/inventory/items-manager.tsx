@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { ArrowsLeftRightIcon, CameraIcon, PackageIcon, PlusIcon } from "@phosphor-icons/react";
@@ -84,7 +84,6 @@ export function ItemsManager() {
   const [bulkPending, setBulkPending] = useState(false);
   const [retireTarget, setRetireTarget] = useState<LifecycleTarget | null>(null);
   const [retagTarget, setRetagTarget] = useState<{ _id: Id<"inventoryItems">; assetId: string } | null>(null);
-  const bulk = useBulkInventoryActions();
   const viewer = useSessionViewer();
   const canManage = Boolean(viewer?.isAdmin || viewer?.verticals?.includes("Operations"));
 
@@ -109,6 +108,11 @@ export function ItemsManager() {
     }
     return map;
   }, [itemSummaries]);
+  const containerOf = useMemo(
+    () => new Map((itemSummaries ?? []).map((item) => [item._id, item.containedInAssetId])),
+    [itemSummaries],
+  );
+  const bulk = useBulkInventoryActions(useCallback((id: Id<"inventoryItems">) => containerOf.get(id), [containerOf]));
   const inService = itemSummaries?.filter((item) => item.lifecycle !== "retired");
   const retiredCount = (itemSummaries?.length ?? 0) - (inService?.length ?? 0);
 

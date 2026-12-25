@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CameraIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +24,7 @@ export function AssetScanner({
 }: AssetScannerProps) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   // The camera stays open between reads, so a run of assets scans back to back.
   const camera = useBarcodeCamera(handleSubmit);
   const { cameraOn, toggleCamera, supported } = camera;
@@ -40,6 +41,8 @@ export function AssetScanner({
       return "accepted";
     } finally {
       setBusy(false);
+      // The field is disabled while a read resolves, which drops focus; a hardware scanner needs it back.
+      if (autoFocus) requestAnimationFrame(() => inputRef.current?.focus());
     }
   }
 
@@ -60,6 +63,7 @@ export function AssetScanner({
             onChange={(event) => setValue(event.target.value)}
             placeholder={placeholder}
             disabled={disabled || busy}
+            ref={inputRef}
             autoFocus={autoFocus}
             autoComplete="off"
           />

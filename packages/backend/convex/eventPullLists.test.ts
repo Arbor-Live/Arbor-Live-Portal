@@ -164,6 +164,51 @@ test("setQuantities refuses a quantity under 1 and a line from another event", a
   expect((await rows(t, eventId))[0]?.quantityRequired).toBe(2);
 });
 
+test("setQuantities skips a line that was removed meanwhile and still saves the rest", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const [mic, cable] = await seedTypes(t, ["Mic", "Cable"]);
+  const { eventId } = await seedEvent(t);
+  const gone = await staff.mutation(api.eventPullLists.addItem, {
+    eventId,
+    item: { lineKind: "type", typeId: mic, quantityRequired: 2 },
+  });
+  const kept = await staff.mutation(api.eventPullLists.addItem, {
+    eventId,
+    item: { lineKind: "type", typeId: cable, quantityRequired: 1 },
+  });
+  await staff.mutation(api.eventPullLists.removeItem, { id: gone });
+
+  const summary = await staff.mutation(api.eventPullLists.setQuantities, {
+    eventId,
+    updates: [
+      { id: gone, quantityRequired: 9 },
+      { id: kept, quantityRequired: 3 },
+    ],
+  });
+
+  expect(summary).toEqual({ totalLines: 1, totalPieces: 3 });
+});
+
+test("undoing a removed invoice line doesn't double it once the invoice was loaded again", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const [mic] = await seedTypes(t, ["Mic"]);
+  const { eventId } = await seedEvent(t, [mic!]);
+  await staff.mutation(api.eventPullLists.scaffoldFromInvoice, { eventId });
+  const [row] = await rows(t, eventId);
+  await staff.mutation(api.eventPullLists.removeItem, { id: row!._id });
+  await staff.mutation(api.eventPullLists.scaffoldFromInvoice, { eventId });
+
+  await expect(
+    staff.mutation(api.eventPullLists.addItem, {
+      eventId,
+      item: { lineKind: "type", typeId: mic, quantityRequired: 2, source: "invoice_type" },
+    }),
+  ).rejects.toThrow(/already on the list/);
+  expect(await rows(t, eventId)).toHaveLength(1);
+});
+
 test("a removed line comes back with its quantity, source and notes through addItem", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
