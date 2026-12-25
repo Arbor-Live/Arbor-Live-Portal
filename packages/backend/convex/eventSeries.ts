@@ -152,7 +152,7 @@ export const get = query({
     const series = await ctx.db.get(args.id);
     if (!series) return null;
     const occurrences = await listOccurrencesForSeries(ctx, args.id);
-    const canEdit = await canEditEventGroupForUser(ctx, user, series, occurrences);
+    const canEdit = await canEditEventGroupForUser(ctx, user, series);
     if (!canEdit && !args.allowLimited) return null;
     const occurrencesWithStats = await Promise.all(
       occurrences.map(async (event) => {

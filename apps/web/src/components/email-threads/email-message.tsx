@@ -69,6 +69,50 @@ function Flag({ tone, children }: { tone: "blue" | "amber" | "emerald" | "neutra
   );
 }
 
+/** Moving an email leaves files staff copied from it where they are: say which events have them. */
+function withFilesLeft(done: string, filesStillOn: string[]) {
+  if (filesStillOn.length === 0) return done;
+  return `${done} Files copied from it are still on ${filesStillOn.join(", ")}; remove them there if they don't belong.`;
+}
+
+/** For mail matched by its sender alone: say the guess was right. */
+function ConfirmBookingButton({
+  messageId,
+  threadId,
+}: {
+  messageId: Id<"emailMessages">;
+  threadId: Id<"emailThreads">;
+}) {
+  const confirmBooking = useMutation(api.emailInbox.confirmBooking);
+  const [busy, setBusy] = useState(false);
+
+  async function confirm() {
+    setBusy(true);
+    try {
+      await confirmBooking({ messageId, fromThreadId: threadId });
+      notify.success("Confirmed on this booking.");
+    } catch (error) {
+      notify.error(getConvexErrorMessage(error, "Could not confirm the email."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-7 px-2 text-xs text-muted-foreground"
+      disabled={busy}
+      onClick={() => void confirm()}
+    >
+      <CheckIcon />
+      Right booking
+    </Button>
+  );
+}
+
 /**
  * For mail the portal or a person filed (rather than mail that named the
  * booking): move it to the booking it is really about, or back to Unmatched.
@@ -87,11 +131,11 @@ function MoveEmailButton({
   const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function run(work: () => Promise<unknown>, done: string, failed: string) {
+  async function run(work: () => Promise<{ filesStillOn: string[] }>, done: string, failed: string) {
     setBusy(true);
     try {
-      await work();
-      notify.success(done);
+      const { filesStillOn } = await work();
+      notify.success(withFilesLeft(done, filesStillOn));
       setOpen(false);
     } catch (error) {
       notify.error(getConvexErrorMessage(error, failed));
@@ -391,7 +435,8 @@ export function MessageCard(props: {
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="top" className="max-w-64">
-                  It named no booking, so it was filed here because this is the sender’s only live booking.
+                  It named no booking, so it was filed here because this is the sender’s only live booking. It
+                  stays out of event summaries until someone confirms it.
                 </TooltipContent>
               </Tooltip>
             ) : null}
@@ -414,6 +459,9 @@ export function MessageCard(props: {
           <div className="flex flex-wrap items-center gap-2">
             {message.canMakeChangeRequest && message.changeRequestQuoteId ? (
               <MakeChangeRequestButton messageId={message._id} invoiceId={message.changeRequestQuoteId} />
+            ) : null}
+            {canMove && message.matchedBy === "sender" ? (
+              <ConfirmBookingButton messageId={message._id} threadId={message.threadId} />
             ) : null}
             {canMove ? <MoveEmailButton messageId={message._id} threadId={message.threadId} /> : null}
           </div>

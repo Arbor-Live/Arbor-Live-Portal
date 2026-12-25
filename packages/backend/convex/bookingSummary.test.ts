@@ -178,6 +178,23 @@ describe("summarizeForInvoice", () => {
     expect(await notesOf(t, eventIds)).toEqual([null]);
   });
 
+  it("leaves mail matched only by its sender out until staff confirm its booking", async () => {
+    const t = makeTest();
+    const { invoiceId } = await seedBooking(t);
+    const setMatch = (matchedBy: "sender" | "manual") =>
+      t.run(async (ctx) => {
+        const inbound = (await ctx.db.query("emailMessages").collect()).find((row) => row.direction === "inbound")!;
+        await ctx.db.patch(inbound._id, { matchedBy });
+      });
+    await setMatch("sender");
+    await t.action(internal.bookingSummary.summarizeForInvoice, { invoiceId });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await setMatch("manual");
+    await t.action(internal.bookingSummary.summarizeForInvoice, { invoiceId });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the thread to the pinned model as a JSON array, oldest first", async () => {
     const t = makeTest();
     const { invoiceId } = await seedBooking(t);

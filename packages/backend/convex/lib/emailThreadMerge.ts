@@ -67,6 +67,39 @@ export async function mergeDestination(ctx: QueryCtx, thread: Doc<"emailThreads"
   return current;
 }
 
+/** Threads of one conversation read for a reply's headers; a merge rarely spans more than two. */
+const CONVERSATION_THREAD_LIMIT = 8;
+
+/**
+ * Every thread a conversation is spread over mid-merge: this one, those it is
+ * merging through and into, and those still emptying into any of them. Up to
+ * `CONVERSATION_THREAD_LIMIT`; once nothing is merging it is just the one.
+ */
+export async function conversationThreads(ctx: QueryCtx, thread: Doc<"emailThreads">) {
+  const found = new Map<Id<"emailThreads">, Doc<"emailThreads">>([[thread._id, thread]]);
+  let current = thread;
+  for (let hop = 0; hop < MERGE_HOPS && current.mergingIntoId; hop++) {
+    const next = await ctx.db.get(current.mergingIntoId);
+    if (!next || found.has(next._id)) break;
+    found.set(next._id, next);
+    current = next;
+  }
+  const queue = [...found.values()];
+  while (queue.length > 0 && found.size < CONVERSATION_THREAD_LIMIT) {
+    const into = queue.shift()!;
+    const sources = await ctx.db
+      .query("emailThreads")
+      .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", into._id))
+      .take(CONVERSATION_THREAD_LIMIT - found.size);
+    for (const source of sources) {
+      if (found.has(source._id)) continue;
+      found.set(source._id, source);
+      queue.push(source);
+    }
+  }
+  return [...found.values()];
+}
+
 type ThreadOwner = { requestId?: Id<"eventRequests">; invoiceId?: Id<"invoices"> };
 
 /**

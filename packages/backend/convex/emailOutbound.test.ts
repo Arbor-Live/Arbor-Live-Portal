@@ -256,6 +256,45 @@ describe("getThreadHeaders", () => {
     expect(headers.inReplyTo).toBe("m101@x.test");
   });
 
+  it("reads threads still emptying into the reply's own, and those along a chain", async () => {
+    const t = makeTest();
+    const { threadId: end } = await seedThread(t);
+    const emptyingInto = (mergingIntoId: Id<"emailThreads">) =>
+      t.run((ctx) =>
+        ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 1, createdAt: 0, mergingIntoId }),
+      );
+    const middle = await emptyingInto(end);
+    const start = await emptyingInto(middle);
+    const unrelated = await t.run((ctx) =>
+      ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 1, createdAt: 0 }),
+    );
+    await insertMessage(t, end, 1, "m1@x.test");
+    await insertMessage(t, middle, 2, "m2@x.test");
+    await insertMessage(t, start, 3, "m3@x.test");
+    await insertMessage(t, unrelated, 4, "m4@x.test");
+
+    const whole = { inReplyTo: "m3@x.test", references: ["m1@x.test", "m2@x.test", "m3@x.test"] };
+    for (const threadId of [end, middle, start]) {
+      expect(await t.query(internal.emailOutbound.getThreadHeaders, { threadId })).toEqual(whole);
+    }
+  });
+
+  it("stops reading long emails for headers at its size limit, newest first", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    for (let n = 1; n <= 30; n += 1) await insertMessage(t, threadId, n, `m${n}@x.test`);
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { fullText: "x".repeat(900_000) });
+      }
+    });
+    const headers = await t.query(internal.emailOutbound.getThreadHeaders, { threadId });
+    expect(headers.inReplyTo).toBe("m30@x.test");
+    expect(headers.references[0]).toBe("m1@x.test");
+    // The root, then the newest seven (6 MB of 900 kB emails).
+    expect(headers.references).toHaveLength(8);
+  });
+
   it("is empty for a thread with no messages", async () => {
     const t = makeTest();
     const { threadId } = await seedThread(t);

@@ -1355,6 +1355,9 @@ export default defineSchema({
     .index("by_startAt", ["startAt"])
     .index("by_createdAt", ["createdAt"])
     .index("by_seriesId_and_occurrenceIndex", ["seriesId", "occurrenceIndex"])
+    /** Whether someone leads any day of a series, however many days it has. */
+    .index("by_seriesId_and_eventManagerUserId", ["seriesId", "eventManagerUserId"])
+    .index("by_seriesId_and_dayOfLeadUserId", ["seriesId", "dayOfLeadUserId"])
     .index("by_sourceEventRequestId", ["sourceEventRequestId"])
     .index("by_openMicEnabled_and_startAt", ["openMicEnabled", "startAt"])
     .index("by_venueId", ["venueId"])

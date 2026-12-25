@@ -148,9 +148,13 @@ from there (see [Staff replies](#staff-replies)).
   inbox, the bookings sender, anything on the inbound domain) are never matched
   this way (`matchedBy: "sender"`,
   [`lib/emailSenderMatch.ts`](../packages/backend/convex/lib/emailSenderMatch.ts)).
-  The message shows **Matched by sender** and a **Wrong booking?** control that
+  The message shows **Matched by sender**, **Right booking** (`confirmBooking`,
+  which makes it `manual`) and a **Wrong booking?** control that
   moves it (`emailInbox.fileEmail`) or sends it back to Unmatched
-  (`unfileEmail`). The request, its invoice and its events share one thread
+  (`unfileEmail`). Only mail matched by sender or filed by staff can be moved;
+  the server refuses the rest, since the client sent it to that booking. Files
+  staff copied from the email to an event stay there, and the toast names the
+  events that have them. The request, its invoice and its events share one thread
   (`emailThreads`, resolved by
   [`lib/emailThreads.ts`](../packages/backend/convex/lib/emailThreads.ts)), so
   every address of a booking lands in the same conversation.
@@ -162,8 +166,9 @@ from there (see [Staff replies](#staff-replies)).
   ([`lib/emailThreadMerge.ts`](../packages/backend/convex/lib/emailThreadMerge.ts)):
   messages and booking emails (sent, queued and failed) move, and the emptied
   thread is deleted. Booking emails move only once every message has, so a
-  queued reply's headers (read from its thread and the one it merges into)
-  always include the newest email. Threads of different requests, or of
+  queued reply's headers always include the newest email. Headers are read from
+  every thread of the merge (`conversationThreads`: the reply's own, those it
+  merges into and those still emptying into them, up to 8). Threads of different requests, or of
   quotes with no request in common, never merge, even when an event links them,
   and neither does a thread whose request or quote the booking doesn't have.
   An event moved onto another booking's quote stops tying that quote to its
@@ -534,7 +539,9 @@ a scheduling error is logged and never fails the approval.
   `bodyText`), capped at about 30k characters of JSON by dropping the oldest. A
   client cannot forge a staff message: only `direction`, which comes from our
   database, says who wrote it, and the system prompt calls every body untrusted
-  client-written text to treat as data. No inbound message means no model call.
+  client-written text to treat as data. Mail matched only by its sender is left
+  out until staff confirm its booking, since the match can be wrong and the
+  From address forged. No inbound message means no model call.
 - **Model.** Vercel AI Gateway, OpenAI-compatible
   `POST https://ai-gateway.vercel.sh/v1/chat/completions`, model
   `meta/muse-spark-open`, pinned to Baseten, Fireworks, Modal and Together with
