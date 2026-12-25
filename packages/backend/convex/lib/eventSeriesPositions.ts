@@ -276,6 +276,18 @@ function unnamedPositionLabel(types: readonly ArtistNeedActType[]) {
     : types.map((type) => ARTIST_NEED_TYPE_LABELS[type]).join(" or ");
 }
 
+/**
+ * The name a position goes by in a template. A position on another day is
+ * matched by it too, so an unnamed one finds its unnamed counterpart.
+ */
+export function positionTemplateLabel(slot: {
+  label?: string;
+  artistTypes?: ArtistNeedActType[];
+  artistType?: ArtistNeedType;
+}) {
+  return slot.label?.trim() || unnamedPositionLabel(artistTypesOf(slot));
+}
+
 /** A window's length, or undefined when it has no usable end (end at or before start). */
 function positiveDuration(startsAt: number | undefined, endsAt: number | undefined) {
   if (startsAt === undefined || endsAt === undefined) return undefined;
@@ -314,8 +326,7 @@ export function positionTemplateFromSlot(
         : occurrenceStartAt;
   return {
     templateKey: slot.templateKey ?? `pos_${crypto.randomUUID().replaceAll("-", "")}`,
-    // An unnamed position still imports: it is named after what it's looking for.
-    label: slot.label?.trim() || unnamedPositionLabel(artistTypesOf(slot)),
+    label: positionTemplateLabel(slot),
     artistTypes: artistTypesOf(slot),
     genres: slot.genres?.trim() || undefined,
     dayIndex: dayIndexFromAnchor(anchorTime),

@@ -471,8 +471,12 @@ Event types (drive which workspace tabs and quick-add blocks appear):
     **Ready to send**, since the artist signed another amount). Paid payouts
     never change.
   - **Invoice link** — an artist line tied to a day opens the position it
-    stands for (`invoiceLineItems.needId`), and filling that position fills the
-    line: an internal act sets its `organizationId`, an outside act clears it
+    stands for (`invoiceLineItems.needId`). A line naming a platform act opens
+    an unnamed position with the act booked on it; any other line gives the
+    position its label. Older positions can be named after an act: that name
+    goes when the act leaves (`dropActNameLabel`), and reads as unnamed while
+    the act is elsewhere on the bill (`positionOwnLabel`). Filling a position
+    fills its line: an internal act sets its `organizationId`, an outside act clears it
     and takes the line's label. Dropping the line leaves the position on the
     bill (the quote stops pricing it); moving a line to another day takes its
     position along. One way only — positions never create lines.

@@ -30,6 +30,7 @@ import {
   MAX_OCCURRENCE_ACTS,
   MAX_OCCURRENCE_POSITIONS,
   planPositionTemplateApplication,
+  positionTemplateLabel,
   positionWindowFromTemplate,
   type EventSeriesPositionTemplate,
 } from "./eventSeriesPositions";
@@ -584,7 +585,7 @@ export async function applyPositionTemplates(
     slots.map((slot) => ({
       _id: slot._id,
       templateKey: slot.templateKey,
-      label: slot.label,
+      label: positionTemplateLabel(slot),
       locked: lockedIds.has(slot._id),
     })),
     templates,

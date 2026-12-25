@@ -1,5 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { resolveBandName } from "./bandIdentity";
 
 /**
  * Every act on the bill fills a lineup position (`eventArtistNeeds`), so the
@@ -11,6 +12,35 @@ const ROLE_LABELS: Record<Doc<"eventBandParticipations">["role"], string | undef
   support: "Support",
   other: undefined,
 };
+
+/**
+ * A position's own name. Quotes used to name a new position after the act on
+ * its line, and that name stayed when the act moved. A label that is only the
+ * name of an act on the event says nothing about the position, so it reads as
+ * unnamed.
+ */
+export function positionOwnLabel(label: string | undefined, actNames: Iterable<string>) {
+  const own = label?.trim();
+  if (!own) return undefined;
+  for (const name of actNames) {
+    if (name.trim().toLowerCase() === own.toLowerCase()) return undefined;
+  }
+  return own;
+}
+
+/** An act is leaving this position: a label that is only the act's name goes with it. */
+export async function dropActNameLabel(
+  ctx: MutationCtx,
+  needId: Id<"eventArtistNeeds">,
+  organizationId: string,
+) {
+  const slot = await ctx.db.get(needId);
+  if (!slot?.label) return;
+  if (positionOwnLabel(slot.label, [await resolveBandName(ctx, organizationId)])) return;
+  const next: Doc<"eventArtistNeeds"> = { ...slot, updatedAt: Date.now() };
+  delete next.label;
+  await ctx.db.replace(slot._id, next);
+}
 
 /** Create a position at the bottom of the bill for an act that has none, and link it. */
 export async function ensureActPosition(

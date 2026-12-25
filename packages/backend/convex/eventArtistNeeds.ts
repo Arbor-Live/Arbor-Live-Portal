@@ -37,6 +37,7 @@ import {
   removeParticipationFromEvent,
   upsertEventBandParticipation,
 } from "./eventBands";
+import { dropActNameLabel, positionOwnLabel } from "./lib/actPositions";
 import { syncInvoiceLineForSlot } from "./lib/artistLineSync";
 import { swapPositionsOnSentCopy } from "./lib/quoteClientCopy";
 import { normalizeBookingPrice, bookingPricingModeValue } from "./lib/bookingPrice";
@@ -134,7 +135,9 @@ export const getForEvent = query({
         return {
           needId: slot._id,
           sortOrder: slot.sortOrder ?? slot.createdAt,
-          label: slot.label ?? "",
+          label: positionOwnLabel(slot.label, names.values()) ?? "",
+          /** The name as stored, for the form that edits it. */
+          storedLabel: slot.label ?? "",
           artistTypes: artistTypesOf(slot),
           genres: slot.genres ?? "",
           status: slot.status,
@@ -206,6 +209,7 @@ export const listNeedStatusForEvents = query({
       const slots = await loadSlotsForEvent(ctx, eventId);
       if (slots.length === 0) continue;
       const { filledSlotIds, lineup } = await resolveEventArtistBooking(ctx, eventId);
+      const names = await nameMap(ctx, lineup.map((row) => row.organizationId));
       for (const slot of slots) {
         const booked = slotIsBooked(slot, filledSlotIds);
         const act = lineup.find((entry) => entry.needId === slot._id);
@@ -227,12 +231,12 @@ export const listNeedStatusForEvents = query({
         out.push({
           eventId,
           needId: slot._id,
-          label: slot.label ?? "",
+          label: positionOwnLabel(slot.label, names.values()) ?? "",
           artistTypes: artistTypesOf(slot),
           status: effectiveArtistNeedStatus(slot.status, booked),
           genres: slot.genres ?? "",
           actOrganizationId: act?.organizationId,
-          actName: act ? await nameFor(ctx, act.organizationId) : external,
+          actName: act ? names.get(act.organizationId) : external,
           external: Boolean(external),
           invoiceIds,
           price: slot.price ?? null,
@@ -401,12 +405,14 @@ export const swapPositions = mutation({
         actA._id,
         withActTimes({ ...actA, needId: slotB._id, updatedAt: now }, timesB),
       );
+      await dropActNameLabel(ctx, slotA._id, actA.organizationId);
     }
     if (actB) {
       await ctx.db.replace(
         actB._id,
         withActTimes({ ...actB, needId: slotA._id, updatedAt: now }, timesA),
       );
+      await dropActNameLabel(ctx, slotB._id, actB.organizationId);
     }
 
     // Invoice artist lines carry the act's fee and headcount, so they go with
