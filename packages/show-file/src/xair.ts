@@ -192,7 +192,7 @@ export function xairChannels(
       used: port.used,
       muted: fileStem === null ? true : !port.bandLabels[fileStem],
       color: port.used
-        ? wingColToXAir(style.col)
+        ? wingColToXAir(port.color ?? style.col)
         : wingColToXAir(sock?.col as number | undefined),
       phantom: port.phantom,
     });

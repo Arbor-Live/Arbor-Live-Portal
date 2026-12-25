@@ -1,9 +1,9 @@
-import type { RiderInputChannel } from "@arbor/rider-document";
+import type { RiderInputChannel, RiderSourceFamily } from "@arbor/rider-document";
 import { displayLabel, familyForInput } from "./family";
 import {
   MELODY_FAMILIES,
   VOCAL_FX_BUSES,
-  deskGroupsFor,
+  deskGroupsForFamilies,
   melodyDcaFor,
   sourceFamilyFor,
   tagsForGroup,
@@ -17,13 +17,18 @@ import {
   MAIN_OUTPUTS,
   OUTPUTS_PER_BOX,
   SNAKE_SHORT_LABEL,
+  portLabel,
   stripFor,
 } from "./slots";
 import type {
+  CustomInput,
   EventPatchAllocation,
   MonitorAssignment,
+  PatchEditField,
   PatchPlan,
+  PatchRowEdit,
   PortAssignment,
+  RemovedRow,
   ShowBandInput,
   SlotFamily,
   SnakeId,
@@ -32,9 +37,18 @@ import type {
 type Classified = {
   input: RiderInputChannel;
   family: SlotFamily;
-  /** Source family ("vocals", "playback", …) driving the DCA grouping. */
-  group: DeskGroup | undefined;
 };
+
+/** Families that never get 48V, whatever a rider or an edit asks for. */
+const NEVER_PHANTOM: ReadonlySet<SlotFamily> = new Set(["kick", "snare"]);
+
+/** WING channel and socket names hold 16 characters. */
+export const MAX_DESK_NAME = 16;
+
+/** Night row key for a crew write-in. */
+export function customRowKey(id: string): string {
+  return `custom:${id}`;
+}
 
 type BandInputs = Map<string, Classified[]>;
 
@@ -60,11 +74,8 @@ export function allocateEventPatch(
   const warnings: string[] = [];
   const orderedBands = sortBandsForShow(bands);
 
-  // Which desk groups exist tonight, from the union of all riders.
-  const allInputs = orderedBands.flatMap((band) => band.inputs);
-  const groups = deskGroupsFor(allInputs);
-  const groupByFamily = new Map(groups.map((group) => [group.id, group]));
-  const groupFor = (input: RiderInputChannel) => groupByFamily.get(sourceFamilyFor(input));
+  const edits = plan.edits ?? {};
+  const rowEdits = new Map((edits.rows ?? []).map((edit) => [edit.key, edit]));
 
   const byBand: BandInputs = new Map();
   for (const band of orderedBands) {
@@ -75,11 +86,7 @@ export function allocateEventPatch(
           `${band.bandName}: "${input.source || `Ch ${input.channel}`}" has no sourceKey — grouped by name.`,
         );
       }
-      classified.push({
-        input,
-        family: familyForInput(input),
-        group: groupFor(input),
-      });
+      classified.push({ input, family: familyForInput(input) });
     }
     // Rider order, not family order: channel number first, then id for stability.
     classified.sort(
@@ -89,7 +96,27 @@ export function allocateEventPatch(
   }
 
   const snakes: SnakeId[] = plan.secondSnake ? ["A", "B"] : ["A"];
-  const nightRowList = nightRows(orderedBands, byBand);
+
+  // The riders' rows plus the crew's write-ins, with hand edits applied. A
+  // dropped row leaves the patch but is reported, so it can be put back.
+  const removed: RemovedRow[] = [];
+  const nightRowList: NightRow[] = [];
+  for (const row of sortByFamily([
+    ...nightRows(orderedBands, byBand),
+    ...customNightRows(edits.custom ?? [], orderedBands, warnings),
+  ])) {
+    const edit = rowEdits.get(row.key);
+    if (edit?.removed) {
+      removed.push({ key: row.key, name: row.name, bands: [...row.perBand.keys()] });
+      continue;
+    }
+    nightRowList.push(edit ? withEdit(row, edit, warnings) : row);
+  }
+
+  // Which desk groups exist tonight: the families the rows actually carry,
+  // counting a hand-moved row where it was moved to.
+  const groups = deskGroupsForFamilies(nightRowList.map((row) => row.sourceFamily));
+  const groupById = new Map(groups.map((group) => [group.id, group]));
 
   // One box is on offer when the bill seats on it, breaking stereo rows to mono
   // if that is what it takes (never the overheads). With one snake chosen, those
@@ -106,18 +133,54 @@ export function allocateEventPatch(
     );
   }
 
-  // Place the night rows across the chosen boxes, in order; box A fills first,
-  // then the next box picks up where it left off.
+  // Pinned rows take their sockets first; everything else packs around them,
+  // in order — box A fills first, then the next box picks up where it left off.
   const perSnake = new Map<SnakeId, PlacedRow[]>();
-  for (const snake of snakes) perSnake.set(snake, []);
+  const placers = new Map<SnakeId, BoxPlacer>();
+  for (const snake of snakes) {
+    perSnake.set(snake, []);
+    placers.set(snake, new BoxPlacer(snake));
+  }
+  const flowing: NightRow[] = [];
+  for (const row of rows) {
+    if (!row.pin) {
+      flowing.push(row);
+      continue;
+    }
+    const placer = placers.get(row.pin.snake);
+    if (!placer) {
+      warnings.push(
+        `${row.name} is pinned to ${SNAKE_SHORT_LABEL[row.pin.snake]}, which is not out tonight — placed automatically.`,
+      );
+      flowing.push(row);
+      continue;
+    }
+    const placed = placer.pin(row, row.pin.port);
+    if (!placed) {
+      warnings.push(
+        `${row.name} could not take socket ${portLabel(row.pin.snake, row.pin.port)} (already taken) — placed automatically.`,
+      );
+      flowing.push(row);
+      continue;
+    }
+    if (row.stereo && !placed.stereo) {
+      warnings.push(
+        `${row.name} runs mono on socket ${portLabel(row.pin.snake, row.pin.port)} — a stereo pair needs an odd socket with its neighbour free.`,
+      );
+    }
+    perSnake.get(row.pin.snake)!.push(placed);
+  }
+
   let cursor = 0;
   let collapsed = 0;
   for (const snake of snakes) {
-    const box = new BoxPlacer(snake);
+    const box = placers.get(snake)!;
     const taken = perSnake.get(snake)!;
-    while (cursor < rows.length) {
-      const row = rows[cursor]!;
-      const placed = box.place(row);
+    while (cursor < flowing.length) {
+      const row = flowing[cursor]!;
+      // Only the last box breaks a stereo row to mono; an earlier one hands it
+      // on, so a free pair down the chain is used before anything collapses.
+      const placed = box.place(row, { collapse: snake === snakes[snakes.length - 1] });
       if (!placed) {
         // This box is full. A later box can take the row; the last one cannot.
         if (snake === snakes[snakes.length - 1]) {
@@ -155,7 +218,7 @@ export function allocateEventPatch(
 
   const ports: PortAssignment[] = [];
   for (const snake of snakes) {
-    ports.push(...buildPorts(snake, perSnake.get(snake)!));
+    ports.push(...buildPorts(snake, perSnake.get(snake)!, groupById));
   }
 
   // Decide whether the melodic frontline compresses into one Melody DCA. This
@@ -164,7 +227,6 @@ export function allocateEventPatch(
   const usedChannels = ports
     .filter((port) => port.used && port.strip !== null)
     .sort((a, b) => (a.strip ?? 0) - (b.strip ?? 0));
-  const groupById = new Map(groups.map((group) => [group.id, group]));
   const layerInputs = usedChannels.map((port) => ({
     name: port.label,
     strip: port.strip!,
@@ -213,6 +275,7 @@ export function allocateEventPatch(
 
   return {
     ports,
+    removed,
     warnings,
     bandOrder: orderedBands.map((b) => ({ bandName: b.bandName, fileStem: b.fileStem })),
     snakes,
@@ -284,6 +347,20 @@ type NightRow = {
   key: string;
   /** Band fileStem → that band's channel for this row, for per-band views. */
   perBand: Map<string, Classified>;
+  /** Desk group the row rolls up into. */
+  sourceFamily: RiderSourceFamily;
+  /** A crew write-in, not a rider channel. */
+  custom: boolean;
+  /** 48V asked for (before the kick/snare rule). */
+  phantom: boolean;
+  /** DI capture when no band plays the row (a write-in nobody is on yet). */
+  di: boolean;
+  /** Socket a hand edit pinned this row to. */
+  pin?: { snake: SnakeId; port: number };
+  /** An edit insisted on this width: one box must not break it to mono. */
+  stereoLocked?: boolean;
+  color?: number;
+  edited: PatchEditField[];
 };
 
 function nightRows(
@@ -309,6 +386,11 @@ function nightRows(
           stereo: false,
           key,
           perBand: new Map(),
+          sourceFamily: sourceFamilyFor(item.input),
+          custom: false,
+          phantom: item.family === "oh",
+          di: false,
+          edited: [],
         };
         byKey.set(key, row);
         rows.push(row);
@@ -318,9 +400,16 @@ function nightRows(
     }
   }
 
-  // Group the night patch by family so voices sit together, the kit sits
-  // together, and so on — the faceplate reads like the DCAs. Within a family,
-  // rows keep the order the bands wrote them, so Vox 1 stays before Vox 2.
+  return rows;
+}
+
+/**
+ * Group the night patch by family so voices sit together, the kit sits
+ * together, and so on — the faceplate reads like the DCAs. Within a family,
+ * rows keep the order the bands wrote them (write-ins after), so Vox 1 stays
+ * before Vox 2.
+ */
+function sortByFamily(rows: NightRow[]): NightRow[] {
   return rows
     .map((row, index) => ({ row, index }))
     .sort(
@@ -329,6 +418,90 @@ function nightRows(
         a.index - b.index,
     )
     .map((entry) => entry.row);
+}
+
+/**
+ * The crew's write-ins as night rows. Each is a synthetic rider channel, so it
+ * classifies, groups and colours exactly like one a band wrote.
+ */
+function customNightRows(
+  custom: CustomInput[],
+  orderedBands: ShowBandInput[],
+  warnings: string[],
+): NightRow[] {
+  const known = new Set(orderedBands.map((band) => band.fileStem));
+  return custom.map((entry) => {
+    const name = entry.name.trim().slice(0, MAX_DESK_NAME) || "Write-in";
+    const input: RiderInputChannel = {
+      id: customRowKey(entry.id),
+      channel: 0,
+      source: name,
+      sourceKey: entry.sourceKey || undefined,
+      inputType: entry.di ? "di" : "mic",
+      stand: "none",
+      phantom: Boolean(entry.phantom),
+      providedBy: "arbor",
+      stereo: Boolean(entry.stereo),
+    };
+    const family = familyForInput(input);
+    // No list means every set. A list whose bands have all left the bill means
+    // none: an openers-only mic must not open up in the headliner's scene.
+    const listed = entry.bands?.length ? entry.bands.filter((stem) => known.has(stem)) : null;
+    const stems = listed ?? [...known];
+    if (stems.length === 0) {
+      warnings.push(`${name} was only for bands that are no longer on the bill, so it stays muted. Pick its sets again.`);
+    }
+    return {
+      name,
+      family,
+      stereo: Boolean(entry.stereo),
+      key: customRowKey(entry.id),
+      perBand: new Map(stems.map((stem) => [stem, { input, family }])),
+      sourceFamily: sourceFamilyFor(input),
+      custom: true,
+      phantom: entry.phantom ?? family === "oh",
+      di: Boolean(entry.di),
+      edited: [],
+    };
+  });
+}
+
+/** A night row with the crew's hand edit applied. */
+function withEdit(row: NightRow, edit: PatchRowEdit, warnings: string[]): NightRow {
+  const next: NightRow = { ...row, edited: [...row.edited] };
+  const name = edit.name?.trim().slice(0, MAX_DESK_NAME);
+  if (name && name !== row.name) {
+    next.name = name;
+    next.edited.push("name");
+  }
+  if (edit.stereo !== undefined) {
+    next.stereoLocked = true;
+    if (edit.stereo !== row.stereo) {
+      next.stereo = edit.stereo;
+      next.edited.push("stereo");
+    }
+  }
+  if (edit.phantom !== undefined && edit.phantom !== row.phantom) {
+    if (edit.phantom && NEVER_PHANTOM.has(row.family)) {
+      warnings.push(`${next.name}: a ${row.family} never gets 48V — left off.`);
+    } else {
+      next.phantom = edit.phantom;
+      next.edited.push("phantom");
+    }
+  }
+  if (edit.group && edit.group !== row.sourceFamily) {
+    next.sourceFamily = edit.group;
+    next.edited.push("group");
+  }
+  if (edit.color !== undefined && edit.color >= 1 && edit.color <= 18) {
+    next.color = edit.color;
+    next.edited.push("color");
+  }
+  if (edit.snake && edit.port !== undefined) {
+    next.pin = { snake: edit.snake, port: edit.port };
+    next.edited.push("socket");
+  }
+  return next;
 }
 
 /**
@@ -390,7 +563,7 @@ class BoxPlacer {
   private readonly occupied = new Set<number>();
   constructor(private readonly snake: SnakeId) {}
 
-  place(row: NightRow): PlacedRow | undefined {
+  place(row: NightRow, options: { collapse?: boolean } = {}): PlacedRow | undefined {
     if (row.stereo) {
       // A stereo pair needs two adjacent sockets; A.8's talkback breaks the
       // 7–8 pair, so a stereo row slides to the next legal pair instead.
@@ -400,11 +573,31 @@ class BoxPlacer {
         this.occupied.add(start + 1);
         return this.row(row, start, true);
       }
+      if (options.collapse === false) return undefined;
     }
     const single = this.nextSingle();
     if (single === undefined) return undefined;
     this.occupied.add(single);
     return this.row(row, single, false);
+  }
+
+  /** Seat a row on one exact socket (a stereo row needs an odd start pair). */
+  pin(row: NightRow, port: number): PlacedRow | undefined {
+    if (!Number.isInteger(port) || port < 1 || port > BOX_CAPACITY) return undefined;
+    if (this.occupied.has(port)) return undefined;
+    if (row.stereo) {
+      // Pinned where no pair fits (an even socket, a taken neighbour): keep the
+      // socket and run mono, so a frozen layout never jumps.
+      if (port % 2 === 0 || port + 1 > BOX_CAPACITY || this.occupied.has(port + 1)) {
+        this.occupied.add(port);
+        return this.row(row, port, false);
+      }
+      this.occupied.add(port);
+      this.occupied.add(port + 1);
+      return this.row(row, port, true);
+    }
+    this.occupied.add(port);
+    return this.row(row, port, false);
   }
 
   private row(row: NightRow, port: number, stereo: boolean): PlacedRow {
@@ -441,7 +634,7 @@ class BoxPlacer {
  */
 function monoRowsToFitOneBox(rows: NightRow[]): NightRow[] | null {
   const candidates = rows
-    .filter((row) => row.stereo && row.family !== "oh")
+    .filter((row) => row.stereo && row.family !== "oh" && !row.stereoLocked)
     .reverse()
     .sort((a, b) => Number(b.family === "keys") - Number(a.family === "keys"));
   for (let count = 0; count <= candidates.length; count++) {
@@ -469,6 +662,7 @@ function seatsOnOneBox(rows: NightRow[], mono: Set<NightRow>): boolean {
 function buildPorts(
   snake: SnakeId,
   placed: PlacedRow[],
+  groupById: Map<RiderSourceFamily, DeskGroup>,
 ): PortAssignment[] {
   const rowByPort = new Map(placed.map((row) => [row.port, row]));
   // The right socket of each live stereo pair mirrors its left neighbour.
@@ -523,21 +717,35 @@ function buildPorts(
       : {};
     // DCA/mute subscription comes from the row's source family, so a rewritten
     // patch still lands in the right DCAs (Vox in Vox DCA, tracks in Tracks DCA).
-    const group = row ? groupOf(row.row) : undefined;
+    const group = row ? groupById.get(row.row.sourceFamily) : undefined;
     const instruments = Object.values(bandInstruments);
     const consistent =
       instruments.length > 0 && instruments.every((key) => key === instruments[0]);
 
+    const night = row?.row;
+    // A pinned row that had to fall back did not get its socket.
+    const missedPin =
+      night?.pin !== undefined && (night.pin.snake !== snake || night.pin.port !== port);
+    const edited = (night?.edited ?? []).filter((field) => !(missedPin && field === "socket"));
     ports.push({
+      rowKey: night?.key ?? "",
+      custom: Boolean(night?.custom),
+      edited,
+      ...(night?.color !== undefined ? { color: night.color } : {}),
       snake,
       port,
       strip,
       label: row?.name ?? "",
       family: row?.family ?? "flex",
       stereo: Boolean(row?.stereo),
-      // 48V only ever reaches overheads, whatever a rider asked for.
-      phantom: hasUse && row?.family === "oh",
-      di: hasUse && diCount >= Math.ceil(inputTypes.length / 2),
+      // 48V reaches overheads, and whatever else the crew switched on — never
+      // a kick or snare, whatever a rider asked for.
+      phantom: hasUse && Boolean(night?.phantom) && !NEVER_PHANTOM.has(night!.family),
+      di:
+        hasUse &&
+        (inputTypes.length === 0
+          ? Boolean(night?.di)
+          : diCount >= Math.ceil(inputTypes.length / 2)),
       bandLabels,
       bandInstruments,
       bandDetailLabels,
@@ -551,12 +759,6 @@ function buildPorts(
   }
 
   return ports;
-}
-
-/** The desk group of a night row (from any band that plays it). */
-function groupOf(row: NightRow): DeskGroup | undefined {
-  for (const item of row.perBand.values()) return item.group;
-  return undefined;
 }
 
 export function sortBandsForShow(bands: ShowBandInput[]): ShowBandInput[] {

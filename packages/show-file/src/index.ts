@@ -5,6 +5,11 @@
 
 export type {
   ConsolePreviewRow,
+  CustomInput,
+  PatchEditField,
+  PatchEdits,
+  PatchRowEdit,
+  RemovedRow,
   EventPatchAllocation,
   PatchDiffPlan,
   PatchDiffStep,
@@ -22,21 +27,48 @@ export type {
   StageBoxPort,
   WingSnap,
 } from "./types";
-export { SHOW_TARGETS, SHOW_TARGET_LABEL, showTargetDesk } from "./palette";
+export {
+  SHOW_TARGETS,
+  SHOW_TARGET_LABEL,
+  WING_COLOR_SWATCHES,
+  portWingColor,
+  showTargetDesk,
+  wingColorHex,
+} from "./palette";
 export { buildX32Scene } from "./x32";
 export type { ConsoleScene } from "./x32";
 export { buildXAirScene } from "./xair";
 
 export {
   DEFAULT_PATCH_PLAN,
+  MAX_DESK_NAME,
   allocateEventPatch,
+  customRowKey,
   sortBandsForShow,
 } from "./allocate";
+export {
+  applyPatchEdit,
+  applyPatchEdits,
+  countPatchEdits,
+  customIdFromKey,
+  describePatchEdit,
+  newCustomInputId,
+  portForRow,
+} from "./edits";
+export type { PatchEditOp } from "./edits";
 export { familyForInput, displayLabel } from "./family";
-export { deskGroupsFor, sourceFamilyFor, tagsForGroup } from "./groups";
+export {
+  DESK_GROUP_ORDER,
+  GROUP_STYLE,
+  deskGroupLabel,
+  deskGroupsFor,
+  sourceFamilyFor,
+  tagsForGroup,
+} from "./groups";
 export type { DeskGroup } from "./groups";
 export {
   BOX_CAPACITY,
+  FAMILY_STYLE,
   SNAKE_GROUPS,
   SNAKE_GROUP_LABEL,
   SNAKE_IDS,

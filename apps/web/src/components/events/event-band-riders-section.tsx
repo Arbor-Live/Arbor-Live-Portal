@@ -2,18 +2,16 @@
 
 import Link from "next/link";
 import { useQuery } from "convex/react";
-import { MoonStarsIcon, ClipboardTextIcon } from "@phosphor-icons/react";
-import { DEFAULT_PATCH_PLAN } from "@arbor/show-file";
+import { ArrowRightIcon, FadersIcon, MoonStarsIcon, ClipboardTextIcon } from "@phosphor-icons/react";
+import { DEFAULT_PATCH_PLAN, countPatchEdits } from "@arbor/show-file";
 import { api, type Id } from "@/lib/convex-api";
 import { formatDate } from "@/lib/format";
 import { nightRiderPlan } from "@/lib/night-rider-plan";
 import { ArborOnlyGuard } from "@/components/org-context-guard";
 import { StagePlotCanvas } from "@/components/riders/stage-plot-canvas";
 import { RiderPdfDownloadButton } from "@/components/riders/rider-pdf-download-button";
-import { EventShowFilePanel } from "@/components/events/event-show-file-panel";
 import { EventNightRiderDownloadButton } from "@/components/events/event-night-rider-download-button";
 import { StageBoxPatchDiffViews } from "@/components/events/stage-box-patch-diff-views";
-import { SnakePlanControls } from "@/components/events/snake-plan-controls";
 import { NightRiderChangeoverList } from "@/components/events/night-rider-changeover-list";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,7 +41,8 @@ function EventBandRidersPanel({ eventId }: { eventId: Id<"events"> }) {
     return null;
   }
 
-  const { patchPlan, changeovers, fitsOneBox, monoToFit } = nightRiderPlan(rows, plan);
+  const { patchPlan, changeovers } = nightRiderPlan(rows, plan);
+  const edits = countPatchEdits(savedPlan);
 
   return (
     <div className="space-y-4" data-testid="event-band-riders">
@@ -56,14 +55,25 @@ function EventBandRidersPanel({ eventId }: { eventId: Id<"events"> }) {
           <EventNightRiderDownloadButton eventId={eventId} disabled={!patchPlan} />
         </CardHeader>
         <CardContent className="space-y-4">
-          <SnakePlanControls
-            eventId={eventId}
-            plan={plan}
-            fitsOneBox={fitsOneBox}
-            monoToFit={monoToFit}
-          />
+          {patchPlan ? (
+            <Link
+              href={`/dashboard/events/${eventId}/show-file`}
+              className="group flex items-center gap-3 border bg-muted/30 px-4 py-3 transition-colors hover:bg-muted/60"
+              data-testid="open-show-file-studio"
+            >
+              <FadersIcon className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">Show file</span>
+                <span className="block text-xs text-muted-foreground">
+                  {edits > 0
+                    ? `Generated from the riders, with ${edits} hand edit${edits === 1 ? "" : "s"}. Rename, move, add inputs, download for any desk.`
+                    : "Generated from the riders. Rename, move, add inputs, download for any desk."}
+                </span>
+              </span>
+              <ArrowRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+            </Link>
+          ) : null}
           {patchPlan ? <StageBoxPatchDiffViews plan={patchPlan} /> : null}
-          {patchPlan ? <EventShowFilePanel eventId={eventId} /> : null}
           <NightRiderChangeoverList changeovers={changeovers} />
         </CardContent>
       </Card>

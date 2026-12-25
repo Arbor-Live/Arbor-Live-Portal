@@ -1,4 +1,6 @@
-import type { ShowDesk, ShowTarget } from "./types";
+import { GROUP_STYLE } from "./groups";
+import { FAMILY_STYLE } from "./slots";
+import type { PortAssignment, ShowDesk, ShowTarget } from "./types";
 
 /**
  * Console colour and icon translation.
@@ -64,4 +66,43 @@ const WING_ICON_TO_X32: Record<number, number> = {
 
 export function wingIconToX32(wingIcon: number | undefined): number {
   return WING_ICON_TO_X32[Number(wingIcon)] ?? 1;
+}
+
+/**
+ * The WING's 18 channel colours as screen swatches, for showing and picking a
+ * strip colour off the desk. Hues follow the X32 collapse above (3 and 12 read
+ * as violet/mauve, 17 is "off"); exact desk rendering varies with the screen.
+ */
+export const WING_COLOR_SWATCHES: ReadonlyArray<{ col: number; name: string; hex: string }> = [
+  { col: 1, name: "Grey blue", hex: "#6b85b8" },
+  { col: 2, name: "Blue", hex: "#3b82f6" },
+  { col: 3, name: "Violet", hex: "#7c3aed" },
+  { col: 4, name: "Turquoise", hex: "#14b8a6" },
+  { col: 5, name: "Green", hex: "#22c55e" },
+  { col: 6, name: "Olive", hex: "#84a33a" },
+  { col: 7, name: "Yellow", hex: "#eab308" },
+  { col: 8, name: "Orange", hex: "#f97316" },
+  { col: 9, name: "Red", hex: "#ef4444" },
+  { col: 10, name: "Coral", hex: "#fb7185" },
+  { col: 11, name: "Pink", hex: "#ec4899" },
+  { col: 12, name: "Mauve", hex: "#a855f7" },
+  { col: 13, name: "Amber", hex: "#f59e0b" },
+  { col: 14, name: "Cyan", hex: "#06b6d4" },
+  { col: 15, name: "Crimson", hex: "#dc2626" },
+  { col: 16, name: "Lime", hex: "#65a30d" },
+  { col: 17, name: "Off", hex: "#52525b" },
+  { col: 18, name: "White", hex: "#e5e7eb" },
+];
+
+/** Screen swatch for a WING colour index (falls back to grey blue). */
+export function wingColorHex(col: number | undefined): string {
+  return WING_COLOR_SWATCHES.find((swatch) => swatch.col === col)?.hex ?? "#6b85b8";
+}
+
+/** The WING colour a live port wears — the same rule the snap writer uses. */
+export function portWingColor(
+  port: Pick<PortAssignment, "color" | "family" | "groupId">,
+): number {
+  if (port.color !== undefined) return port.color;
+  return port.family === "flex" ? GROUP_STYLE[port.groupId].col : FAMILY_STYLE[port.family].col;
 }

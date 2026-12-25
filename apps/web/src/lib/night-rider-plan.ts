@@ -20,6 +20,22 @@ type RiderRow = {
   } | null;
 };
 
+/** Riders with inputs, as the show-file builders consume them (show order is the allocator's). */
+export function showBandsFromRows(rows: RiderRow[]): ShowBandInput[] {
+  return rows
+    .filter((row) => row.rider && row.rider.inputs.length > 0)
+    .map((row) => ({
+      bandName: row.bandName,
+      fileStem: fileStem(row.bandName),
+      role: row.role,
+      inputs: row.rider!.inputs,
+      stage: row.rider!.stage,
+      items: row.rider!.items,
+      monitorMixes: row.rider!.monitorMixes,
+      backline: row.rider!.backline,
+    }));
+}
+
 /** Patch diff plan and physical changeovers for an event's published riders. */
 export function nightRiderPlan(
   rows: RiderRow[],
@@ -32,18 +48,7 @@ export function nightRiderPlan(
   /** Stereo inputs one box breaks to mono to seat the bill. */
   monoToFit: string[];
 } {
-  const showBands: ShowBandInput[] = rows
-    .filter((row) => row.rider && row.rider.inputs.length > 0)
-    .map((row) => ({
-      bandName: row.bandName,
-      fileStem: fileStem(row.bandName),
-      role: row.role,
-      inputs: row.rider!.inputs,
-      stage: row.rider!.stage,
-      items: row.rider!.items,
-      monitorMixes: row.rider!.monitorMixes,
-      backline: row.rider!.backline,
-    }));
+  const showBands = showBandsFromRows(rows);
   if (showBands.length === 0) {
     return { patchPlan: null, changeovers: [], fitsOneBox: true, monoToFit: [] };
   }

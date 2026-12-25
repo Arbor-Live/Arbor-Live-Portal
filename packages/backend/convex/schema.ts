@@ -246,9 +246,48 @@ const rentalFulfillmentModeValue = v.union(v.literal("delivery"), v.literal("wil
 /** Stage box an instrument group plugs into (AES50 A / B). */
 export const snakeIdValue = v.union(v.literal("A"), v.literal("B"));
 
+/** Desk group (DCA) a show-file row rolls up into — a rider source family. */
+export const deskGroupValue = v.union(
+  v.literal("drums"),
+  v.literal("percussion"),
+  v.literal("bass"),
+  v.literal("guitar"),
+  v.literal("keys"),
+  v.literal("vocals"),
+  v.literal("strings"),
+  v.literal("winds"),
+  v.literal("playback"),
+  v.literal("utility"),
+);
+
+/** One night row's hand edits in the Show File Studio (`@arbor/show-file` `PatchRowEdit`). */
+export const patchRowEditValue = v.object({
+  key: v.string(),
+  name: v.optional(v.string()),
+  snake: v.optional(snakeIdValue),
+  port: v.optional(v.number()),
+  stereo: v.optional(v.boolean()),
+  phantom: v.optional(v.boolean()),
+  group: v.optional(deskGroupValue),
+  color: v.optional(v.number()),
+  removed: v.optional(v.boolean()),
+});
+
+/** A crew write-in input no rider lists (`@arbor/show-file` `CustomInput`). */
+export const customInputValue = v.object({
+  id: v.string(),
+  name: v.string(),
+  sourceKey: v.optional(v.string()),
+  stereo: v.optional(v.boolean()),
+  phantom: v.optional(v.boolean()),
+  di: v.optional(v.boolean()),
+  bands: v.optional(v.array(v.string())),
+});
+
 /**
  * Wing show-file patch plan for one event: whether the second snake is out
- * tonight, and whether band scenes scope to changes.
+ * tonight, whether band scenes scope to changes, and the crew's hand edits
+ * over the generated patch.
  *
  * `sides` is retained for backward compatibility with plans saved before the
  * patch was family-packed; placement is deterministic now, so it is unused.
@@ -265,6 +304,12 @@ export const patchPlanValue = v.object({
       flex: v.optional(snakeIdValue),
       keys: v.optional(snakeIdValue),
       drums: v.optional(snakeIdValue),
+    }),
+  ),
+  edits: v.optional(
+    v.object({
+      rows: v.optional(v.array(patchRowEditValue)),
+      custom: v.optional(v.array(customInputValue)),
     }),
   ),
 });

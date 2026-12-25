@@ -8837,3 +8837,161 @@ export const getEventBillingState = query({
     };
   },
 });
+
+type SeedInput = {
+  source: string;
+  sourceKey?: string;
+  inputType?: "mic" | "di" | "line" | "wireless" | "playback";
+  stereo?: boolean;
+};
+
+const SHOW_FILE_NIGHT: Array<{
+  name: string;
+  role: "headliner" | "support" | "other";
+  inputs: SeedInput[];
+  mixes: Array<{ label: string; type: "wedge" | "iem" }>;
+}> = [
+  {
+    name: "The Larks",
+    role: "support",
+    inputs: [
+      { source: "Lead vox", sourceKey: "vox.lead" },
+      { source: "BV", sourceKey: "vox.bgv" },
+      { source: "Kick", sourceKey: "drum.kick" },
+      { source: "Snare", sourceKey: "drum.snare.top" },
+      { source: "OH", sourceKey: "drum.oh", stereo: true },
+      { source: "Bass", sourceKey: "bass", inputType: "di" },
+      { source: "Guitar", sourceKey: "gtr" },
+      { source: "Keys", sourceKey: "keys", inputType: "di", stereo: true },
+    ],
+    mixes: [
+      { label: "Vocals", type: "wedge" },
+      { label: "Drums", type: "wedge" },
+    ],
+  },
+  {
+    name: "Paper Moons",
+    role: "other",
+    inputs: [
+      { source: "Jo vox", sourceKey: "vox.lead" },
+      { source: "Kick", sourceKey: "drum.kick" },
+      { source: "Snare", sourceKey: "drum.snare.top" },
+      { source: "Floor tom", sourceKey: "drum.tom.floor" },
+      { source: "OH", sourceKey: "drum.oh", stereo: true },
+      { source: "Bass", sourceKey: "bass", inputType: "di" },
+      { source: "Gtr 1", sourceKey: "gtr" },
+      { source: "Gtr 2", sourceKey: "gtr" },
+      { source: "Tenor sax", sourceKey: "wind.sax.tenor" },
+    ],
+    mixes: [
+      { label: "Jo", type: "wedge" },
+      { label: "Sax", type: "wedge" },
+    ],
+  },
+  {
+    name: "Maya & the Tides",
+    role: "headliner",
+    inputs: [
+      { source: "Maya", sourceKey: "vox.lead" },
+      { source: "BV", sourceKey: "vox.bgv" },
+      { source: "Kick", sourceKey: "drum.kick" },
+      { source: "Snare", sourceKey: "drum.snare.top" },
+      { source: "Rack tom", sourceKey: "drum.tom.rack" },
+      { source: "Floor tom", sourceKey: "drum.tom.floor" },
+      { source: "OH", sourceKey: "drum.oh", stereo: true },
+      { source: "Bass", sourceKey: "bass", inputType: "di" },
+      { source: "Acoustic", sourceKey: "gtr.acoustic", inputType: "di" },
+      { source: "Keys", sourceKey: "keys", inputType: "di", stereo: true },
+      { source: "Tracks", sourceKey: "pb", inputType: "playback", stereo: true },
+    ],
+    mixes: [
+      { label: "Maya", type: "iem" },
+      { label: "Band", type: "wedge" },
+    ],
+  },
+];
+
+/**
+ * Test-only: a three-band night with realistic riders (shared kit, stereo keys
+ * and overheads, a sax, tracks) for the Show File Studio.
+ */
+export const seedShowFileNight = mutation({
+  args: { eventTitle: v.optional(v.string()) },
+  returns: v.object({ eventId: v.id("events"), eventPath: v.string(), eventTitle: v.string() }),
+  handler: async (ctx, args) => {
+    assertE2eHelpersEnabled();
+    const now = Date.now();
+    const eventTitle = args.eventTitle?.trim() || `Show File Night ${now}`;
+    const startAt = now + 3 * 24 * 60 * 60 * 1000;
+    const eventId = await ctx.db.insert("events", {
+      title: eventTitle,
+      status: "ready",
+      visibility: "internal",
+      publicToken: makeToken(),
+      startAt,
+      endAt: startAt + 5 * 60 * 60 * 1000,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: false,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: true,
+      eventType: "Crewed Event",
+      teamsInterested: ["Sound"],
+      venueName: "E2E Stage",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    for (const [index, band] of SHOW_FILE_NIGHT.entries()) {
+      const organizationId = `e2e-showfile-${now}-${index}`;
+      await ctx.db.insert("organizationProfiles", {
+        organizationId,
+        organizationType: "band",
+        displayName: band.name,
+        updatedAt: now,
+      });
+      await ctx.db.insert("eventBandParticipations", {
+        eventId,
+        organizationId,
+        role: band.role,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert("bandRiders", {
+        organizationId,
+        name: `${band.name} rider`,
+        status: "published",
+        isDefault: true,
+        stage: { widthFt: 24, depthFt: 12 },
+        items: [],
+        inputs: band.inputs.map((input, channel) => ({
+          id: `sf-${index}-${channel}`,
+          channel: channel + 1,
+          source: input.source,
+          ...(input.sourceKey ? { sourceKey: input.sourceKey } : {}),
+          inputType: input.inputType ?? "mic",
+          stand: "none" as const,
+          phantom: false,
+          providedBy: "arbor" as const,
+          ...(input.stereo ? { stereo: true } : {}),
+        })),
+        monitorMixes: band.mixes.map((mix, mixIndex) => ({
+          id: `sf-mix-${index}-${mixIndex}`,
+          mixNumber: mixIndex + 1,
+          label: mix.label,
+          type: mix.type,
+          sends: 1,
+        })),
+        backline: [],
+        performerCount: band.inputs.length,
+        setLengthMinutes: 45,
+        createdByUserId: "e2e-helpers",
+        updatedByUserId: "e2e-helpers",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return { eventId, eventPath: `/dashboard/events/${eventId}`, eventTitle };
+  },
+});

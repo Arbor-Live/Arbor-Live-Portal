@@ -3,6 +3,7 @@ export const EVENT_EDITOR_TABS = [
   "schedule",
   "equipment",
   "artists",
+  "show-file",
   "billing",
   "promo",
 ] as const;
@@ -14,6 +15,7 @@ export const EVENT_EDITOR_TAB_LABELS: Record<EventEditorTabId, string> = {
   schedule: "Run of Show",
   equipment: "Equipment",
   artists: "Lineup",
+  "show-file": "Show file",
   billing: "Billing",
   promo: "Promo",
 };
