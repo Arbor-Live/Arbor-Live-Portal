@@ -21,11 +21,11 @@ test.describe("show file studio", () => {
     await studio.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]').click();
     const inspector = page.getByTestId("channel-inspector");
     const name = inspector.getByLabel("Desk name");
-    await name.fill("Lead");
+    await name.fill("FOH vocal");
     await name.press("Enter");
     await expect(
       studio.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]'),
-    ).toContainText("Lead");
+    ).toContainText("FOH vocal");
 
     // A write-in on an empty socket.
     await page.keyboard.press("Escape");
@@ -42,12 +42,21 @@ test.describe("show file studio", () => {
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect(page.getByTestId("show-file-summary")).toContainText("15 channels");
 
-    await expect(page.getByTestId("show-file-save-status")).toHaveText("Saved", { timeout: 15_000 });
+    // An edit can still be undone after it saved.
+    const saveStatus = page.getByTestId("show-file-save-status");
+    await expect(saveStatus).toHaveText("Saved", { timeout: 15_000 });
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByTestId("show-file-summary")).toContainText("14 channels");
+    await expect(saveStatus).toHaveText("Saved", { timeout: 15_000 });
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(page.getByTestId("show-file-summary")).toContainText("15 channels");
+
+    await expect(saveStatus).toHaveText("Saved", { timeout: 15_000 });
     await page.reload();
     await expect(page.getByTestId("show-file-summary")).toContainText("15 channels", { timeout: 30_000 });
     await expect(
       page.locator('[data-testid="faceplate-socket"][data-row-key="vox.lead#0"]'),
-    ).toContainText("Lead");
+    ).toContainText("FOH vocal");
   });
 
   test("applies a quick command from the assistant bar, with undo", async ({ page }) => {

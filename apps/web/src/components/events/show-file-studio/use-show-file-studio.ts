@@ -77,6 +77,8 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The one save running, if any. */
   const writerRef = useRef<Promise<boolean> | null>(null);
+  /** Set while a plan is on its way to the server: the newest one it showed meanwhile. */
+  const sendingRef = useRef<{ arrived: PatchPlan | null } | null>(null);
 
   const commit = useCallback((next: History) => {
     historyRef.current = next;
@@ -85,8 +87,9 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
 
   /**
    * Take in the server's plan (another tab, a teammate). Unsaved edits and every
-   * undo step are merged onto it, so neither side's work is lost and an undo
-   * never takes a teammate's change away.
+   * undo step are merged onto it, so neither side's work is lost. An undo step
+   * is an older copy, so a teammate's newer value wins over it: an undo never
+   * takes their change away.
    */
   const adopt = useCallback(
     (server: PatchPlan) => {
@@ -98,7 +101,10 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
         return;
       }
       if (patchPlanKey(base) === patchPlanKey(server)) return;
-      const onto = (entry: HistoryEntry) => ({ ...entry, plan: mergePatchPlans(base, entry.plan, server) });
+      const onto = (entry: HistoryEntry) => ({
+        ...entry,
+        plan: mergePatchPlans(base, entry.plan, server, "theirs"),
+      });
       commit({
         past: current.past.map(onto),
         present: mergePatchPlans(base, current.present, server),
@@ -109,7 +115,19 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
   );
 
   useEffect(() => {
-    if (saved !== undefined) adopt(saved ?? DEFAULT_PATCH_PLAN);
+    if (saved === undefined) return;
+    const server = saved ?? DEFAULT_PATCH_PLAN;
+    const sending = sendingRef.current;
+    if (!sending) {
+      adopt(server);
+      return;
+    }
+    // Our own save can show up here before its reply does. Taken for a
+    // teammate's change it would be merged into the undo steps and leave
+    // nothing to undo, so hold it until the reply says whose it was.
+    if (sending.arrived || patchPlanKey(server) !== patchPlanKey(confirmedRef.current)) {
+      sending.arrived = server;
+    }
   }, [saved, adopt]);
 
   const present = history?.present ?? null;
@@ -137,12 +155,23 @@ export function useShowFileStudio(eventId: Id<"events">): ShowFileStudio {
           return true;
         }
         setSaveStatus("saving");
+        const sending: { arrived: PatchPlan | null } = { arrived: null };
+        sendingRef.current = sending;
         try {
           const result = await savePlan({ eventId, plan, expected: confirmedRef.current });
-          // Someone saved first: merge onto theirs and go round again.
-          if (result.saved) confirmedRef.current = plan;
-          else adopt(result.current ?? DEFAULT_PATCH_PLAN);
+          sendingRef.current = null;
+          if (result.saved) {
+            // It was based on the newest plan, so anything else that arrived
+            // came after it.
+            confirmedRef.current = plan;
+            if (sending.arrived) adopt(sending.arrived);
+          } else {
+            // Someone saved first: merge onto theirs and go round again.
+            adopt(sending.arrived ?? result.current ?? DEFAULT_PATCH_PLAN);
+          }
         } catch (error) {
+          sendingRef.current = null;
+          if (sending.arrived) adopt(sending.arrived);
           notify.error(getConvexErrorMessage(error, "Could not save the show file."));
           setSaveStatus("error");
           return false;

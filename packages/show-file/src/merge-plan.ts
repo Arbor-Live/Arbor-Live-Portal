@@ -21,6 +21,9 @@ const KEYED_LISTS: Record<string, KeyedList> = {
 
 type Fields = Record<string, unknown>;
 
+/** Whose value wins when both sides changed the same setting. */
+type Side = "mine" | "theirs";
+
 const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -42,19 +45,27 @@ export function patchPlanKey(plan: PatchPlan | null | undefined): string {
 /**
  * Bring `mine` up to date with `theirs`, both made from `base`: every setting
  * only one side changed keeps that side's value, and where both changed the
- * same one, `mine` wins.
+ * same one, `prefer` wins. An unsaved edit is `mine`; an undo step is only an
+ * older copy, so it gives way to `theirs`.
  */
-export function mergePatchPlans(base: PatchPlan, mine: PatchPlan, theirs: PatchPlan): PatchPlan {
-  return mergeFields(base as Fields, mine as Fields, theirs as Fields, "") as PatchPlan;
+export function mergePatchPlans(
+  base: PatchPlan,
+  mine: PatchPlan,
+  theirs: PatchPlan,
+  prefer: Side = "mine",
+): PatchPlan {
+  return mergeFields(base as Fields, mine as Fields, theirs as Fields, "", prefer) as PatchPlan;
 }
 
-function mergeValue(base: unknown, mine: unknown, theirs: unknown, path: string): unknown {
+function mergeValue(base: unknown, mine: unknown, theirs: unknown, path: string, prefer: Side): unknown {
   const was = stable(base);
   if (stable(mine) === was) return theirs;
   if (stable(theirs) === was) return mine;
   const list = KEYED_LISTS[path];
-  if (list) return mergeKeyed(base, mine, theirs, list, path);
-  if (isFields(mine) && isFields(theirs)) return mergeFields(isFields(base) ? base : {}, mine, theirs, path);
+  if (list) return mergeKeyed(base, mine, theirs, list, path, prefer);
+  if (isFields(mine) && isFields(theirs)) {
+    return mergeFields(isFields(base) ? base : {}, mine, theirs, path, prefer);
+  }
   // One side has no such group at all (no hand edits yet): merge it as empty.
   if ((isFields(mine) || isFields(theirs)) && (mine === undefined || theirs === undefined)) {
     return mergeFields(
@@ -62,15 +73,22 @@ function mergeValue(base: unknown, mine: unknown, theirs: unknown, path: string)
       isFields(mine) ? mine : {},
       isFields(theirs) ? theirs : {},
       path,
+      prefer,
     );
   }
-  return mine;
+  return prefer === "mine" ? mine : theirs;
 }
 
-function mergeFields(base: Fields, mine: Fields, theirs: Fields, path: string): Fields | undefined {
+function mergeFields(
+  base: Fields,
+  mine: Fields,
+  theirs: Fields,
+  path: string,
+  prefer: Side,
+): Fields | undefined {
   const merged: Fields = {};
   for (const field of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
-    const value = mergeValue(base[field], mine[field], theirs[field], path ? `${path}.${field}` : field);
+    const value = mergeValue(base[field], mine[field], theirs[field], path ? `${path}.${field}` : field, prefer);
     if (value !== undefined) merged[field] = value;
   }
   return path === "" || Object.keys(merged).length > 0 ? merged : undefined;
@@ -82,6 +100,7 @@ function mergeKeyed(
   theirs: unknown,
   { id, missing }: KeyedList,
   path: string,
+  prefer: Side,
 ): Fields[] | undefined {
   const index = (list: unknown) =>
     new Map((Array.isArray(list) ? (list as Fields[]) : []).map((entry) => [String(entry[id]), entry]));
@@ -96,8 +115,28 @@ function mergeKeyed(
       continue;
     }
     const blank = { [id]: key };
-    const entry = mergeFields(b ?? blank, m ?? blank, t ?? blank, `${path}[]`);
-    if (entry && Object.keys(entry).length > 1) merged.push(entry);
+    const entry = mergeFields(
+      joinSocket(b ?? blank),
+      joinSocket(m ?? blank),
+      joinSocket(t ?? blank),
+      `${path}[]`,
+      prefer,
+    );
+    if (entry && Object.keys(entry).length > 1) merged.push(splitSocket(entry));
   }
   return merged.length > 0 ? merged : undefined;
+}
+
+/**
+ * A socket is one setting stored in two fields. Merged apart, "moved to A5" and
+ * "moved to B1" would make B5, which nobody picked, so they travel as a pair.
+ */
+function joinSocket({ snake, port, ...rest }: Fields): Fields {
+  return snake === undefined && port === undefined ? rest : { ...rest, socket: [snake, port] };
+}
+
+function splitSocket({ socket, ...rest }: Fields): Fields {
+  if (!Array.isArray(socket)) return rest;
+  const [snake, port] = socket as unknown[];
+  return { ...rest, snake, port };
 }

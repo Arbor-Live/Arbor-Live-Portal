@@ -233,6 +233,45 @@ describe("patch edits", () => {
     }
   });
 
+  it("runs a stereo write-in mono on the socket picked when its neighbour is in use", () => {
+    const full = [
+      band(
+        "Choir",
+        "headliner",
+        Array.from({ length: 15 }, (_, i) =>
+          input({ id: `m${i}`, channel: i + 1, source: `Vox ${i + 1}`, sourceKey: "vox.bgv" }),
+        ),
+      ),
+    ];
+    for (const secondSnake of [false, true]) {
+      const start: PatchPlan = { ...DEFAULT_PATCH_PLAN, secondSnake };
+      const before = allocateEventPatch(full, start);
+      const plan = applyPatchEdit(
+        start,
+        {
+          type: "addCustom",
+          input: { id: "lap", name: "Laptop", sourceKey: "pb", stereo: true },
+          at: { snake: "A", port: 16 },
+        },
+        before,
+      );
+      const after = allocateEventPatch(full, plan);
+      expect(portForRow(after, "custom:lap")).toMatchObject({ snake: "A", port: 16, stereo: false });
+      for (const port of before.ports.filter((p) => p.used && p.strip !== null)) {
+        expect(portForRow(after, port.rowKey)).toMatchObject({ snake: port.snake, port: port.port });
+      }
+    }
+  });
+
+  it("starts a stereo write-in on the odd socket when the pair is free", () => {
+    const plan = edit(DEFAULT_PATCH_PLAN, {
+      type: "addCustom",
+      input: { id: "lap", name: "Laptop", sourceKey: "pb", stereo: true },
+      at: { snake: "A", port: 16 },
+    });
+    expect(live(plan, "custom:lap")).toMatchObject({ port: 15, stereo: true });
+  });
+
   it("limits a write-in to the sets that use it", () => {
     const plan = edit(DEFAULT_PATCH_PLAN, {
       type: "addCustom",
