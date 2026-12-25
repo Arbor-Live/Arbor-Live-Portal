@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useAppDialog } from "@/components/ui/app-dialog";
+import { Term } from "@/components/events/show-file-studio/learn-mode";
 
 /**
  * The night at a glance, shown when no channel is picked: stage boxes, scene
@@ -42,7 +43,9 @@ export function NightPanel({
     <div className="space-y-4" data-testid="night-panel">
       <div className="divide-y border bg-card">
         <div className="space-y-2 p-4">
-          <p className="text-sm font-medium">Stage boxes</p>
+          <p className="text-sm font-medium">
+            <Term id="stageBox">Stage boxes</Term>
+          </p>
           <ToggleGroup
             type="single"
             variant="outline"
@@ -70,7 +73,9 @@ export function NightPanel({
           </p>
         </div>
         <div className="space-y-2 p-4">
-          <p className="text-sm font-medium">Scene recall</p>
+          <p className="text-sm font-medium">
+            <Term id="sceneScoping">Scene recall</Term>
+          </p>
           <ToggleGroup
             type="single"
             variant="outline"
@@ -157,7 +162,7 @@ export function NightPanel({
         <div className="border bg-card">
           <p className="flex items-center gap-2 border-b px-4 py-2.5 text-sm font-medium">
             <HeadphonesIcon className="size-4 text-muted-foreground" aria-hidden />
-            Monitors
+            <Term id="monitorMix">Monitors</Term>
           </p>
           <ul className="divide-y text-sm">
             {allocation.monitors.map((monitor) => (

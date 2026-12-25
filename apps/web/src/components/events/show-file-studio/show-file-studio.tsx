@@ -46,6 +46,8 @@ import { DeskImportDialog, type DeskFileText } from "@/components/events/show-fi
 import { FxRackView } from "@/components/events/show-file-studio/fx-rack-view";
 import { NightPanel } from "@/components/events/show-file-studio/night-panel";
 import { FaderSetupView } from "@/components/events/show-file-studio/fader-setup-view";
+import { LearnModeToggle, Term } from "@/components/events/show-file-studio/learn-mode";
+import { SignalFlowView } from "@/components/events/show-file-studio/signal-flow-view";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
 import { StartingFileCard } from "@/components/events/show-file-studio/starting-file-card";
 import {
@@ -80,7 +82,7 @@ export function ShowFileStudio({
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [scene, setScene] = useState<string | null>(null);
-  const [view, setView] = useState<"faceplate" | "list" | "layers" | "fx">("faceplate");
+  const [view, setView] = useState<"faceplate" | "list" | "layers" | "fx" | "flow">("faceplate");
   const [writeIn, setWriteIn] = useState<{ open: boolean; target: WriteInTarget }>({
     open: false,
     target: null,
@@ -221,6 +223,7 @@ export function ShowFileStudio({
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          <LearnModeToggle />
           <ShortcutsHelp />
           {canEdit ? (
             <Button
@@ -289,6 +292,7 @@ export function ShowFileStudio({
               <ToggleGroupItem value="list">Channels</ToggleGroupItem>
               <ToggleGroupItem value="layers">Faders</ToggleGroupItem>
               <ToggleGroupItem value="fx">FX</ToggleGroupItem>
+              <ToggleGroupItem value="flow">Signal flow</ToggleGroupItem>
             </ToggleGroup>
           </div>
 
@@ -305,6 +309,8 @@ export function ShowFileStudio({
               onAddAt={(snake, port) => setWriteIn({ open: true, target: { snake, port } })}
               canEdit={canEdit}
             />
+          ) : view === "flow" ? (
+            <SignalFlowView allocation={allocation} plan={plan} selectedKey={selectedKey} onSelect={setSelectedKey} />
           ) : view === "list" ? (
             <ChannelList
               allocation={allocation}
@@ -405,7 +411,7 @@ function SceneLegend() {
       </span>
       <span className="flex items-center gap-1">
         <span className="size-2 border border-status-amber-500/50 bg-status-amber-500/15" />
-        Swap on stage
+        <Term id="changeover">Swap on stage</Term>
       </span>
       <span className="line-through">Muted this set</span>
     </div>

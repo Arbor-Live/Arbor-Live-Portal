@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Term } from "@/components/events/show-file-studio/learn-mode";
 
 const FADERS = 24;
 const USB_FADER = 12;
@@ -215,7 +216,7 @@ export function FaderSetupView({
       {[0, 1].map((page) => (
         <div key={page} className="border bg-card">
           <p className="border-b px-3 py-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-            USER1 · page {page + 1} · faders {page * 12 + 1}–{page * 12 + 12}
+            <Term id="userLayer">USER1</Term> · page {page + 1} · faders {page * 12 + 1}–{page * 12 + 12}
           </p>
           <div className="grid grid-cols-6 gap-px bg-border sm:grid-cols-12">
             {Array.from({ length: 12 }, (_, i) => {
@@ -292,7 +293,7 @@ export function FaderSetupView({
       {offFader.length > 0 ? (
         <div className="border border-dashed px-4 py-3 text-sm" data-testid="faders-off">
           <p className="mb-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Not on a fader of their own · {offFader.length}
+            Not on a fader of their own · {offFader.length} · <Term id="dca">what&apos;s a DCA?</Term>
           </p>
           <ul className="space-y-0.5 text-xs text-muted-foreground">
             {offFader.map(({ port, via }) => (

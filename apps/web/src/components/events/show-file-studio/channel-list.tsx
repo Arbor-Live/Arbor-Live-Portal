@@ -11,6 +11,7 @@ import {
 } from "@arbor/show-file";
 import { Button } from "@/components/ui/button";
 import { NameInput } from "@/components/events/show-file-studio/channel-inspector";
+import { Term } from "@/components/events/show-file-studio/learn-mode";
 import { cn } from "@/lib/utils";
 
 /**
@@ -42,11 +43,19 @@ export function ChannelList({
     <div className="space-y-3" data-testid="channel-list">
       <div className="border bg-card">
         <div className="hidden grid-cols-[3rem_4.5rem_minmax(0,1fr)_7rem_6rem] gap-3 border-b px-3 py-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase md:grid">
-          <span>Ch</span>
-          <span>Socket</span>
+          <span>
+            <Term id="channelStrip">Ch</Term>
+          </span>
+          <span>
+            <Term id="socket">Socket</Term>
+          </span>
           <span>Desk name</span>
-          <span>DCA</span>
-          <span className="text-right">Sets</span>
+          <span>
+            <Term id="dca">DCA</Term>
+          </span>
+          <span className="text-right">
+            <Term id="scene">Sets</Term>
+          </span>
         </div>
         <ul className="divide-y">
           {channels.map((port) => {
