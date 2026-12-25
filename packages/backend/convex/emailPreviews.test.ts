@@ -7,6 +7,7 @@ import type { MutationCtx } from "./_generated/server";
 import { EMAIL_FROM } from "./email/constants";
 import { renderEmailHtml } from "./email/templates";
 import { seedInvoice, seedRequest } from "./test/bookingSeeds.helpers";
+import { withExpected } from "./test/replyExpected.helpers";
 import {
   addMembership,
   asUser,
@@ -314,8 +315,11 @@ const COMPOSERS: Record<string, Composer> = {
     };
     return {
       source: { kind: "booking_reply", ...reply },
-      send: () =>
-        staff.mutation(api.emailThreads.sendReply, { ...reply, body: MESSAGE, clientRequestId: "attempt-1" }),
+      send: async () =>
+        await staff.mutation(
+          api.emailThreads.sendReply,
+          await withExpected(t, { ...reply, body: MESSAGE, clientRequestId: "attempt-1" }),
+        ),
     };
   },
 };

@@ -557,10 +557,10 @@ describe("emailThreads.sendReply", () => {
       for (const line of lines) await ctx.db.delete(line._id);
     });
     expect(await canAttach()).toBe(false);
-    await expect(staff.mutation(api.emailThreads.sendReply, { ...reply, attachQuote: true })).rejects.toThrow(
+    await expect(staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: true }))).rejects.toThrow(
       /QUOTE_NO_LINES/,
     );
-    await staff.mutation(api.emailThreads.sendReply, { ...reply, attachQuote: false });
+    await staff.mutation(api.emailThreads.sendReply, await withExpected(t, { ...reply, attachQuote: false }));
     const queued = await t.run(async (ctx) => ctx.db.query("emailNotifications").collect());
     expect(queued.filter((n) => n.template === "booking_reply")).toHaveLength(1);
   });
