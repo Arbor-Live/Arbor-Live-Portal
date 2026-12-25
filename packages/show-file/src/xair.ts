@@ -25,6 +25,8 @@ import type { ConsoleScene } from "./x32";
 const MAX_CH = 16;
 const BUSES = 6;
 const FX_SENDS = 4;
+/** Aux buses before the FX sends in a channel's `/mix/NN` sends (FX n is NN = 6 + n). */
+export const XAIR_AUX_BUSES = BUSES;
 const DCAS = 4;
 const MUTE_GROUPS = 4;
 

@@ -58,6 +58,18 @@ const DESK: Record<MsDesk, { template: MsSceneData; inputs: number }> = {
   x32: { template: MS_X32, inputs: 32 },
 };
 
+/**
+ * The FX block every scene carries, slot by slot, as Mixing Station's offline
+ * baseline has it. `buildMixingStationScene` rewrites input channels only, so
+ * this is exactly what lands in the file (tested); the FX rack reads it here.
+ */
+export function mixingStationFx(desk: MsDesk): Array<{ name: string }> {
+  const fx = (DESK[desk].template as { fx?: Array<{ fxName?: unknown }> }).fx ?? [];
+  return fx.map((entry) => ({
+    name: typeof entry.fxName === "string" ? entry.fxName : "",
+  }));
+}
+
 /** Mixing Station’s channel type for an input strip. */
 const INPUT_TYPE = 0;
 /** Mixing Station writes a pulled-down fader as −90 dB. */

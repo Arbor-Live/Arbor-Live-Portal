@@ -10,10 +10,10 @@ import {
   USB_MUSIC_SOURCE,
   aes50PortFor,
 } from "./slots";
-import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_DCA_STYLE } from "./groups";
+import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_BUSES, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { inUse, planVocalFx } from "./fx-plan";
+import { inUse, isVocalPort, planVocalFx } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
@@ -166,6 +166,7 @@ function applyAllocation(
     // it does not, so a channel never inherits a stale FX-return's processing.
     applyProcessing(strip, port.family);
     applyMonitorSends(strip, allocation);
+    applyReverbSends(strip, port);
   }
 
   // Blank every strip the patch does not own: the right half of a stereo pair
@@ -444,6 +445,27 @@ function applyMonitorSends(
 }
 
 /**
+ * Which channels have their reverb send switched on: vocals into the vocal
+ * reverb (bus 13), kick, snare and toms into the plate (bus 14) — what the
+ * blueprint has on its own vocal and drum strips. Written per instrument, so
+ * the sends follow the patch rather than whatever lands on strips 1–4. Levels
+ * always start at −∞: the engineer brings the effect up.
+ */
+function applyReverbSends(strip: Record<string, unknown>, port: PortAssignment): void {
+  const sends = strip.send as Record<string, Record<string, unknown>> | undefined;
+  if (!sends) return;
+  const [vocalReverb, plate] = VOCAL_FX_BUSES;
+  const isDrum = port.family === "kick" || port.family === "snare" || port.family === "tom";
+  for (const [bus, on] of [
+    [vocalReverb, isVocalPort(port)],
+    [plate, isDrum],
+  ] as const) {
+    const send = sends[String(bus)];
+    if (send) sends[String(bus)] = { ...send, on, lvl: -144 };
+  }
+}
+
+/**
  * Buses carry blueprint return routing: the template's named "Vox Rvrb" and
  * "Plate Rvrb" feed the loaded reverb engines, so their inserts stay. A bus the
  * template left unnamed is not part of that routing, and an insert sitting on it
@@ -465,8 +487,9 @@ function clearStrayBusInserts(snap: WingSnap): void {
 
 /**
  * Put the vocal effects on the vocals: PCORR on the pre insert, DE-S2 on the
- * post insert. The template's own FX engines decide how many of each are
- * available — we just find them and assign.
+ * post insert, each unless the crew switched it off for that vocal
+ * (`PortAssignment.vocalFx`). The template's own FX engines decide how many of
+ * each are available — we just find them and assign.
  *
  * The template left PCORR on channels 1–4, so every owned channel's inserts are
  * cleared first and re-added to vocals only.
@@ -499,17 +522,14 @@ function applyVocalFx(
     .map((engine) => (reserved.has(engine.slot) ? inUse(engine) : engine))
     .sort((a, b) => a.slot - b.slot);
 
-  const vocals = allocation.ports
-    .filter(
-      (port) =>
-        port.used &&
-        port.strip !== null &&
-        (port.groupId === "vocals" || port.family === "vox"),
-    )
-    .map((port) => ({
-      strip: port.strip!,
-      isLead: port.label.toLowerCase().includes("lead"),
-    }));
+  // The crew can switch either effect off per vocal in the FX view; that vocal
+  // then takes no engine of that model, and an engine nobody takes is blanked.
+  const vocals = allocation.ports.filter(isVocalPort).map((port) => ({
+    strip: port.strip!,
+    isLead: port.label.toLowerCase().includes("lead"),
+    pitchCorrection: port.vocalFx?.pitchCorrection ?? true,
+    deEsser: port.vocalFx?.deEsser ?? true,
+  }));
 
   const { assignments, additions } = planVocalFx(vocals, engines);
 

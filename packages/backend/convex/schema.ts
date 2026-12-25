@@ -306,6 +306,13 @@ export const customInputValue = v.object({
   bands: v.optional(v.array(v.string())),
 });
 
+/** One vocal row's FX switches (`@arbor/show-file` `VocalFxSetting`); unset means on. */
+export const vocalFxSettingValue = v.object({
+  key: v.string(),
+  pitchCorrection: v.optional(v.boolean()),
+  deEsser: v.optional(v.boolean()),
+});
+
 /**
  * Wing show-file patch plan for one event: whether the second snake is out
  * tonight, whether band scenes scope to changes, and the crew's hand edits
@@ -332,6 +339,12 @@ export const patchPlanValue = v.object({
     v.object({
       rows: v.optional(v.array(patchRowEditValue)),
       custom: v.optional(v.array(customInputValue)),
+    }),
+  ),
+  /** The crew's FX choices (`@arbor/show-file` `PatchFx`): per vocal, which effects are off. */
+  fx: v.optional(
+    v.object({
+      vocals: v.optional(v.array(vocalFxSettingValue)),
     }),
   ),
 });

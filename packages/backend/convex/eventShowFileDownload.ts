@@ -56,6 +56,35 @@ async function startingTemplate(
   return { template: loadStartingBlueprint(check.snap), warnings: [] };
 }
 
+/** One FX slot in the generated file (`@arbor/show-file` `FxRackSlot`). */
+const fxRackSlotValidator = v.object({
+  slot: v.number(),
+  model: v.union(v.string(), v.null()),
+  name: v.string(),
+  purpose: v.string(),
+  state: v.union(v.literal("active"), v.literal("loaded"), v.literal("free"), v.literal("desk")),
+  detail: v.union(v.string(), v.null()),
+  feeds: v.array(v.string()),
+  feedNote: v.union(v.string(), v.null()),
+  returns: v.union(v.string(), v.null()),
+  premium: v.union(v.boolean(), v.null()),
+});
+
+/** The desk's FX rack as the night file holds it (`@arbor/show-file` `FxRack`). */
+const fxRackValidator = v.object({
+  target: v.union(
+    v.literal("wing"),
+    v.literal("x32"),
+    v.literal("x32-ms"),
+    v.literal("xair"),
+    v.literal("xair-ms"),
+  ),
+  desk: v.union(v.literal("wing"), v.literal("x32"), v.literal("xair")),
+  summary: v.string(),
+  slots: v.array(fxRackSlotValidator),
+  notes: v.array(v.string()),
+});
+
 /** Riders with inputs, in show order, as the show-file builders consume them. */
 function bandsFromRows(rows: EventRiderRow[]): ShowBandInput[] {
   const bands: ShowBandInput[] = [];
@@ -138,7 +167,8 @@ export const downloadByEventId = action({
 
 /**
  * The same build as the download, without the archive: warnings plus a
- * channel-by-channel view, so the crew can read the report before downloading.
+ * channel-by-channel view and the FX rack, so the crew can read the report
+ * before downloading.
  */
 export const previewByEventId = action({
   args: {
@@ -156,6 +186,8 @@ export const previewByEventId = action({
     warnings: v.array(v.string()),
     scenes: v.array(v.string()),
     preview: v.array(previewRowValidator),
+    /** Every FX slot the night file holds, explained (the Studio's FX view). */
+    fxRack: fxRackValidator,
   }),
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
@@ -191,6 +223,7 @@ export const previewByEventId = action({
       warnings: [...starting.warnings, ...result.warnings],
       scenes: result.sceneNames,
       preview: result.preview,
+      fxRack: result.fxRack,
     };
   },
 });

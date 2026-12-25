@@ -10,6 +10,8 @@ import type {
   PatchRowEdit,
   PortAssignment,
   SnakeId,
+  VocalFxChoice,
+  VocalFxSetting,
 } from "./types";
 
 /**
@@ -38,10 +40,25 @@ export type PatchEditOp =
   | { type: "updateCustom"; id: string; patch: Partial<Omit<CustomInput, "id">> }
   | { type: "setSecondSnake"; on: boolean }
   | { type: "setScopeScenes"; on: boolean }
+  /**
+   * Switch one effect of a vocal's chain on or off (WING: pitch correction on
+   * the pre insert, de-esser on the post insert). Off frees the engine when no
+   * other vocal uses it.
+   */
+  | { type: "setVocalFx"; key: string; effect: VocalFxEffect; on: boolean }
   /** Forget socket pins so the bill packs itself again. */
   | { type: "repack" }
   /** Back to exactly what the riders generate. */
   | { type: "resetAll" };
+
+/** One switchable effect of the vocal chain. */
+export type VocalFxEffect = keyof VocalFxChoice;
+
+/** What each vocal effect is called on screen and in the undo history. */
+export const VOCAL_FX_LABEL: Record<VocalFxEffect, string> = {
+  pitchCorrection: "pitch correction",
+  deEsser: "de-esser",
+};
 
 const CUSTOM_PREFIX = "custom:";
 
@@ -88,6 +105,8 @@ export function applyPatchEdit(
     }
     case "setScopeScenes":
       return finish({ ...plan, scopeScenes: op.on }, edits);
+    case "setVocalFx":
+      return finish(withVocalFx(plan, op), edits);
     case "repack":
       return finish(plan, { ...edits, rows: edits.rows.map(unpin) });
     case "resetAll":
@@ -288,6 +307,30 @@ function sanitizeCustom(input: CustomInput): CustomInput {
   };
 }
 
+/**
+ * Record one vocal effect switch. Only a switch away from the default (on) is
+ * kept, so turning an effect back on removes the entry and an untouched plan
+ * stores no `fx` at all.
+ */
+function withVocalFx(
+  plan: PatchPlan,
+  op: Extract<PatchEditOp, { type: "setVocalFx" }>,
+): PatchPlan {
+  const vocals = [...(plan.fx?.vocals ?? [])];
+  const index = vocals.findIndex((entry) => entry.key === op.key);
+  const current: VocalFxSetting = index === -1 ? { key: op.key } : vocals[index]!;
+  const next: VocalFxSetting = { ...current, [op.effect]: op.on ? undefined : false };
+  const kept = Object.fromEntries(
+    Object.entries(next).filter(([, value]) => value !== undefined),
+  ) as VocalFxSetting;
+  if (index === -1) vocals.push(kept);
+  else vocals[index] = kept;
+  const remaining = vocals.filter((entry) => Object.keys(entry).length > 1);
+  const { fx: _fx, ...rest } = plan;
+  if (remaining.length === 0) return rest;
+  return { ...rest, fx: { ...plan.fx, vocals: remaining } };
+}
+
 /** Drop empty row edits (only a key left) so the stored plan stays small. */
 function finish(plan: PatchPlan, edits: Required<PatchEdits>): PatchPlan {
   const rows = edits.rows
@@ -372,6 +415,8 @@ export function describePatchEdit(op: PatchEditOp, allocation?: EventPatchAlloca
       return op.on ? "Run the second snake" : "One snake only";
     case "setScopeScenes":
       return op.on ? "Scope band scenes" : "Full recall on every scene";
+    case "setVocalFx":
+      return `${name(op.key)}: ${VOCAL_FX_LABEL[op.effect]} ${op.on ? "on" : "off"}`;
     case "repack":
       return "Re-pack the patch automatically";
     case "resetAll":

@@ -468,6 +468,49 @@ generated package, recall `Default`, gain the kit, then step the band scenes and
 check drum gain and EQ do not move. The top-level `updated` field Wing-Edit adds
 on save is cosmetic; we do not write it.
 
+## FX rack
+
+The Studio's **FX** view (next to Stage box / Channels / Faders) lists every
+effect slot the downloaded file holds on the desk picked in the toolbar: the
+engine, a plain name ("Vocal reverb (hall)"), one sentence on what it does,
+what feeds it and where it comes back. Free slots are shown as free.
+
+The rack is read off the real build, never guessed: `previewByEventId` runs
+the same `buildShowPackage` as the download and returns `fxRack`
+(`packages/show-file/src/fx-rack.ts`). The WING rack reads the built night
+snap (engines, channel/bus inserts, channel sends, bus mains and DCA tags);
+the X32 / X Air racks parse the night `.scn`; the Mixing Station racks read
+the baseline FX block each `.msz` carries. When a writer changes, the rack
+follows.
+
+| Desk | What the file writes | Controls |
+|---|---|---|
+| WING | Reverbs from the blueprint on FX1 (VSS3, "Medium Vocal Hall") and FX2 (PLATE), returned on bus 13 "Vox Rvrb" / 14 "Plate Rvrb" under the Vox FX DCA; PCORR on each vocal's pre insert, DE-S2 on its post insert; every other engine blanked to `NONE`. | Per vocal: **pitch correction** and **de-esser** on/off (default on). |
+| X32 / M32 (`.scn`) | No FX at all. The desk keeps whatever it has loaded. | None (read-only). |
+| X Air / XR18 (`.scn`) | FX1–4 = VRM, HALL, MODD, DIMC (`FX_DEFAULTS`), each fed by its FX send (channel `/mix/07–10`, all off at −∞) and back on FX return 1–4 at 0 dB into LR. Every scene writes the same rack. | None (read-only). |
+| Mixing Station | Nothing set by Arbor; each scene carries Mixing Station's offline baseline FX (XR18: Hall Reverb ×4; X32: Hall Reverb ×4 + Dual GEQ ×4). | None (read-only). |
+
+**Vocal switches.** Stored as `PatchPlan.fx.vocals` (`{ key, pitchCorrection?,
+deEsser? }`, only the switches turned off are kept) and applied with the
+`setVocalFx` edit op, one undo step each. The allocator copies the choice onto
+each live vocal row (`PortAssignment.vocalFx`); `planVocalFx` gives a vocal
+with an effect off no engine of that model, so the snap writes no insert and
+`clearUnusedFx` blanks an engine nobody uses (turn pitch correction off on
+every vocal and no PCORR is left in the file). Band scenes carry the same
+chain. Only the WING writes the chain; on other desks the switches are kept for
+when you build for the WING. Reset all keeps them, like the snake choice.
+
+**Held back** (shown read-only, follow-ups): choosing the WING reverb
+character, picking X32 / XR18 effects per slot, and Mixing Station FX. None
+of those formats is backed by a writer or a console save in this repo yet,
+and a wrong FX block can make a desk reject a scene.
+
+Reverb sends are written per instrument (`applyReverbSends`): vocals have
+their send to bus 13 switched on, kick, snare and toms theirs to bus 14, and
+everything else is off. That is what the blueprint had on its own vocal and drum
+strips; it now follows the patch when an input moves. Every level starts at −∞.
+Effects a house file runs on the mains, a matrix or a wedge show as in use.
+
 ## Tests
 
 ```bash

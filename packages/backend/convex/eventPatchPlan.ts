@@ -54,6 +54,8 @@ export const set = mutation({
 /** Two boxes hold 32 sockets; anything far past that is a runaway client. */
 const MAX_ROW_EDITS = 200;
 const MAX_CUSTOM_INPUTS = 48;
+/** One entry per vocal row; a night never has anywhere near this many. */
+const MAX_VOCAL_FX = 64;
 const MAX_NAME = 64;
 
 function assertPlanBounds(plan: Infer<typeof patchPlanValue>): void {
@@ -65,6 +67,11 @@ function assertPlanBounds(plan: Infer<typeof patchPlanValue>): void {
     if (edit.key.length > 200 || (edit.name?.length ?? 0) > MAX_NAME) {
       throw new Error("Patch edit is too long.");
     }
+  }
+  const vocalFx = plan.fx?.vocals ?? [];
+  if (vocalFx.length > MAX_VOCAL_FX) throw new Error("Too many vocal FX settings.");
+  for (const entry of vocalFx) {
+    if (entry.key.length > 200) throw new Error("Vocal FX setting is too long.");
   }
   for (const input of custom) {
     if (input.id.length > 64 || input.name.length > MAX_NAME || (input.bands?.length ?? 0) > 50) {
