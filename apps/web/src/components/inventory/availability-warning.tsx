@@ -24,12 +24,24 @@ export type Shortage = FunctionReturnType<typeof api.inventoryAvailability.check
  * than owned minus what other events already claim. Only a warning; nothing
  * here stops a save or an approval.
  */
-export function useShortages(window: Window | null, lines: AvailabilityLine[]): Shortage[] {
+export function useShortages(
+  window: Window | null,
+  lines: AvailabilityLine[],
+): { shortages: Shortage[]; truncated: boolean } {
   const result = useQuery(
     api.inventoryAvailability.check,
     window && lines.length > 0 ? { ...window, lines } : "skip",
   );
-  return result?.shortages ?? [];
+  return { shortages: result?.shortages ?? [], truncated: result?.truncated ?? false };
+}
+
+/** The check stopped reading events at its cap, so a clean result may be wrong. */
+export function AvailabilityIncomplete() {
+  return (
+    <p className="text-xs text-status-amber-700 dark:text-status-amber-200" data-testid="availability-incomplete">
+      Availability may be incomplete for these dates.
+    </p>
+  );
 }
 
 /** "8 needed · 6 free on these dates", then the events holding the rest. */

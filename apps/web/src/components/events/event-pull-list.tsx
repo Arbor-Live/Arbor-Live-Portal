@@ -16,7 +16,7 @@ import {
   type InventoryPackageOption,
   type InventoryTypeOption,
 } from "@/components/inventory/inventory-search-select";
-import { LineAvailability, useShortages } from "@/components/inventory/availability-warning";
+import { AvailabilityIncomplete, LineAvailability, useShortages } from "@/components/inventory/availability-warning";
 import { DamageReportWizard } from "@/components/inventory/damage-report-wizard";
 import { RentalFulfillmentSheet } from "@/components/events/rental-fulfillment-sheet";
 import { useConvexForm } from "@/hooks/use-convex-form";
@@ -204,7 +204,7 @@ export function EventPullList({
       })),
     [items],
   );
-  const shortages = useShortages(eventId ? { eventId } : null, availabilityLines);
+  const { shortages, truncated: availabilityTruncated } = useShortages(eventId ? { eventId } : null, availabilityLines);
 
   const totalPieces = useMemo(
     () => items.reduce((sum, item) => sum + item.quantityRequired, 0),
@@ -477,6 +477,7 @@ export function EventPullList({
         </div>
       </div>
 
+      {availabilityTruncated ? <AvailabilityIncomplete /> : null}
       {items.length === 0 ? (
         <div className="rounded-lg border border-dashed px-6 py-10 text-center">
           <p className="text-sm text-muted-foreground">

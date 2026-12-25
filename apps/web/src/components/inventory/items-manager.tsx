@@ -93,10 +93,8 @@ export function ItemsManager() {
     { search: search || undefined, ...activeFilters(filters) },
     { initialNumItems: 100 },
   );
-  const outOnRows = useQuery(api.inventoryItems.outOnRentalFor, {
-    ids: items.slice(0, 500).map((item) => item._id),
-  });
-  const outOnById = useMemo(() => new Map((outOnRows ?? []).map((row) => [row.itemId, row])), [outOnRows]);
+  const outList = useQuery(api.inventoryItems.listOut, {});
+  const outOnById = useMemo(() => new Map((outList?.rows ?? []).map((row) => [row.itemId, row])), [outList]);
   const itemSummaries = useQuery(api.inventoryItems.listSummaries, {});
   const types = useQuery(api.inventoryTypes.listOptions, {});
   const locations = useQuery(api.storageLocations.list, {});
@@ -310,6 +308,11 @@ export function ItemsManager() {
               </>
             ) : null}
           </ListSummary>
+          {outList?.truncated ? (
+            <p className="text-xs text-status-amber-700 dark:text-status-amber-200" data-testid="items-out-truncated">
+              Some gear that&apos;s out on a rental may not show as out.
+            </p>
+          ) : null}
 
           {selectedIds.length ? (
             <div
@@ -453,6 +456,11 @@ export function ItemsManager() {
                           .filter(Boolean)
                           .join(" · ")}
                       />
+                      {lifecycle !== "retired" && outOnById.has(item._id) ? (
+                        <RowFlag tone="sky" className="md:hidden">
+                          Out on {outOnById.get(item._id)!.eventTitle}
+                        </RowFlag>
+                      ) : null}
                       {lifecycle !== "active" ? (
                         <RowFlag tone={lifecycle === "in_repair" ? "amber" : "neutral"}>
                           {lifecycleSummary(lifecycle, item.retirement?.reason)}

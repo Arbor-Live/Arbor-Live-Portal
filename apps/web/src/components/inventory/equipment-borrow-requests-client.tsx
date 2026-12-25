@@ -28,7 +28,7 @@ import {
 import { ListRow } from "@/components/list-row";
 import { PageHeader, PageTabs, StatusPill, type Tone } from "@/components/page-header";
 import { BorrowCourtesyDialog } from "@/components/inventory/borrow-courtesy-dialog";
-import { AvailabilityWarning, useShortages } from "@/components/inventory/availability-warning";
+import { AvailabilityIncomplete, AvailabilityWarning, useShortages } from "@/components/inventory/availability-warning";
 import { EquipmentBorrowRequestForm } from "@/components/inventory/equipment-borrow-request-form";
 import { useSessionShell } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
@@ -143,8 +143,13 @@ function equipmentSummary(lines: BorrowLine[]) {
   return lines.map((line) => `${line.quantity}× ${line.label}`).join(", ");
 }
 
+/** When the gear is due back: the rental's own end if staff moved it, else the requested one. */
+function returnDue(request: BorrowRequest) {
+  return request.returnDueAt ?? request.endAt;
+}
+
 function whenBucket(request: BorrowRequest, nowMs: number) {
-  if (request.endAt < nowMs) return "past";
+  if (returnDue(request) < nowMs) return "past";
   if (request.startAt > nowMs) return "upcoming";
   return "now";
 }
@@ -679,7 +684,7 @@ function RequestList({
                     {formatDate(request.startAt)}
                   </RowCell>
                   <RowCell className="w-28" hideBelow="md">
-                    {formatDate(request.endAt)}
+                    {formatDate(returnDue(request))}
                   </RowCell>
                   <StatusPill
                     tone={STAGE_TONES[borrowStage(request, nowMs)]}
@@ -719,7 +724,7 @@ function RequestSheetBody({
   const [busy, setBusy] = useState<"approve" | "reject" | "cancel" | null>(null);
   const pendingReview = request.status === "submitted";
   const reviewable = canReview && pendingReview;
-  const shortages = useShortages(
+  const { shortages, truncated: availabilityTruncated } = useShortages(
     reviewable ? { startAt: request.startAt, endAt: request.endAt } : null,
     request.lines.map((line) => ({
       lineKind: line.lineKind,
@@ -751,7 +756,10 @@ function RequestSheetBody({
 
       <SheetSection title="Loan">
         <SheetFields>
-          <SheetField label="Pickup to return">{formatDateTimeRange(request.startAt, request.endAt)}</SheetField>
+          <SheetField label="Pickup to return">{formatDateTimeRange(request.startAt, returnDue(request))}</SheetField>
+          {returnDue(request) !== request.endAt ? (
+            <SheetField label="Requested return">{formatDateTime(request.endAt)} (staff moved it)</SheetField>
+          ) : null}
           {request.venueName ? <SheetField label="Venue">{request.venueName}</SheetField> : null}
           {request.usedOffCampus !== undefined ? (
             <SheetField label="Off campus">{request.usedOffCampus ? "Yes" : "No"}</SheetField>
@@ -779,6 +787,7 @@ function RequestSheetBody({
             ))}
           </ul>
         )}
+        {availabilityTruncated ? <AvailabilityIncomplete /> : null}
         {shortages.length > 0 ? (
           <div className="mt-2 space-y-1" data-testid="borrow-request-availability">
             {shortages.map((shortage) => (

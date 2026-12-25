@@ -1047,7 +1047,10 @@ Update `YEARS` there when the Registrar publishes new dates.
   what's recorded and warn rather than block.
   - A unit is **out on a rental** once a Dry Rental / Rental with Crew delivery
     that scanned it is completed and its return isn't processed
-    (`lib/rentalOut.ts`; the delivery that completed last decides). The item
+    (`lib/rentalOut.ts`; the delivery that completed last decides). A unit
+    packed inside a case that is out is out with it, and retired units are
+    never out. One staff-only query lists every unit out, with a read budget
+    written in that file; past its caps it says the list may be incomplete. The item
     panel says "Out on <event> since <date>" instead of its shelf location, the
     items list has an **Out** filter, and Crewed Events never mark gear out.
   - `inventoryAvailability.check` compares what lines ask for with owned

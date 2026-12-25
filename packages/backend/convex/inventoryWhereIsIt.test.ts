@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { windowsOverlap } from "./lib/inventoryAvailability";
-import { pickOutUnit } from "./lib/rentalOut";
+import { OUT_CAP_UNRETURNED, pickOutUnit } from "./lib/rentalOut";
 import {
   addMembership,
   asUser,
@@ -408,8 +408,12 @@ describe("out on a rental", () => {
       out: { operator: "is", values: ["out"] },
     });
     expect(page.page.map((row) => row._id)).toEqual([out]);
-    const outRows = await asUser(t, staff).query(api.inventoryItems.outOnRentalFor, { ids: [out!, shelved!] });
-    expect(outRows).toEqual([{ itemId: out, eventId, eventTitle: "Spring formal rental", since: BASE - HOUR }]);
+    const outRows = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(outRows).toEqual({
+      rows: [{ itemId: out, eventId, eventTitle: "Spring formal rental", since: BASE - HOUR }],
+      truncated: false,
+    });
+    expect(shelved).toBeDefined();
     const inList = await asUser(t, staff).query(api.inventoryItems.list, {
       paginationOpts: { numItems: 50, cursor: null },
       out: { operator: "is", values: ["in"] },
@@ -489,8 +493,8 @@ describe("out on a rental, overlapping packing sessions", () => {
 
     const detail = await asUser(t, staff).query(api.inventoryItems.get, { id: item! });
     expect(detail?.outOnRental).toMatchObject({ eventId: eventA, eventTitle: "Rental A" });
-    const rows = await asUser(t, staff).query(api.inventoryItems.outOnRentalFor, { ids: [item!] });
-    expect(rows.map((row) => row.itemId)).toEqual([item]);
+    const { rows } = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(rows.map((row) => [row.itemId, row.eventId])).toEqual([[item, eventA]]);
   });
 
   test("artists and anonymous viewers get no rental lookup", async () => {
@@ -498,8 +502,166 @@ describe("out on a rental, overlapping packing sessions", () => {
     const band = await bandMember(t);
     const typeId = await seedType(t, "SM58");
     const [item] = await seedUnits(t, typeId, 1);
-    expect(await asUser(t, band).query(api.inventoryItems.outOnRentalFor, { ids: [item!] })).toEqual([]);
-    expect(await t.query(api.inventoryItems.outOnRentalFor, { ids: [item!] })).toEqual([]);
+    const none = { rows: [], truncated: false };
+    expect(await asUser(t, band).query(api.inventoryItems.listOut, {})).toEqual(none);
+    expect(await t.query(api.inventoryItems.listOut, {})).toEqual(none);
+    expect(item).toBeDefined();
+  });
+});
+
+describe("out on a rental: cases, retired units, and long lists", () => {
+  async function seedOut(t: Test, itemId: Id<"inventoryItems">, title: string) {
+    const eventId = await seedEvent(t, { title, startAt: BASE, endAt: BASE + DAY, eventType: "Dry Rental" });
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      const fulfillmentId = await ctx.db.insert("eventRentalFulfillments", {
+        eventId,
+        direction: "outbound",
+        status: "completed",
+        startedAt: now,
+        completedAt: BASE - HOUR,
+      });
+      await ctx.db.insert("eventRentalUnits", {
+        eventId,
+        fulfillmentId,
+        inventoryItemId: itemId,
+        label: "case",
+        outboundStatus: "scanned",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    return eventId;
+  }
+
+  test("a unit packed in a case that is out is out with it, in the panel, the QR bar and the list", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "Case");
+    const [caseItem, inside, nested] = await seedUnits(t, typeId, 3);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(inside!, { containedInAssetId: caseItem });
+      await ctx.db.patch(nested!, { containedInAssetId: inside });
+    });
+    const eventId = await seedOut(t, caseItem!, "Gala rental");
+    const insideTag = await t.run(async (ctx) => (await ctx.db.get(inside!))!.assetId!);
+    const caseTag = await t.run(async (ctx) => (await ctx.db.get(caseItem!))!.assetId!);
+
+    const detail = await asUser(t, staff).query(api.inventoryItems.get, { id: nested! });
+    expect(detail?.outOnRental).toMatchObject({ eventId, eventTitle: "Gala rental", viaItemId: caseItem, viaLabel: caseTag });
+    const bar = await asUser(t, staff).query(api.inventoryItems.staffFinderContext, { assetId: insideTag });
+    expect(bar?.outOnRental).toMatchObject({ eventId, viaItemId: caseItem });
+    const { rows } = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(rows.map((row) => row.itemId).sort()).toEqual([caseItem, inside, nested].sort());
+    expect(rows.find((row) => row.itemId === nested)).toMatchObject({ viaItemId: caseItem });
+    const filtered = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(filtered.page.map((row) => row._id).sort()).toEqual([caseItem, inside, nested].sort());
+  });
+
+  test("a unit with its own rental keeps it, not its case's", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "Case");
+    const [caseItem, inside] = await seedUnits(t, typeId, 2);
+    await t.run(async (ctx) => ctx.db.patch(inside!, { containedInAssetId: caseItem }));
+    await seedOut(t, caseItem!, "Case rental");
+    const own = await seedOut(t, inside!, "Own rental");
+
+    const detail = await asUser(t, staff).query(api.inventoryItems.get, { id: inside! });
+    expect(detail?.outOnRental).toMatchObject({ eventId: own });
+    expect(detail?.outOnRental?.viaItemId).toBeUndefined();
+  });
+
+  test("a retired unit is never out, and the QR bar says it's retired", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "Mic");
+    const [gone, caseItem, insideGone] = await seedUnits(t, typeId, 3);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(gone!, {
+        lifecycle: "retired",
+        retirement: { reason: "lost", retiredAt: BASE, retiredByUserId: "u" },
+      });
+      await ctx.db.patch(insideGone!, {
+        containedInAssetId: caseItem,
+        lifecycle: "retired",
+        retirement: { reason: "lost", retiredAt: BASE, retiredByUserId: "u" },
+      });
+    });
+    await seedOut(t, gone!, "Old rental");
+    await seedOut(t, caseItem!, "Case rental");
+    const goneTag = await t.run(async (ctx) => (await ctx.db.get(gone!))!.assetId!);
+
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: gone! }))?.outOnRental).toBeNull();
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: insideGone! }))?.outOnRental).toBeNull();
+    const bar = await asUser(t, staff).query(api.inventoryItems.staffFinderContext, { assetId: goneTag });
+    expect(bar).toMatchObject({ lifecycle: "retired", outOnRental: null });
+    const { rows } = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(rows.map((row) => row.itemId)).toEqual([caseItem]);
+  });
+
+  test("a unit far down a long list is still marked out, and the filter finds it", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "Cable");
+    const now = Date.now();
+    const lastId = await t.run(async (ctx) => {
+      let id: Id<"inventoryItems"> | undefined;
+      for (let index = 0; index < 620; index += 1) {
+        id = await ctx.db.insert("inventoryItems", {
+          assetId: `CBL-${String(index).padStart(4, "0")}`,
+          typeId,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return id!;
+    });
+    await seedOut(t, lastId, "Late rental");
+
+    const { rows } = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(rows.map((row) => row.itemId)).toEqual([lastId]);
+    const filtered = await asUser(t, staff).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 100, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(filtered.page.map((row) => row._id)).toEqual([lastId]);
+  });
+
+  test("past the cap the answer says it may be incomplete, and the newest gear still shows", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const typeId = await seedType(t, "Cable");
+    const eventId = await seedEvent(t, { title: "Big rental", startAt: BASE, endAt: BASE + DAY, eventType: "Dry Rental" });
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      const fulfillmentId = await ctx.db.insert("eventRentalFulfillments", {
+        eventId,
+        direction: "outbound",
+        status: "completed",
+        startedAt: now,
+        completedAt: BASE - HOUR,
+      });
+      for (let index = 0; index < OUT_CAP_UNRETURNED + 1; index += 1) {
+        const itemId = await ctx.db.insert("inventoryItems", { assetId: `OUT-${index}`, typeId, createdAt: now, updatedAt: now });
+        await ctx.db.insert("eventRentalUnits", {
+          eventId,
+          fulfillmentId,
+          inventoryItemId: itemId,
+          label: "Cable",
+          outboundStatus: "scanned",
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    });
+
+    const result = await asUser(t, staff).query(api.inventoryItems.listOut, {});
+    expect(result.truncated).toBe(true);
+    expect(result.rows.length).toBe(OUT_CAP_UNRETURNED);
   });
 });
 

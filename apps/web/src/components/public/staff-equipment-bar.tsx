@@ -6,6 +6,7 @@ import { SignInIcon, WarningIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/convex-api";
 import { formatDate } from "@/lib/format";
+import { LIFECYCLE_LABELS } from "@/lib/inventory-lifecycle";
 
 /**
  * Extra actions on the public finder page for signed-in Arbor staff, who land
@@ -24,6 +25,11 @@ export function StaffEquipmentBar({ assetId }: { assetId: string }) {
           <p className="font-medium">
             {staff.typeName} · <span className="font-mono">{staff.assetId}</span>
           </p>
+          {staff.lifecycle !== "active" ? (
+            <p className="font-medium" data-testid="staff-equipment-lifecycle">
+              {LIFECYCLE_LABELS[staff.lifecycle]}
+            </p>
+          ) : null}
           {staff.outOnRental ? (
             <p data-testid="staff-equipment-out">
               Out on{" "}
@@ -31,6 +37,7 @@ export function StaffEquipmentBar({ assetId }: { assetId: string }) {
                 {staff.outOnRental.eventTitle}
               </Link>{" "}
               since {formatDate(staff.outOnRental.since)}
+              {staff.outOnRental.viaLabel ? ` (inside ${staff.outOnRental.viaLabel})` : null}
             </p>
           ) : null}
           <p className="text-muted-foreground" data-testid="staff-equipment-home">

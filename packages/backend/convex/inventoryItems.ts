@@ -12,7 +12,7 @@ import {
 } from "./lib/listFilters";
 import { assetIdLookupCandidates, canonicalizeAssetIdTag } from "./lib/assetScan";
 import { findItemByOldAssetId, resolveInventoryItemByScan } from "./lib/rentalFulfillment";
-import { listOutOnRental, resolveOutOnRental, type OutOnRental } from "./lib/rentalOut";
+import { listOutOnRental, resolveOutForItem, type OutOnRental } from "./lib/rentalOut";
 import { appError, withReportableErrors } from "./lib/errors";
 import {
   inventoryLifecycleValue,
@@ -222,7 +222,7 @@ export const list = query({
       ].some(isActiveFilter);
     // Rentals belong to staff; everyone else sees every unit as in.
     const outOn: ReadonlyMap<Id<"inventoryItems">, OutOnRental> =
-      isActiveFilter(args.out) && (await isArborInternalViewer(ctx)) ? await listOutOnRental(ctx) : new Map();
+      isActiveFilter(args.out) && (await isArborInternalViewer(ctx)) ? (await listOutOnRental(ctx)).out : new Map();
 
     if (hasInMemoryFilter) {
       const scanned = await ctx.db
@@ -813,7 +813,7 @@ export const get = query({
       listPreviousAssetIds(ctx, item._id),
       item.retirement?.replacementItemId ? ctx.db.get(item.retirement.replacementItemId) : null,
     ]);
-    const outOnRental = (await isArborInternalViewer(ctx)) ? await resolveOutOnRental(ctx, item._id) : null;
+    const outOnRental = (await isArborInternalViewer(ctx)) ? await resolveOutForItem(ctx, item) : null;
     return {
       ...row,
       lifecycle: lifecycleOf(item),
@@ -959,24 +959,18 @@ export const resolveByScan = query({
   },
 });
 
-const MAX_OUT_LOOKUP_IDS = 500;
-
 /**
- * Which of these units are out on a rental, for the items list rows (the list
- * query itself stays free of rental reads). Staff only; empty for everyone
- * else. Pass the ids on screen.
+ * Every unit out on a rental right now, and the units riding in a case that
+ * is, for the items list rows. One lookup however many rows are loaded.
+ * `truncated` when the oldest gear out may be missing. Staff only; empty for
+ * everyone else.
  */
-export const outOnRentalFor = query({
-  args: { ids: v.array(v.id("inventoryItems")) },
-  handler: async (ctx, args) => {
-    if (!(await isArborInternalViewer(ctx))) return [];
-    if (args.ids.length > MAX_OUT_LOOKUP_IDS) {
-      appError("OUT_LOOKUP_TOO_MANY_IDS", `Too many units to look up (max ${MAX_OUT_LOOKUP_IDS}, got ${args.ids.length}).`);
-    }
-    const rows = await Promise.all(
-      args.ids.map(async (itemId) => ({ itemId, out: await resolveOutOnRental(ctx, itemId) })),
-    );
-    return rows.flatMap((row) => (row.out ? [{ itemId: row.itemId, ...row.out }] : []));
+export const listOut = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await isArborInternalViewer(ctx))) return { rows: [], truncated: false };
+    const { out, truncated } = await listOutOnRental(ctx);
+    return { rows: [...out].map(([itemId, rental]) => ({ itemId, ...rental })), truncated };
   },
 });
 
@@ -1010,7 +1004,7 @@ export const staffFinderContext = query({
     const [type, location, outOnRental] = await Promise.all([
       ctx.db.get(item.typeId),
       item.storageLocationId ? ctx.db.get(item.storageLocationId) : null,
-      resolveOutOnRental(ctx, item._id),
+      resolveOutForItem(ctx, item),
     ]);
     return {
       itemId: item._id,
