@@ -96,11 +96,11 @@ export function AdminBandSelectionProvider({ children }: { children: ReactNode }
   }, [bands, isAdminManaging, organizationIdState, urlArtistId]);
 
   useEffect(() => {
-    if (!artistWorkspaceTabFromPathname(pathname)) return;
+    if (!bands || !artistWorkspaceTabFromPathname(pathname)) return;
     if (organizationId && organizationId === urlArtistId && organizationId !== organizationIdState) {
       setAdminBandOrgStorage(organizationId);
     }
-  }, [organizationId, urlArtistId, organizationIdState, pathname]);
+  }, [bands, organizationId, urlArtistId, organizationIdState, pathname]);
 
   const setOrganizationId = useCallback(
     (next: string) => {

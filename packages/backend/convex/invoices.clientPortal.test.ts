@@ -58,3 +58,29 @@ it("offers no link when the request portal has expired", async () => {
   const rows = await admin.query(api.invoices.listEnriched, {});
   expect(rows.find((row) => row._id === invoiceId)?.clientPortal).toBeNull();
 });
+
+it("offers no link for a void quote, an expired quote link, or a request quote whose request has no portal token", async () => {
+  const { t, api: admin } = await world();
+  const voided = await seedInvoice(t, { invoiceNumber: "ALINV-PORTAL04" });
+  const expired = await seedInvoice(t, { invoiceNumber: "ALINV-PORTAL05" });
+  const requestId = await seedRequest(t);
+  const noRequestToken = await seedInvoice(t, {
+    invoiceNumber: "ALINV-PORTAL06",
+    sourceEventRequestId: requestId,
+  });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(voided, { status: "void", publicApprovalToken: "quote-token-d" });
+    await ctx.db.patch(expired, {
+      publicApprovalToken: "quote-token-e",
+      publicApprovalTokenExpiresAt: Date.now() - 1000,
+    });
+    await ctx.db.patch(noRequestToken, { publicApprovalToken: "quote-token-f" });
+  });
+
+  const rows = await admin.query(api.invoices.listEnriched, { status: undefined });
+  for (const id of [voided, expired, noRequestToken]) {
+    const row = rows.find((candidate) => candidate._id === id);
+    expect(row).toBeDefined();
+    expect(row!.clientPortal).toBeNull();
+  }
+}, 30_000);
