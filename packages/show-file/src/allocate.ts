@@ -33,6 +33,7 @@ import type {
   SlotFamily,
   SnakeId,
 } from "./types";
+import { DEFAULT_VOCAL_FX, isVocalPort } from "./fx-plan";
 
 type Classified = {
   input: RiderInputChannel;
@@ -219,6 +220,18 @@ export function allocateEventPatch(
   const ports: PortAssignment[] = [];
   for (const snake of snakes) {
     ports.push(...buildPorts(snake, perSnake.get(snake)!, groupById));
+  }
+
+  // The vocal chain each live vocal gets: on unless the crew switched an
+  // effect off for that row in the FX view.
+  const vocalFxByKey = new Map((plan.fx?.vocals ?? []).map((entry) => [entry.key, entry]));
+  for (const port of ports) {
+    if (!isVocalPort(port)) continue;
+    const choice = vocalFxByKey.get(port.rowKey);
+    port.vocalFx = {
+      pitchCorrection: choice?.pitchCorrection ?? DEFAULT_VOCAL_FX.pitchCorrection,
+      deEsser: choice?.deEsser ?? DEFAULT_VOCAL_FX.deEsser,
+    };
   }
 
   // Decide whether the melodic frontline compresses into one Melody DCA. This

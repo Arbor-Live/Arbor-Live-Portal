@@ -13,7 +13,7 @@ import {
 import { GROUP_STYLE, MELODY_DCA_STYLE, VOCAL_FX_DCA_STYLE } from "./groups";
 import { writeLayerPages } from "./layer-write";
 import { MONITOR_BUS_LIMIT } from "./monitors";
-import { inUse, planVocalFx } from "./fx-plan";
+import { inUse, isVocalPort, planVocalFx } from "./fx-plan";
 import type { BlueprintEngine } from "./fx-allocate";
 import { reservedFxSlots } from "./starting-file";
 import { processingForFamily } from "./processing";
@@ -465,8 +465,9 @@ function clearStrayBusInserts(snap: WingSnap): void {
 
 /**
  * Put the vocal effects on the vocals: PCORR on the pre insert, DE-S2 on the
- * post insert. The template's own FX engines decide how many of each are
- * available — we just find them and assign.
+ * post insert, each unless the crew switched it off for that vocal
+ * (`PortAssignment.vocalFx`). The template's own FX engines decide how many of
+ * each are available — we just find them and assign.
  *
  * The template left PCORR on channels 1–4, so every owned channel's inserts are
  * cleared first and re-added to vocals only.
@@ -499,17 +500,14 @@ function applyVocalFx(
     .map((engine) => (reserved.has(engine.slot) ? inUse(engine) : engine))
     .sort((a, b) => a.slot - b.slot);
 
-  const vocals = allocation.ports
-    .filter(
-      (port) =>
-        port.used &&
-        port.strip !== null &&
-        (port.groupId === "vocals" || port.family === "vox"),
-    )
-    .map((port) => ({
-      strip: port.strip!,
-      isLead: port.label.toLowerCase().includes("lead"),
-    }));
+  // The crew can switch either effect off per vocal in the FX view; that vocal
+  // then takes no engine of that model, and an engine nobody takes is blanked.
+  const vocals = allocation.ports.filter(isVocalPort).map((port) => ({
+    strip: port.strip!,
+    isLead: port.label.toLowerCase().includes("lead"),
+    pitchCorrection: port.vocalFx?.pitchCorrection ?? true,
+    deEsser: port.vocalFx?.deEsser ?? true,
+  }));
 
   const { assignments, additions } = planVocalFx(vocals, engines);
 

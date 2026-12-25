@@ -1,4 +1,5 @@
 import { allocateSlots, type BlueprintEngine } from "./fx-allocate";
+import type { PortAssignment, VocalFxChoice } from "./types";
 
 /**
  * Vocal FX plan: pitch correction and de-essing on the vocal channels.
@@ -16,6 +17,24 @@ import { allocateSlots, type BlueprintEngine } from "./fx-allocate";
 /** FX engine models the vocal chain looks for. */
 export const PCORR_MODEL = "PCORR";
 export const DEESSER_MODEL = "DE-S2";
+
+/**
+ * Whether a port is a vocal the vocal chain treats: the vocals desk group, or a
+ * row on the vox family sockets. The snap writer, the FX rack and the Studio
+ * all ask this one question so they can never disagree on who is a vocal.
+ */
+export function isVocalPort(
+  port: Pick<PortAssignment, "used" | "strip" | "groupId" | "family">,
+): boolean {
+  return (
+    port.used &&
+    port.strip !== null &&
+    (port.groupId === "vocals" || port.family === "vox")
+  );
+}
+
+/** The vocal chain a row gets when the crew has not touched it: both on. */
+export const DEFAULT_VOCAL_FX: VocalFxChoice = { pitchCorrection: true, deEsser: true };
 
 export type VocalFxAssignment = {
   /** Console strip the inserts land on. */
@@ -36,16 +55,28 @@ export type VocalFxPlan = {
  * Plan the vocal FX: leads first, then backings, each getting its own PCORR and
  * DE-S2. The blueprint decides how many engines exist; when vocals outnumber
  * them we allocate extra slots for clones rather than sharing one engine.
+ *
+ * The crew can switch either effect off per vocal (`pitchCorrection` /
+ * `deEsser` false). That vocal then takes no engine of that model, so it gets
+ * no insert and, when nothing else needs the engine, `clearUnusedFx` blanks it.
  */
 export function planVocalFx(
-  vocals: Array<{ strip: number; isLead: boolean }>,
+  vocals: Array<{
+    strip: number;
+    isLead: boolean;
+    pitchCorrection?: boolean;
+    deEsser?: boolean;
+  }>,
   engines: BlueprintEngine[],
 ): VocalFxPlan {
   const ordered = [
     ...vocals.filter((vocal) => vocal.isLead),
     ...vocals.filter((vocal) => !vocal.isLead),
   ];
-  const need = ordered.length;
+  const wantsPcorr = ordered.filter((vocal) => vocal.pitchCorrection !== false);
+  const wantsDeesser = ordered.filter((vocal) => vocal.deEsser !== false);
+  const needPcorr = wantsPcorr.length;
+  const needDeesser = wantsDeesser.length;
 
   // Reuse the blueprint's own engines first, in slot order, then allocate extras
   // for the remainder. This keeps engine settings the blueprint configured.
@@ -60,22 +91,28 @@ export function planVocalFx(
 
   // One engine per vocal, of each model, in vocal order; the front of each
   // pool is reused and any miss needs an extra.
-  const reusedPcorr = pcorrSlots.slice(0, need);
-  const reusedDeesser = deesserSlots.slice(0, need);
+  const reusedPcorr = pcorrSlots.slice(0, needPcorr);
+  const reusedDeesser = deesserSlots.slice(0, needDeesser);
 
   // Spares beyond what the vocals need are surplus: `clearUnusedFx` will blank
   // them, so their slots are free for the extras — otherwise a spare PCORR
   // would push a DE-S2 into a premium reverb slot.
   const surplus = new Set<number>([
-    ...pcorrSlots.slice(need),
-    ...deesserSlots.slice(need),
+    ...pcorrSlots.slice(needPcorr),
+    ...deesserSlots.slice(needDeesser),
   ]);
   const enginesForAlloc = engines.filter((engine) => !surplus.has(engine.slot));
   const excluded = new Set<number>([...reusedPcorr, ...reusedDeesser]);
 
+  // An extra is a clone, so a model the blueprint never loaded cannot be added:
+  // those vocals go without rather than pointing at an empty slot.
+  const extrasFor = (model: string, need: number, reused: number) =>
+    existingByModel(model).length > 0
+      ? new Array<string>(Math.max(0, need - reused)).fill(model)
+      : [];
   const extrasNeeded: string[] = [
-    ...new Array<string>(Math.max(0, need - reusedPcorr.length)).fill(PCORR_MODEL),
-    ...new Array<string>(Math.max(0, need - reusedDeesser.length)).fill(DEESSER_MODEL),
+    ...extrasFor(PCORR_MODEL, needPcorr, reusedPcorr.length),
+    ...extrasFor(DEESSER_MODEL, needDeesser, reusedDeesser.length),
   ];
 
   // Extras go into the best free slot, cloned from the blueprint's own engine of
@@ -94,11 +131,15 @@ export function planVocalFx(
   const pcorrSlotsFinal = [...reusedPcorr, ...(extraByModel[PCORR_MODEL] ?? [])];
   const deesserSlotsFinal = [...reusedDeesser, ...(extraByModel[DEESSER_MODEL] ?? [])];
 
-  const assignments = ordered.map((vocal, index) => ({
-    strip: vocal.strip,
-    pcorrSlot: pcorrSlotsFinal[index] ?? null,
-    deesserSlot: deesserSlotsFinal[index] ?? null,
-  }));
+  const assignments = ordered.map((vocal) => {
+    const pcorrIndex = wantsPcorr.indexOf(vocal);
+    const deesserIndex = wantsDeesser.indexOf(vocal);
+    return {
+      strip: vocal.strip,
+      pcorrSlot: pcorrIndex === -1 ? null : (pcorrSlotsFinal[pcorrIndex] ?? null),
+      deesserSlot: deesserIndex === -1 ? null : (deesserSlotsFinal[deesserIndex] ?? null),
+    };
+  });
 
   return { assignments, additions };
 }

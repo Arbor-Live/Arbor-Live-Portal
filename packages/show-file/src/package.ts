@@ -5,8 +5,10 @@ import { buildShowFile, fileStem, showFileName } from "./show";
 import { buildBandSnap, buildNightSnap } from "./snap";
 import { buildX32Scene, x32Channels } from "./x32";
 import { buildXAirScene, xairChannels } from "./xair";
+import { mixingStationFxRack, sceneFxRack, wingFxRack, type FxRack } from "./fx-rack";
 import {
   buildMixingStationScene,
+  mixingStationFx,
   type MsDesk,
   type MsInputChannel,
 } from "./mixing-station";
@@ -39,6 +41,8 @@ export type BuildShowPackageResult = {
   warnings: string[];
   /** Channel-by-channel view of how the show lands on the target desk. */
   preview: ConsolePreviewRow[];
+  /** Every FX slot the night file holds, read off that file (`fx-rack.ts`). */
+  fxRack: FxRack;
 };
 
 const ARCHIVE_EXT: Record<ShowTarget, string> = {
@@ -91,6 +95,7 @@ export function buildShowPackage(args: {
 
   const files: Record<string, Uint8Array> = {};
   const warnings: string[] = [];
+  let fxRack: FxRack;
 
   if (target === "wing") {
     const show = buildShowFile({
@@ -99,7 +104,9 @@ export function buildShowPackage(args: {
     });
     files[showFileName(args.eventName)] = strToU8(`${JSON.stringify(show)}\n`);
     // Scene 1 is tonight’s baseline: the full patch, named and muted.
-    files["Default.snap"] = strToU8(serializeSnap(buildNightSnap(template, allocation)));
+    const nightSnap = buildNightSnap(template, allocation);
+    files["Default.snap"] = strToU8(serializeSnap(nightSnap));
+    fxRack = wingFxRack(nightSnap, allocation);
     bandsWithInputs.forEach((band, index) => {
       const snap = buildBandSnap(template, allocation, band, {
         previous: bandsWithInputs[index - 1] ?? null,
@@ -116,6 +123,9 @@ export function buildShowPackage(args: {
     });
     warnings.push(...night.warnings);
     if (!mixingStation) files["Default.scn"] = strToU8(night.text);
+    fxRack = mixingStation
+      ? mixingStationFxRack("x32-ms", mixingStationFx("x32"))
+      : sceneFxRack("x32", night.text);
     bandsWithInputs.forEach((band, index) => {
       const scene = buildX32Scene({
         template,
@@ -137,6 +147,9 @@ export function buildShowPackage(args: {
     });
     warnings.push(...night.warnings);
     if (!mixingStation) files["Default.scn"] = strToU8(night.text);
+    fxRack = mixingStation
+      ? mixingStationFxRack("xair-ms", mixingStationFx("xr18"))
+      : sceneFxRack("xair", night.text);
     for (const band of bandsWithInputs) {
       const scene = buildXAirScene({
         template,
@@ -197,6 +210,7 @@ export function buildShowPackage(args: {
     // The same loss is named once per band scene; the report wants it once.
     warnings: [...new Set(warnings)],
     preview: previewRows(allocation, bandsWithInputs, desk),
+    fxRack,
   };
 }
 

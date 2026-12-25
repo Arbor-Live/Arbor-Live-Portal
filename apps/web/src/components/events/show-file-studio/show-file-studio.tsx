@@ -42,6 +42,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ChannelInspector } from "@/components/events/show-file-studio/channel-inspector";
 import { ChannelList } from "@/components/events/show-file-studio/channel-list";
 import { DeskImportDialog, type DeskFileText } from "@/components/events/show-file-studio/desk-import-dialog";
+import { FxRackView } from "@/components/events/show-file-studio/fx-rack-view";
 import { DeskLayersPreview, NightPanel } from "@/components/events/show-file-studio/night-panel";
 import { StageBoxFaceplate } from "@/components/events/show-file-studio/stage-box-faceplate";
 import { StartingFileCard } from "@/components/events/show-file-studio/starting-file-card";
@@ -77,7 +78,7 @@ export function ShowFileStudio({
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [scene, setScene] = useState<string | null>(null);
-  const [view, setView] = useState<"faceplate" | "list" | "layers">("faceplate");
+  const [view, setView] = useState<"faceplate" | "list" | "layers" | "fx">("faceplate");
   const [writeIn, setWriteIn] = useState<{ open: boolean; target: WriteInTarget }>({
     open: false,
     target: null,
@@ -285,6 +286,7 @@ export function ShowFileStudio({
               <ToggleGroupItem value="faceplate">Stage box</ToggleGroupItem>
               <ToggleGroupItem value="list">Channels</ToggleGroupItem>
               <ToggleGroupItem value="layers">Faders</ToggleGroupItem>
+              <ToggleGroupItem value="fx">FX</ToggleGroupItem>
             </ToggleGroup>
           </div>
 
@@ -308,6 +310,16 @@ export function ShowFileStudio({
               onSelect={setSelectedKey}
               apply={apply}
               onAddWriteIn={() => setWriteIn({ open: true, target: null })}
+              canEdit={canEdit}
+            />
+          ) : view === "fx" ? (
+            <FxRackView
+              eventId={eventId}
+              target={target}
+              allocation={allocation}
+              plan={plan}
+              saveStatus={studio.saveStatus}
+              apply={apply}
               canEdit={canEdit}
             />
           ) : (

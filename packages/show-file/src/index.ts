@@ -8,6 +8,9 @@ export type {
   CustomInput,
   PatchEditField,
   PatchEdits,
+  PatchFx,
+  VocalFxChoice,
+  VocalFxSetting,
   PatchRowEdit,
   RemovedRow,
   EventPatchAllocation,
@@ -57,7 +60,11 @@ export {
   newCustomInputId,
   portForRow,
 } from "./edits";
-export type { PatchEditOp } from "./edits";
+export { VOCAL_FX_LABEL } from "./edits";
+export type { PatchEditOp, VocalFxEffect } from "./edits";
+export { DEFAULT_VOCAL_FX, isVocalPort } from "./fx-plan";
+export { mixingStationFxRack, sceneFxRack, wingFxRack } from "./fx-rack";
+export type { FxRack, FxRackSlot, FxSlotState } from "./fx-rack";
 export { familyForInput, displayLabel } from "./family";
 export {
   DESK_GROUP_ORDER,

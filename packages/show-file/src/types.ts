@@ -92,6 +92,29 @@ export type PatchPlan = {
    * applying. See `edits.ts`.
    */
   edits?: PatchEdits;
+  /**
+   * The crew's FX choices (the Studio's FX view). Absent means the generated
+   * default: every vocal gets pitch correction and a de-esser. See `fx-rack.ts`.
+   */
+  fx?: PatchFx;
+};
+
+/** Which effects of the vocal chain a vocal gets. */
+export type VocalFxChoice = {
+  /** PCORR on the WING pre insert. */
+  pitchCorrection: boolean;
+  /** DE-S2 on the WING post insert. */
+  deEsser: boolean;
+};
+
+/**
+ * One vocal row's FX choices, by night row key. Unset fields keep the
+ * default (on). Only the WING writes the vocal chain today.
+ */
+export type VocalFxSetting = { key: string } & Partial<VocalFxChoice>;
+
+export type PatchFx = {
+  vocals?: VocalFxSetting[];
 };
 
 /** One night row's hand edits. Unset fields keep the generated value. */
@@ -191,6 +214,11 @@ export type PortAssignment = {
   groupId: RiderSourceFamily;
   /** False when no band plugs anything in here — socket left unpatched. */
   used: boolean;
+  /**
+   * The vocal chain this row gets on the WING (`PatchPlan.fx`). Set on every
+   * live vocal row (`isVocalPort`), absent on anything else.
+   */
+  vocalFx?: VocalFxChoice;
 };
 
 export type PatchEditField =
