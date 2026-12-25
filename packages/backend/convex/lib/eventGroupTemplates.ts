@@ -58,7 +58,7 @@ export function assertValidReferenceIndex(referenceIndex: number) {
  * Empty schedule templates leave blocks alone; empty crew templates clear open
  * non-trainee slots, and empty position templates remove unlocked template
  * positions. Crew application also recalculates the day's crew cost.
- * Returns how many assigned shifts the new sections left without a section.
+ * Returns how many assigned shifts are on no section after a schedule apply.
  * Throws when position application exceeds 100 existing positions or 200 acts.
  */
 export async function applyGroupTemplatesToDay(
@@ -103,7 +103,7 @@ export async function applyGroupTemplatesToDay(
 /**
  * Apply selected templates to days chosen by `selectDaysForSetupApply`, from at
  * most 200 group members. Returns the number of days selected, even if no parts
- * changed, and how many assigned shifts were left without a section.
+ * changed, and how many assigned shifts are on no section afterwards.
  * Throws for an invalid reference index or a template application failure;
  * `now` is Unix milliseconds for scope selection and write timestamps.
  */

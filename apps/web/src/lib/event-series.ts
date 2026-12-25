@@ -104,9 +104,9 @@ export function groupSetupScopeLabels(kind: EventGroupKind): Record<SeriesEditSc
 }
 
 /**
- * The end of a setup apply's success message: how many days it reached and
- * where assigned crew ended up. `unplacedCrewCount` is the assigned shifts
- * whose section had no counterpart in the new Run of Show.
+ * The end of a setup apply's success message: where assigned crew ended up.
+ * `unplacedCrewCount` is the assigned shifts on no section once the apply is
+ * done.
  */
 export function setupApplyOutcome(
   kind: EventGroupKind,
@@ -116,8 +116,8 @@ export function setupApplyOutcome(
     return `No ${groupDayNoun(kind, true)} were changed. Past, detached and cancelled ${groupDayNoun(kind, true)} are left alone.`;
   }
   const count = result.unplacedCrewCount;
-  if (count === 0) return "Assigned crew stayed on their sections.";
-  return `${count} assigned shift${count === 1 ? "" : "s"} had no matching section. ${count === 1 ? "It is" : "They are"} kept as unlinked on the crew board.`;
+  if (count === 0) return "Assigned crew are on their sections.";
+  return `${count} assigned shift${count === 1 ? " is" : "s are"} not on a section. ${count === 1 ? "It is" : "They are"} kept as unlinked on the crew board.`;
 }
 
 /** What one member is called: "occurrence" on a series, "day" on a booking. */

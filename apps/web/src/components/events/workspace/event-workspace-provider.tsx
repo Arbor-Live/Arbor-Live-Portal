@@ -596,13 +596,12 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      setShifts(
-        dropDeletedEmptySlots(
-          shifts,
-          result.deletedShiftIds,
-          (shift) => isOpenSlot(shift) && isShiftUnlinked(shift),
-        ),
+      const remaining = dropDeletedEmptySlots(
+        shifts,
+        result.deletedShiftIds,
+        (shift) => isOpenSlot(shift) && isShiftUnlinked(shift),
       );
+      setShifts(remaining);
       // Server already dropped these rows; keep them out of the unsaved diff.
       const deleted = new Set<string>(result.deletedShiftIds);
       setScheduleBaseline((prev) => {
@@ -613,7 +612,12 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
           shifts: saved.shifts.filter((shift) => !shift.id || !deleted.has(shift.id)),
         });
       });
-      notify.success(emptySlotCleanupMessage(result));
+      notify.success(
+        emptySlotCleanupMessage(
+          shifts.length - remaining.length,
+          remaining.filter(isShiftUnlinked).length,
+        ),
+      );
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }

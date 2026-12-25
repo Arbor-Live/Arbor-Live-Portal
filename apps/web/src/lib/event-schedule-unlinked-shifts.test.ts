@@ -37,10 +37,8 @@ describe("dropDeletedEmptySlots", () => {
 
 describe("emptySlotCleanupMessage", () => {
   it("says what was deleted and what was kept", () => {
-    expect(emptySlotCleanupMessage({ deletedShiftIds: ["a"], keptAssignedCount: 0 })).toBe(
-      "Deleted 1 empty slot.",
-    );
-    expect(emptySlotCleanupMessage({ deletedShiftIds: ["a", "b"], keptAssignedCount: 1 })).toBe(
+    expect(emptySlotCleanupMessage(1, 0)).toBe("Deleted 1 empty slot.");
+    expect(emptySlotCleanupMessage(2, 1)).toBe(
       "Deleted 2 empty slots. Kept 1 unlinked shift with someone assigned.",
     );
   });
@@ -58,10 +56,10 @@ describe("setup apply copy", () => {
 
   it("reports where assigned crew ended up", () => {
     expect(setupApplyOutcome("recurring", { updatedCount: 2, unplacedCrewCount: 0 })).toBe(
-      "Assigned crew stayed on their sections.",
+      "Assigned crew are on their sections.",
     );
     expect(setupApplyOutcome("recurring", { updatedCount: 2, unplacedCrewCount: 1 })).toBe(
-      "1 assigned shift had no matching section. It is kept as unlinked on the crew board.",
+      "1 assigned shift is not on a section. It is kept as unlinked on the crew board.",
     );
     expect(setupApplyOutcome("multi_day", { updatedCount: 0, unplacedCrewCount: 0 })).toBe(
       "No days were changed. Past, detached and cancelled days are left alone.",

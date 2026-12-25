@@ -7,7 +7,7 @@ import {
 } from "@arbor/format";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { syncEventCrewCostUsd } from "./crewCost";
+import { crewCostNeighborEventIds, syncEventCrewCostUsd } from "./crewCost";
 import { isShiftFilled, isTraineeShift } from "./crewShiftKinds";
 import { appError } from "./errors";
 import { detachInvoiceFromAdditionalLinks } from "./eventInvoiceLinks";
@@ -29,7 +29,7 @@ import { artistTypesOf } from "./artistNeedTypes";
 import { removePositionRow } from "./positionRows";
 import { matchReplacedSections } from "./replacedSections";
 import { isActBlock, syncNeedBlocks } from "./runOfShow";
-import type { ScheduleBlockType } from "./scheduleBlockTypes";
+import { isSectionBlockType, type ScheduleBlockType } from "./scheduleBlockTypes";
 import { isMultiDayGroup } from "./eventGroupKind";
 import { listGroupDays, selectDaysInScope, type GroupApplyScope } from "./eventGroupDays";
 import { formatPacificShortDate } from "./bookingDayLoad";
@@ -164,7 +164,8 @@ export function shiftsToTemplates(
 
 /**
  * Add open crew slots at millisecond offsets from occurrence start, consuming
- * one matching staffed shift per template (same trimmed role and times).
+ * one staffed shift per template: same trimmed role, on the template's section
+ * or at its exact times.
  * Matching reads at most 500 shifts and 500 blocks. Existing open slots are
  * not deduplicated. A positive template rate takes precedence over the default;
  * Billed hours use the template override or the duration in hours, rounded to
@@ -189,8 +190,9 @@ export async function insertShiftsFromTemplates(
   ).filter((block) => !isActBlock(block));
   const blockIdByIndex = blockIdsByTemplateIndex(blocks, blockTemplates, occurrenceStartAt);
 
-  // A slot an assigned shift already fills (same role and times) stays filled:
-  // re-applying never adds an open duplicate next to staffed crew.
+  // A slot an assigned shift already fills stays filled: re-applying never adds
+  // an open duplicate next to staffed crew. The section counts as well as the
+  // times, because the slot's stored times go stale when its section moves.
   const covered = (
     await ctx.db
       .query("eventCrewShifts")
@@ -201,14 +203,17 @@ export async function insertShiftsFromTemplates(
     const startsAt = occurrenceStartAt + template.offsetMs;
     const endsAt = startsAt + template.durationMs;
     const role = template.role.trim();
+    const scheduleBlockId = blockIdByIndex.get(template.blockTemplateIndex);
     const fillIndex = covered.findIndex(
-      (shift) => shift.role.trim() === role && shift.startsAt === startsAt && shift.endsAt === endsAt,
+      (shift) =>
+        shift.role.trim() === role &&
+        ((scheduleBlockId !== undefined && shift.scheduleBlockId === scheduleBlockId) ||
+          (shift.startsAt === startsAt && shift.endsAt === endsAt)),
     );
     if (fillIndex >= 0) {
       covered.splice(fillIndex, 1);
       continue;
     }
-    const scheduleBlockId = blockIdByIndex.get(template.blockTemplateIndex);
     const estimatedHourlyRateUsd =
       template.estimatedHourlyRateUsd !== undefined && template.estimatedHourlyRateUsd > 0
         ? template.estimatedHourlyRateUsd
@@ -357,15 +362,17 @@ export async function insertScheduleBlocksFromTemplates(
 }
 
 /**
- * Replace a day's sections with the template's, among its first 500 blocks.
- * Crew move with their section: every shift on a replaced section is relinked
- * to its counterpart (`matchReplacedSections`) and takes that section's times,
- * unless its own times were customized. A shift whose section has no
- * counterpart is kept and unlinked, so the crew board shows it. Crew cost is
- * recalculated when a shift's times moved. Acts' soundcheck/set blocks belong
- * to the day's lineup and are never touched.
+ * Replace a day's sections with the template's, among its first 500 blocks and
+ * 500 shifts. Crew move with their section: every shift on a replaced section
+ * is relinked to its counterpart (`matchReplacedSections`) and takes that
+ * section's times, unless its own times were customized. A shift whose section
+ * has no counterpart is kept and unlinked, so the crew board shows it. When a
+ * shift's times moved, crew cost is recalculated here and on the events that
+ * shared its time. Acts' soundcheck/set blocks belong to the day's lineup and
+ * are never touched.
  *
- * Returns how many assigned shifts were left without a section.
+ * Returns how many assigned shifts are on no section once the apply is done,
+ * including ones that were already unlinked.
  */
 export async function replaceScheduleBlocksFromTemplates(
   ctx: MutationCtx,
@@ -384,45 +391,64 @@ export async function replaceScheduleBlocksFromTemplates(
     await insertScheduleBlocksFromTemplates(ctx, eventId, occurrenceStartAt, templates, now)
   ).sort((a, b) => a.startsAt - b.startsAt);
   const counterparts = matchReplacedSections(replaced, inserted);
+  const nextByReplacedId = new Map(
+    replaced.map((block, position) => {
+      const counterpart = counterparts[position];
+      return [block._id, counterpart === undefined ? undefined : inserted[counterpart]] as const;
+    }),
+  );
+  const replacedById = new Map(replaced.map((block) => [block._id, block]));
 
-  let unplacedCrewCount = 0;
-  let shiftTimesMoved = false;
-  for (const [position, block] of replaced.entries()) {
-    const counterpart = counterparts[position];
-    const next = counterpart === undefined ? undefined : inserted[counterpart];
-    const shifts = await ctx.db
-      .query("eventCrewShifts")
-      .withIndex("by_scheduleBlockId", (q) => q.eq("scheduleBlockId", block._id))
-      .take(500);
-    const sectionMoved =
-      next !== undefined && (next.startsAt !== block.startsAt || next.endsAt !== block.endsAt);
-    for (const shift of shifts) {
-      if (!next) {
-        if (isShiftFilled(shift)) unplacedCrewCount += 1;
-        await ctx.db.patch(shift._id, { scheduleBlockId: undefined, updatedAt: now });
-        continue;
-      }
-      const followsSection =
-        sectionMoved &&
-        !shift.timesOverridden &&
-        shift.startsAt === block.startsAt &&
-        shift.endsAt === block.endsAt;
-      if (followsSection) shiftTimesMoved = true;
-      await ctx.db.patch(shift._id, {
-        scheduleBlockId: next._id,
-        ...(followsSection
-          ? {
-              startsAt: next.startsAt,
-              endsAt: next.endsAt,
-              hours: hoursBetween(next.startsAt, next.endsAt),
-            }
-          : {}),
-        updatedAt: now,
-      });
-    }
+  const shifts = await ctx.db
+    .query("eventCrewShifts")
+    .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+    .take(500);
+  const moves = shifts.flatMap((shift) => {
+    const block = shift.scheduleBlockId ? replacedById.get(shift.scheduleBlockId) : undefined;
+    if (!block) return [];
+    const next = nextByReplacedId.get(block._id);
+    const followsSection =
+      next !== undefined &&
+      !shift.timesOverridden &&
+      shift.startsAt === block.startsAt &&
+      shift.endsAt === block.endsAt &&
+      (next.startsAt !== block.startsAt || next.endsAt !== block.endsAt);
+    return [{ shift, next, followsSection }];
+  });
+  const shiftTimesMove = moves.some((move) => move.followsSection);
+  const previousNeighborEventIds = shiftTimesMove
+    ? await crewCostNeighborEventIds(ctx, eventId)
+    : undefined;
+
+  const sectionIdByShiftId = new Map(shifts.map((shift) => [shift._id, shift.scheduleBlockId]));
+  for (const { shift, next, followsSection } of moves) {
+    sectionIdByShiftId.set(shift._id, next?._id);
+    await ctx.db.patch(shift._id, {
+      scheduleBlockId: next?._id,
+      ...(next && followsSection
+        ? {
+            startsAt: next.startsAt,
+            endsAt: next.endsAt,
+            hours: hoursBetween(next.startsAt, next.endsAt),
+          }
+        : {}),
+      updatedAt: now,
+    });
+  }
+  for (const block of replaced) {
     await ctx.db.delete(block._id);
   }
-  if (shiftTimesMoved) await syncEventCrewCostUsd(ctx, eventId, now);
+  if (shiftTimesMove) {
+    await syncEventCrewCostUsd(ctx, eventId, now, { previousNeighborEventIds });
+  }
+
+  const sectionIds = new Set(
+    inserted.filter((block) => isSectionBlockType(block.blockType)).map((block) => block._id),
+  );
+  const unplacedCrewCount = shifts.filter((shift) => {
+    const sectionId = sectionIdByShiftId.get(shift._id);
+    return isShiftFilled(shift) && !(sectionId && sectionIds.has(sectionId));
+  }).length;
   return { unplacedCrewCount };
 }
 

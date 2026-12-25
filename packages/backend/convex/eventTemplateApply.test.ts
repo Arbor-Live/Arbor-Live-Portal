@@ -2,6 +2,7 @@
 import { expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { syncEventCrewCostUsd } from "./lib/crewCost";
 import type { EventSeriesBlockTemplate } from "./lib/eventSeriesGeneration";
 import type { ScheduleBlockType } from "./lib/scheduleBlockTypes";
 import {
@@ -327,6 +328,121 @@ test("applying the crew template keeps a staffed section at its headcount", asyn
   expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 0 });
 });
 
+test("a crew template whose slot times are stale still counts the person on the section", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 }), template(SHOW)],
+    shiftTemplates: [
+      { role: "Crew", blockTemplateIndex: 0, offsetMs: -2 * HOUR, durationMs: 2 * HOUR },
+    ],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [{ on: "Setup", userId: "sam" }],
+  });
+
+  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "sam", section: "Setup", from: -3, to: 0, hours: 3 },
+  ]);
+});
+
+test("an apply reports assigned crew who were already off a section", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [
+      { on: "Show", userId: "maya" },
+      { userId: "kay", from: 3, to: 4 },
+    ],
+  });
+
+  const result = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template(SETUP), template(SHOW), template(STRIKE)],
+  });
+
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "kay", section: null, from: 3, to: 4, hours: 1 },
+    { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
+  ]);
+  expect(result).toEqual({ updatedCount: 1, unplacedCrewCount: 1 });
+});
+
+test("moving a section re-prices the other event that shared the person's time", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [{ on: "Setup", userId: "u1" }],
+  });
+  const otherEventId = await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.insert("userCompensationRates", {
+      userId: "u1",
+      rateMode: "custom",
+      hourlyRateUsd: 20,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const eventId = await ctx.db.insert("events", {
+      title: "Same afternoon",
+      status: "ready",
+      visibility: "internal",
+      startAt: day.startAt - HOUR,
+      endAt: day.startAt + HOUR,
+      timezone: "America/Los_Angeles",
+      spansMultipleDays: false,
+      setupOnly: false,
+      strikeOnly: false,
+      requiresShowWindow: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("eventCrewShifts", {
+      eventId,
+      role: "Crew",
+      userId: "u1",
+      startsAt: day.startAt - HOUR,
+      endsAt: day.startAt + HOUR,
+      hours: 2,
+      postedToExpense: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await syncEventCrewCostUsd(ctx, eventId, now);
+    return eventId;
+  });
+  const otherEventCost = () => t.run(async (ctx) => (await ctx.db.get(otherEventId))?.crewCostUsd);
+  expect(await otherEventCost()).toBe(20);
+
+  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -5, to: -3 }), template(SHOW)],
+  });
+
+  expect(await otherEventCost()).toBe(40);
+});
+
 test("applying a day's setup keeps the other days' crew on their sections", async () => {
   const t = makeTest();
   const staff = await staffMember(t);
@@ -450,5 +566,4 @@ test("deleting unlinked shifts removes empty slots and keeps everyone assigned",
     { who: "trainee", section: null, from: 0, to: 1, hours: 1 },
   ]);
   expect(result.deletedShiftIds).toHaveLength(2);
-  expect(result.keptAssignedCount).toBe(2);
 });

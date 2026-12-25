@@ -375,7 +375,7 @@ export const unlinkInvoice = mutation({
 
 const groupApplyScopeValue = v.union(v.literal("future"), v.literal("all"));
 
-/** Days an apply reached, and assigned crew its new sections left without one. */
+/** Days an apply reached, and the assigned shifts on no section once it is done. */
 const groupApplyResultValue = v.object({
   updatedCount: v.number(),
   unplacedCrewCount: v.number(),
@@ -598,7 +598,7 @@ export const importPositionsFromOccurrence = mutation({
  * `future` also excludes days before the source index or with starts before now.
  * Assigned crew on a target day move with their section, and stay on the day
  * unlinked when the new sections have no counterpart. Returns the target count
- * and ids, and how many assigned shifts were left without a section. Legacy
+ * and ids, and how many assigned shifts are on no section afterwards. Legacy
  * invoice days may be grouped first.
  *
  * Requires Arbor internal context and edit access to the source and targets.

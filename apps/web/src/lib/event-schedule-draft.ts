@@ -307,13 +307,11 @@ export function dropDeletedEmptySlots<T extends { id?: string }>(
   });
 }
 
-/** What "delete empty slots" did, for the toast. */
-export function emptySlotCleanupMessage(result: {
-  deletedShiftIds: readonly string[];
-  keptAssignedCount: number;
-}) {
-  const deleted = result.deletedShiftIds.length;
-  const kept = result.keptAssignedCount;
+/**
+ * What "delete empty slots" did to the board, for the toast: the rows it took
+ * off the draft, and the unlinked shifts with someone assigned that it left.
+ */
+export function emptySlotCleanupMessage(deleted: number, kept: number) {
   const deletedText = `Deleted ${deleted} empty slot${deleted === 1 ? "" : "s"}.`;
   if (kept === 0) return deletedText;
   return `${deletedText} Kept ${kept} unlinked shift${kept === 1 ? "" : "s"} with someone assigned.`;

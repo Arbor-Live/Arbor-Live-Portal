@@ -46,8 +46,11 @@ test.describe("series template apply keeps crew", () => {
 
     await test.step("apply a template that drops Strike and starts Setup an hour earlier", async () => {
       await page.goto(seeded.runOfShowTemplatePath);
-      await expect(page.getByText("Series schedule template")).toBeVisible({ timeout: 45_000 });
-      const template = page.getByTestId("run-of-show").first();
+      const panel = page.getByTestId("event-group-panel-run-of-show");
+      await expect(panel.getByText("Series schedule template", { exact: true })).toBeVisible({
+        timeout: 45_000,
+      });
+      const template = panel.getByTestId("run-of-show");
       await template.getByRole("button", { name: "Remove Strike" }).click();
       await expect(template.getByRole("button", { name: /^Remove / })).toHaveCount(2);
       await expect(page.getByTestId("series-schedule-apply-scope")).toContainText(
@@ -57,7 +60,7 @@ test.describe("series template apply keeps crew", () => {
       await expect(
         page
           .getByText(
-            /updated the Run of Show on 2 occurrences\. 2 assigned shifts had no matching section/,
+            /updated the Run of Show on 2 occurrences\. 2 assigned shifts are not on a section/,
           )
           .first(),
       ).toBeVisible({ timeout: 30_000 });

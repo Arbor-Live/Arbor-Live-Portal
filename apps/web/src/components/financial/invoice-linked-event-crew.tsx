@@ -371,15 +371,20 @@ export function InvoiceLinkedEventCrewSection({
     if (!shouldDelete) return;
     try {
       const result = await deleteUnassignedShifts({ eventId });
-      setShifts((prev) =>
-        dropDeletedEmptySlots(
-          prev,
-          result.deletedShiftIds,
-          (shift) =>
-            isOpenSlot(shift) && !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block)),
+      const isUnlinked = (shift: (typeof shifts)[number]) =>
+        !isTraineeShift(shift) && !sectionBlocks.some((block) => shiftBelongsToBlock(shift, block));
+      const remaining = dropDeletedEmptySlots(
+        shifts,
+        result.deletedShiftIds,
+        (shift) => isOpenSlot(shift) && isUnlinked(shift),
+      );
+      setShifts(remaining);
+      onMessage?.(
+        emptySlotCleanupMessage(
+          shifts.length - remaining.length,
+          remaining.filter(isUnlinked).length,
         ),
       );
-      onMessage?.(emptySlotCleanupMessage(result));
     } catch (error) {
       notify.error(getConvexErrorMessage(error));
     }
