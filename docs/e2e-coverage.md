@@ -126,7 +126,8 @@ the URL looks like cloud.
 | Dry Rental create + Delivery/Return quick-add | Covered | `events/event-edit-dry-hire.spec.ts` |
 | Event title edit persist | Covered | `events/event-edit-dry-hire.spec.ts` |
 | Crew availability Yes + admin assign | Covered | `crew/crew-availability-assign.spec.ts` |
-| Orphaned shifts (deleted blocks) surface as unlinked | Covered | `events/event-schedule-unlinked-shifts.spec.ts` |
+| Orphaned shifts (deleted blocks) surface as unlinked; "Delete empty slots" clears them | Covered | `events/event-schedule-unlinked-shifts.spec.ts` |
+| Series template apply keeps assigned crew on their sections, skips past occurrences, and the cleanup keeps assigned unlinked shifts ("Move to section") | Covered | `events/event-series-template-keeps-crew.spec.ts` |
 | Venue create + pick on event | Covered | `events/venue-create-pick.spec.ts` (Batch 3) |
 | Event series create/generate | Covered | `events/event-series-smoke.spec.ts` (Batch 5) |
 | Event series editors ("this occurrence" scope) | Covered | `events/event-series-edit-scope.spec.ts` (Batch 11 — pins the applyScope reset guard; navigates the group page's Run of Show template tab and uses the shared scope toggle) |
@@ -247,6 +248,7 @@ the URL looks like cloud.
 | `crew/crew-scheduling-board.spec.ts` | Scheduling board range/filter + assign link (Batch 5) |
 | `events/event-series-smoke.spec.ts` | Recurring series create + overview (Batch 5) |
 | `events/event-series-edit-scope.spec.ts` | Series scope isolation: "this occurrence" edit doesn't modify siblings (Batch 11) |
+| `events/event-series-template-keeps-crew.spec.ts` | Run of Show template apply on a staffed series: crew follow their sections, the past occurrence is untouched, "Delete empty slots" keeps assigned shifts, "Move to section" relinks one |
 | `events/event-group-multi-day.spec.ts` | Multi-day booking group: header pill, group page, position template across days, re-apply idempotency, apply a day's setup, cancel from a day, "All days" edit scope isolation, add a day (#341) |
 | `timecards/timecard-view.spec.ts` | Crew + admin timecard read path (Batch 6) |
 | `marketing/short-link-crud.spec.ts` | Short link create → delete (Batch 6) |
