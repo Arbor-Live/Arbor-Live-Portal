@@ -115,11 +115,10 @@ async function declineSetup() {
 }
 
 async function declinedEmail(t: Test) {
-  return await t.run(async (ctx) =>
-    (await ctx.db.query("emailNotifications").collect()).find(
-      (row) => row.template === "booking_request_declined",
-    ),
-  );
+  return await t.run(async (ctx) => {
+    const rows = await ctx.db.query("emailNotifications").collect();
+    return rows.find((row) => row.template === "booking_request_declined") ?? null;
+  });
 }
 
 test("a decline message reaches the client email and public page, and the reason and note do not", async () => {
@@ -183,7 +182,7 @@ test("a decline message over the limit is refused and nothing is declined", asyn
 
   const stored = await t.run(async (ctx) => ctx.db.get(requestId));
   expect(stored?.status).toBe("submitted");
-  expect(await declinedEmail(t)).toBeUndefined();
+  expect(await declinedEmail(t)).toBeNull();
 
   await asAdmin.mutation(api.eventRequests.updateStatus, {
     id: requestId,
