@@ -145,6 +145,23 @@ describe("computeDueStanding", () => {
     expect(computeLateFeeSummary(Date.UTC(2026, 9, 31, 16, 0, 0), feesStart).lateFeeUsd).toBe(25);
   });
 
+  it("counts calendar days across the fall-back DST day, which has 25 hours", () => {
+    // Due 2026-10-31; 2026-11-01 is 25 hours long in Pacific (PDT to PST at 2am).
+    const dst = { ...invoice, dueDate: "2026-10-31" };
+    // Nov 1 23:30 PST is still day 1: 24.5 hours after the Nov 1 00:00 PDT start.
+    expect(computeDueStanding(dst, LA, Date.UTC(2026, 10, 2, 7, 30, 0))).toEqual({ state: "past_due", daysPastDue: 1 });
+    // Nov 2 00:30 PST is day 2.
+    expect(computeDueStanding(dst, LA, Date.UTC(2026, 10, 2, 8, 30, 0))).toEqual({ state: "past_due", daysPastDue: 2 });
+  });
+
+  it("counts calendar days across the spring-forward DST day, which has 23 hours", () => {
+    // Due 2026-03-07; 2026-03-08 is 23 hours long in Pacific (PST to PDT at 2am).
+    const dst = { ...invoice, dueDate: "2026-03-07", billingFinalizedAt: Date.UTC(2026, 1, 1) };
+    // Mar 8 23:30 PDT is day 1; Mar 9 00:30 PDT is day 2.
+    expect(computeDueStanding(dst, LA, Date.UTC(2026, 2, 9, 6, 30, 0))).toEqual({ state: "past_due", daysPastDue: 1 });
+    expect(computeDueStanding(dst, LA, Date.UTC(2026, 2, 9, 7, 30, 0))).toEqual({ state: "past_due", daysPastDue: 2 });
+  });
+
   it("agrees with the late fee summary everywhere: overdue exactly when a fee is owed", () => {
     const dueAt = Date.UTC(2026, 9, 31, 16, 0, 0);
     for (let hours = 0; hours < 70 * 24; hours += 7) {

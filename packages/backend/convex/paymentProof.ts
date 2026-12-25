@@ -333,30 +333,36 @@ async function buildInvoicePaymentDetails(
   };
 }
 
-/** Paid invoices the Payments tab keeps on screen: recorded in this window. */
-const RECEIVED_BOARD_LIMIT = 300;
+/** Paid invoices read for the Received group; past it the board is marked truncated. */
+const RECEIVED_BOARD_LIMIT = 500;
 
 /**
  * Every invoice the Payments tab shows, once, with its payment queue: every
  * approved invoice still unpaid however old (`collectOpenReceivableRows`, the
  * same rows Insights counts as receivables), plus invoices paid in the last 90
- * days. The two never overlap, so each invoice appears once.
+ * days. The two never overlap, so each invoice appears once. `truncated` is
+ * set when either read stopped at its limit.
  */
 export async function collectPaymentRows(ctx: QueryCtx, now: number) {
-  const { rows } = await collectOpenReceivableRows(ctx, now);
+  const { rows, truncated: openTruncated } = await collectOpenReceivableRows(ctx, now);
 
-  const paid = await ctx.db
+  let paidCount = 0;
+  let paidTruncated = false;
+  for await (const invoice of ctx.db
     .query("invoices")
     .withIndex("by_paymentReceivedAt", (q) => q.gte("paymentReceivedAt", now - PAID_WINDOW_MS))
-    .order("desc")
-    .take(RECEIVED_BOARD_LIMIT);
-  for (const invoice of paid) {
-    if (invoice.status === "void") continue;
+    .order("desc")) {
+    if (invoice.status === "void" || (invoice.clientApprovalStatus ?? "pending") !== "approved") continue;
+    if (paidCount >= RECEIVED_BOARD_LIMIT) {
+      paidTruncated = true;
+      break;
+    }
+    paidCount += 1;
     const [event] = await listEventsLinkedToInvoice(ctx, invoice._id);
     const row = await buildPaymentQueueRow(ctx, invoice, event ?? null, now);
     if (row) rows.push(row);
   }
-  return rows;
+  return { rows, truncated: openTruncated || paidTruncated };
 }
 
 /** Unpaid invoices read for receivables. */
@@ -402,7 +408,7 @@ export const listByQueue = query({
   returns: v.array(paymentQueueRowValidator),
   handler: async (ctx, args) => {
     await requireArborInternalContext(ctx);
-    const rows = (await collectPaymentRows(ctx, Date.now()))
+    const rows = (await collectPaymentRows(ctx, Date.now())).rows
       .filter((row) => includeInPaymentQueue(args.queue, row))
       .map(({ queue: _queue, ...publicRow }) => publicRow);
     rows.sort((a, b) => b.dueAt - a.dueAt);
@@ -426,11 +432,15 @@ const paymentBoardGroupValue = v.union(
  */
 export const listBoard = query({
   args: {},
-  returns: v.array(v.object({ group: paymentBoardGroupValue, row: paymentQueueRowValidator })),
+  returns: v.object({
+    items: v.array(v.object({ group: paymentBoardGroupValue, row: paymentQueueRowValidator })),
+    /** The reads hit their limits: older or newer invoices may be missing from the board. */
+    truncated: v.boolean(),
+  }),
   handler: async (ctx) => {
     await requireArborInternalContext(ctx);
-    const rows = await collectPaymentRows(ctx, Date.now());
-    return rows
+    const { rows, truncated } = await collectPaymentRows(ctx, Date.now());
+    const items = rows
       .map(({ queue: _queue, ...row }) => ({
         group: row.paymentReceivedAt
           ? ("received" as const)
@@ -444,6 +454,7 @@ export const listBoard = query({
         row,
       }))
       .sort((a, b) => a.row.dueAt - b.row.dueAt);
+    return { items, truncated };
   },
 });
 

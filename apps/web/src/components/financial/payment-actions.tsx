@@ -145,7 +145,7 @@ export function usePaymentActions() {
         invoiceId={markingId}
         busy={markingId !== null && busyInvoiceId === markingId}
         onConfirm={confirmMarkReceived}
-        onClose={() => setMarkingId(null)}
+        onClose={(closedId) => setMarkingId((current) => (closedId === undefined || current === closedId ? null : current))}
       />
       <Dialog
         open={invalidating !== null}

@@ -95,11 +95,15 @@ export function InvoicesListClient() {
   // A `?stage=` link (the Ops Center's "View all") opens on exactly that stage. Otherwise it starts
   // on the active view, shown as a chip so paid and void are one click away.
   const stageParam = parseStageParam(useSearchParams().get("stage"));
-  const [filters, setFilters] = useState<FilterState>({
-    stage: stageParam
-      ? { operator: "is", values: [stageParam] }
-      : { operator: "is_not", values: ["paid", "void"] },
-  });
+  const stageFilter = (stage: typeof stageParam): FilterState[string] =>
+    stage ? { operator: "is", values: [stage] } : { operator: "is_not", values: ["paid", "void"] };
+  const [filters, setFilters] = useState<FilterState>({ stage: stageFilter(stageParam) });
+  const [seenStageParam, setSeenStageParam] = useState(stageParam);
+  if (seenStageParam !== stageParam) {
+    // The tabs and links change `?stage=` without remounting this page.
+    setSeenStageParam(stageParam);
+    setFilters((current) => ({ ...current, stage: stageFilter(stageParam) }));
+  }
   const [search, setSearch] = useState("");
   const todayKey = usePacificToday();
   const periods = useMemo(() => issuedPeriods(todayKey), [todayKey]);

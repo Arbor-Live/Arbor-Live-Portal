@@ -103,7 +103,13 @@ export function computeDueStanding(
 ): DueStanding {
   const dueAt = getPaymentDueAt(invoice, event, nowMs);
   const dueEnd = invoiceDueEndMs(invoice, event?.timezone || EVENT_TIMEZONE);
-  const daysSince = (at: number) => Math.floor((nowMs - at) / DAY_MS) + 1;
+  const timezone = event?.timezone || EVENT_TIMEZONE;
+  const dayOrdinal = (ms: number) => {
+    const [year, month, day] = reminderDayKey(ms, timezone).split("-").map(Number);
+    return Date.UTC(year, month - 1, day) / DAY_MS;
+  };
+  // Calendar days, not 24-hour spans: a day can be 23 or 25 hours across DST.
+  const daysSince = (at: number) => dayOrdinal(nowMs) - dayOrdinal(at) + 1;
   if (computeLateFeeSummary(dueAt, nowMs).isOverdue) {
     return { state: "overdue", daysPastDue: daysSince(dueEnd ?? dueAt) };
   }

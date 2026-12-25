@@ -26,7 +26,7 @@ import { invoiceLifecycle, invoiceStageHref } from "@/lib/invoice-lifecycle";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type InvoiceRow = FunctionReturnType<typeof api.invoices.listEnriched>[number];
-type ProofRow = FunctionReturnType<typeof api.paymentProof.listBoard>[number]["row"];
+type ProofRow = FunctionReturnType<typeof api.paymentProof.listBoard>["items"][number]["row"];
 
 type AttentionItem = {
   id: string;
@@ -249,7 +249,7 @@ export function FinancialHubAttention() {
       (a, b) => (a.primaryEventEndAt ?? a.createdAt) - (b.primaryEventEndAt ?? b.createdAt),
     );
     // The Payments tab's "Proof to verify" group, so its count and this one agree.
-    const proofRows = (board ?? [])
+    const proofRows = (board?.items ?? [])
       .filter((item) => item.group === "proof")
       .map((item) => item.row)
       .sort((a, b) => {

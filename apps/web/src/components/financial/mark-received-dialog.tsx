@@ -42,7 +42,7 @@ export function MarkReceivedDialog({
   invoiceId: Id<"invoices"> | null;
   busy: boolean;
   onConfirm: (invoiceId: Id<"invoices">, values: MarkReceivedValues) => Promise<boolean>;
-  onClose: () => void;
+  onClose: (invoiceId?: Id<"invoices">) => void;
 }) {
   return (
     <Dialog open={invoiceId !== null} onOpenChange={(open) => !open && onClose()}>
@@ -64,7 +64,7 @@ function MarkReceivedForm({
   invoiceId: Id<"invoices">;
   busy: boolean;
   onConfirm: (invoiceId: Id<"invoices">, values: MarkReceivedValues) => Promise<boolean>;
-  onClose: () => void;
+  onClose: (invoiceId?: Id<"invoices">) => void;
 }) {
   const details = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
   const today = usePacificToday();
@@ -91,7 +91,7 @@ function MarkReceivedForm({
           amountUsd: amount,
           reference: reference.trim() || undefined,
           recordAnyway: notOpen,
-        }).then((ok) => ok && onClose());
+        }).then((ok) => ok && onClose(invoiceId));
       }}
     >
       <DialogHeader>
@@ -159,7 +159,7 @@ function MarkReceivedForm({
       </div>
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" onClick={() => onClose()}>
           Cancel
         </Button>
         <Button type="submit" disabled={!canConfirm} data-testid="mark-received-confirm">

@@ -21,7 +21,7 @@ import { useSheetParam } from "@/hooks/use-sheet-param";
 import { api } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
 
-type BoardItem = FunctionReturnType<typeof api.paymentProof.listBoard>[number];
+type BoardItem = FunctionReturnType<typeof api.paymentProof.listBoard>["items"][number];
 type BoardGroup = BoardItem["group"];
 
 const GROUPS: { id: BoardGroup; label: string; description: string }[] = [
@@ -93,7 +93,7 @@ export function PaymentsBoard() {
 
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return (board ?? []).filter(({ row }) => {
+    return (board?.items ?? []).filter(({ row }) => {
       const due = !row.paymentOpen
         ? "later"
         : row.isOverdue
@@ -178,6 +178,12 @@ export function PaymentsBoard() {
             {count("proof")} to verify · {count("overdue")} overdue · {count("pending")} waiting
             {count("not_open") > 0 ? ` · ${count("not_open")} not open yet` : ""} · {formatUsd(owed)} still owed
           </ListSummary>
+          {board.truncated ? (
+            <p className="border border-dashed px-3 py-2 text-sm text-muted-foreground" data-testid="payments-truncated">
+              This tab reads up to 500 open and 500 recently paid invoices, and there are more than that. Some may be
+              missing here; search All invoices for anything you can&apos;t find.
+            </p>
+          ) : null}
           {shown.length === 0 ? (
             <EmptyState>
               {narrowed

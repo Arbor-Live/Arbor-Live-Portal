@@ -1,6 +1,7 @@
 import type { OptimisticLocalStore } from "convex/browser";
 import type { FunctionReturnType } from "convex/server";
 import { api, type Id } from "@/lib/convex-api";
+import { pacificDateKey } from "@/lib/format";
 
 type PaymentQueueRow = FunctionReturnType<typeof api.paymentProof.listByQueue>[number];
 type PaymentQueue = "payment_pending" | "proof_no_receipt" | "payment_received" | "overdue";
@@ -17,11 +18,18 @@ function findRow(
   return null;
 }
 
+/** The stored instant for a chosen day: now for today (or none), else midday Pacific on that day. */
+function receivedAtFor(receivedDate: string | undefined, nowMs: number) {
+  if (!receivedDate || receivedDate === pacificDateKey(nowMs)) return nowMs;
+  const midday = Date.parse(`${receivedDate}T12:00:00-08:00`);
+  return Number.isFinite(midday) ? midday : nowMs;
+}
+
 export function optimisticMarkPaymentReceived(
   localStore: OptimisticLocalStore,
-  args: { invoiceId: Id<"invoices"> },
+  args: { invoiceId: Id<"invoices">; receivedDate?: string; amountUsd?: number; reference?: string },
 ) {
-  const now = Date.now();
+  const now = receivedAtFor(args.receivedDate, Date.now());
   const existing = findRow(localStore, args.invoiceId);
 
   if (existing) {
@@ -47,15 +55,14 @@ export function optimisticMarkPaymentReceived(
   // The Payments tab's board: the row moves to Received.
   for (const entry of localStore.getAllQueries(api.paymentProof.listBoard)) {
     if (entry.value === undefined) continue;
-    localStore.setQuery(
-      api.paymentProof.listBoard,
-      entry.args,
-      entry.value.map((item) =>
+    localStore.setQuery(api.paymentProof.listBoard, entry.args, {
+      ...entry.value,
+      items: entry.value.items.map((item) =>
         item.row.invoiceId === args.invoiceId
           ? { group: "received" as const, row: { ...item.row, paymentReceivedAt: now, isOverdue: false } }
           : item,
       ),
-    );
+    });
   }
 
   const details = localStore.getQuery(api.paymentProof.getByInvoiceId, {
@@ -72,6 +79,8 @@ export function optimisticMarkPaymentReceived(
         status: "payment_received",
         paymentStage: "paid",
         paymentReceivedAt: now,
+        paymentReceivedAmountUsd: args.amountUsd,
+        paymentReceivedReference: args.reference,
         isOverdue: false,
         canRecordProof: false,
       },

@@ -152,6 +152,20 @@ describe("markPaymentReceived", () => {
     );
   });
 
+  test("refuses a date that doesn't exist on the calendar", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    const id = await seedInvoice(t, { number: "INV-8", dueDaysAgo: -10 });
+    const as = asUser(t, staff);
+
+    for (const receivedDate of ["2026-02-31", "2026-13-01", "2025-02-29"]) {
+      await expect(
+        as.mutation(api.paymentProof.markPaymentReceived, { invoiceId: id, receivedDate }),
+      ).rejects.toThrow(/YYYY-MM-DD/);
+    }
+    expect((await getInvoice(t, id))?.paymentReceivedAt).toBeUndefined();
+  });
+
   test("warns when payment isn't open yet, and records it anyway on request", async () => {
     const t = makeTest();
     const staff = await arborStaff(t, "member");
@@ -214,7 +228,7 @@ describe("undoPaymentReceived", () => {
 
 describe("Payments tab membership", () => {
   async function boardGroups(t: Test, user: TestUser) {
-    const board = await asUser(t, user).query(api.paymentProof.listBoard, {});
+    const { items: board } = await asUser(t, user).query(api.paymentProof.listBoard, {});
     return Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]));
   }
 
@@ -250,7 +264,8 @@ describe("Payments tab membership", () => {
     await seedInvoice(t, { number: "OVERDUE", dueDaysAgo: 40, totalUsd: 500 });
     await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: 40, totalUsd: 500 });
 
-    const board = await asUser(t, staff).query(api.paymentProof.listBoard, {});
+    const { items: board, truncated } = await asUser(t, staff).query(api.paymentProof.listBoard, {});
+    expect(truncated).toBe(false);
     const row = (number: string) => board.find((item) => item.row.invoiceNumber === number)!.row;
     expect(row("PAST-DUE")).toMatchObject({ daysPastDue: 10, amountDueUsd: 500, isOverdue: false });
     expect(row("OVERDUE")).toMatchObject({ daysPastDue: 40, amountDueUsd: 525, lateFeeUsd: 25, isOverdue: true });
