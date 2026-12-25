@@ -2682,8 +2682,8 @@ async function liveInvoice(ctx: QueryCtx | MutationCtx, invoiceId: Id<"invoices"
  * them from the Run of Show and the lineup's booking prices), and pull lists
  * are not read or changed.
  *
- * On a multi-day booking the draft links every day that has no live invoice.
- * A void invoice is replaced. Refused for an occurrence of a recurring series
+ * On a multi-day booking the draft links every day that isn't cancelled and
+ * has no live invoice. A void invoice is replaced. Refused for an occurrence of a recurring series
  * (the series shares one invoice), a cancelled event, a hash, and an event
  * from a booking request (the request creates its quote).
  */
@@ -2715,13 +2715,18 @@ export const createDraftForEvent = mutation({
         );
       }
 
-      // A booking whose invoice is gone or void bills all its days again. A day
-      // that left a booking still on its own invoice is a plain event.
+      // A booking whose invoice is gone or void bills its days again. A day
+      // that left a booking still on its own invoice is a plain event. A
+      // cancelled day isn't billed (as on a series quote), so it stays off the
+      // quote: the group sync below turns it into a plain cancelled event.
       const booking = group && !(await liveInvoice(ctx, group.invoiceId)) ? group : null;
       const days = (
         booking
           ? (await listGroupDays(ctx, booking._id)).filter(
-              (day) => day._id === event._id || !day.invoiceId || day.invoiceId === booking.invoiceId,
+              (day) =>
+                day._id === event._id ||
+                (normalizeEventStatus(day.status) !== "cancelled" &&
+                  (!day.invoiceId || day.invoiceId === booking.invoiceId)),
             )
           : [event]
       ).sort((a, b) => a.startAt - b.startAt || a._creationTime - b._creationTime);

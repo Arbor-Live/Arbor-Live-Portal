@@ -7,9 +7,9 @@ import {
   buildInvoiceLineItems,
   crewLineRateUsd,
   emptyDraftLines,
-  isInvoiceDraftDirty,
   layoutArtistBill,
   pullListNotOnQuote,
+  savedBaselineSignature,
   type ArtistRow,
   type LineupAct,
   type ServerArtistLines,
@@ -126,13 +126,14 @@ describe("crewLineRateUsd with day rates", () => {
 });
 
 describe("buildInvoiceLineItems", () => {
-  it("saves where each crew line came from, so a later link keeps what was typed", () => {
+  it("saves each crew line with the source it has, and none when it has none", () => {
     const lines = {
       ...emptyDraftLines(),
       crewRows: [
         { label: "Setup — Sound (Open slot)", quantity: "3", source: "event" as const },
         { label: "Late strike", quantity: "2", source: "manual" as const },
-        { label: "Stage manager", quantity: "4" },
+        { label: "Stage manager", quantity: "4", source: "typed" as const },
+        { label: "Older line", quantity: "1" },
       ],
     };
     const saved = buildInvoiceLineItems(lines, {
@@ -142,63 +143,75 @@ describe("buildInvoiceLineItems", () => {
       customCrewRateUsd: "",
       settings: { crewNormalRateUsd: 20 },
     });
-    expect(saved.map((line) => line.crewSource)).toEqual(["event", "manual", "typed"]);
+    expect(saved.map((line) => line.crewSource)).toEqual(["event", "manual", "typed", undefined]);
+    expect("crewSource" in saved[3]!).toBe(false);
   });
 });
 
-describe("the first save after Create quote", () => {
+describe("savedBaselineSignature", () => {
+  const payloadSignature = '{"lineItems":[1]}';
+
+  it("is empty for a quote stored with no lines, so what the link fills in is unsaved", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, payloadSignature })).toBe("");
+  });
+
+  it("is empty and ready for a quote stored with no lines even when no payload can be built yet", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, payloadSignature: null })).toBe("");
+  });
+
+  it("is what the editor rebuilt for a quote with stored lines, as before", () => {
+    expect(savedBaselineSignature({ storedLineCount: 3, payloadSignature })).toBe(payloadSignature);
+  });
+
+  it("waits for a payload on a quote with stored lines, as before", () => {
+    expect(savedBaselineSignature({ storedLineCount: 3, payloadSignature: null })).toBeNull();
+  });
+});
+
+describe("artistRowsFromLineup", () => {
   const act = (fields: Partial<LineupAct>): LineupAct => ({
     organizationId: "org-a",
     bandName: "The Foos",
     eventId: "friday",
     needId: "n1",
     price: { pricingMode: "fixed_total", totalUsd: 500 },
-    hasPayout: true,
+    payment: null,
     ...fields,
   });
-  const profiles = new Map([["org-a", { ratePerHourUsd: 90, memberCount: 5 }]]);
-  const restated = (lineup: LineupAct[]) => artistRowsFromLineup(lineup, profiles, { restateOnly: true });
+  const position = (invoiceIds: string[]) => [{ needId: "n1", invoiceIds }];
+  const fill = (lineup: LineupAct[], positions = position([])) => artistRowsFromLineup(lineup, positions, "this-quote");
 
-  it("restates an act that is booked, priced and has its payout", () => {
-    expect(restated([act({})])).toMatchObject([
+  it("fills an act that holds a priced position nobody else bills, at the booking's price", () => {
+    expect(fill([act({})])).toMatchObject([
       { organizationId: "org-a", label: "The Foos", eventId: "friday", needId: "n1", rateUsd: "500", fixedTotal: true },
     ]);
   });
 
   it("leaves out an act with no position, which saving would seat", () => {
-    expect(restated([act({ needId: null })])).toEqual([]);
+    expect(fill([act({ needId: null })])).toEqual([]);
   });
 
-  it("leaves out a priced act with no payout, which saving would start", () => {
-    expect(restated([act({ hasPayout: false })])).toEqual([]);
+  it("leaves out an act whose position has no price, so nobody's profile rate becomes the booking", () => {
+    expect(fill([act({ price: null })])).toEqual([]);
   });
 
-  it("gives an unpriced act a $0 row, which leaves its booking unpriced", () => {
-    expect(restated([act({ price: null, hasPayout: false })])).toMatchObject([
-      { needId: "n1", hours: "1", people: "1", rateUsd: "0" },
-    ]);
+  it("leaves out an act another invoice already bills, and keeps one only this quote bills", () => {
+    expect(fill([act({})], position(["other-quote"]))).toEqual([]);
+    expect(fill([act({})], position(["this-quote", "other-quote"]))).toEqual([]);
+    expect(fill([act({})], position(["this-quote"]))).toHaveLength(1);
   });
 
-  it("fills every act, at the profile rate when unpriced, once staff are the ones saving", () => {
-    const rows = artistRowsFromLineup(
-      [act({ needId: null }), act({ organizationId: "org-a", price: null, hasPayout: false })],
-      profiles,
-      { restateOnly: false },
-    );
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toMatchObject({ people: "5", rateUsd: "90" });
+  it("leaves out an act whose unpaid payout is at another amount, which saving would change and unsign", () => {
+    expect(fill([act({ payment: { totalUsd: 450, status: "confirmed" } })])).toEqual([]);
   });
 
-  it("counts the first line typed into a quote stored with no lines as unsaved", () => {
-    const state = { baselineReady: true, hydrated: true, savedSignature: "" };
-    expect(isInvoiceDraftDirty({ ...state, signature: "" })).toBe(false);
-    expect(isInvoiceDraftDirty({ ...state, signature: '{"lineItems":[1]}' })).toBe(true);
+  it("fills an act whose payout is at the agreed price, or already paid", () => {
+    expect(fill([act({ payment: { totalUsd: 500, status: "confirmed" } })])).toHaveLength(1);
+    expect(fill([act({ payment: { totalUsd: 450, status: "paid" } })])).toHaveLength(1);
   });
 
-  it("stays clean when the draft matches what is stored, or before the baseline is known", () => {
-    const signature = '{"lineItems":[1]}';
-    expect(isInvoiceDraftDirty({ baselineReady: true, hydrated: true, signature, savedSignature: signature })).toBe(false);
-    expect(isInvoiceDraftDirty({ baselineReady: false, hydrated: true, signature, savedSignature: "" })).toBe(false);
+  it("leaves out an act whose position isn't among the ones read", () => {
+    expect(fill([act({})], [])).toEqual([]);
   });
 });
 

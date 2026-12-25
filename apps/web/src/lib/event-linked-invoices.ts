@@ -54,21 +54,33 @@ export function makePrimaryInvoice(current: LinkedInvoiceIds, invoiceId: string)
   };
 }
 
+/**
+ * The invoice whose booking the user chose to join, to send with the save, or
+ * undefined. Only a choice the user was really asked for counts: when the
+ * invoice billed nobody there was nothing to choose, and if another tab links
+ * it meanwhile the server asks rather than forming a booking unasked.
+ */
+export function bookingChoice(choice: { as: "day" | "extra"; asked: boolean }, invoiceId: string) {
+  return choice.asked && choice.as === "day" ? invoiceId : undefined;
+}
+
 /** A day of a booking, as far as starting its quote goes. */
 type BookingDay = { _id: string; status: string; invoiceId?: string; sourceEventRequestId?: string };
 
 /**
- * How a booking with no live invoice gets its quote. Days that came from a
- * booking request get it from the request, so the client tracks one quote.
- * Otherwise any day that isn't cancelled stands for the booking: the quote
- * links every day the old invoice (`replacedInvoiceId`, void or gone) left.
+ * How a booking with no live invoice gets its quote.
+ * - Days from a booking request get it from the request, so the client tracks
+ *   one quote. Once that quote is void the request can't make another, so
+ *   staff create an invoice in Ops Center and link it ("link").
+ * - Otherwise any day that isn't cancelled stands for the booking: the quote
+ *   links every day the old invoice (`replacedInvoiceId`, void or gone) left.
  */
 export function bookingQuoteStart(
   days: readonly BookingDay[],
   replacedInvoiceId: string | undefined,
-): { kind: "request"; requestId: string } | { kind: "create"; eventId: string } | null {
+): { kind: "request"; requestId: string } | { kind: "link" } | { kind: "create"; eventId: string } | null {
   const requestId = days.find((day) => day.sourceEventRequestId)?.sourceEventRequestId;
-  if (requestId) return { kind: "request", requestId };
+  if (requestId) return replacedInvoiceId ? { kind: "link" } : { kind: "request", requestId };
   const day = days.find(
     (candidate) =>
       candidate.status !== "cancelled" && (!candidate.invoiceId || candidate.invoiceId === replacedInvoiceId),

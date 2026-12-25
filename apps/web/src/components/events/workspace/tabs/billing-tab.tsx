@@ -27,6 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import type { SearchableSelectOption } from "@/components/inventory/searchable-select";
 import { CreateQuoteButton } from "@/components/events/create-quote-button";
+import { bookingQuoteStart } from "@/lib/event-linked-invoices";
 import { EventLinkedInvoicesField } from "@/components/events/event-linked-invoices-field";
 import { formatDateTime, formatHours, formatUsd } from "@/lib/format";
 import {
@@ -211,12 +212,11 @@ export function BillingTab() {
     linkedInvoice?._id === draft.invoiceId &&
     linkedInvoice.status === "void";
   const hasNoLiveInvoice = (!draft.invoiceId && !eventData?.event.invoiceId) || primaryIsVoid;
-  // A recurring series shares one invoice, created from the series page, and
-  // a cancelled event isn't billed.
-  const canCreateQuote =
-    canEdit && !readOnly && !seriesMeta && hasNoLiveInvoice && eventData?.event.status !== "cancelled";
-  // A booking request tracks one quote, so its events get theirs from the request.
-  const sourceRequestId = eventData?.event.sourceEventRequestId;
+  // A recurring series shares one invoice, created from the series page.
+  const quoteStart =
+    eventData && canEdit && !readOnly && !seriesMeta && hasNoLiveInvoice
+      ? bookingQuoteStart([eventData.event], primaryIsVoid ? eventData.event.invoiceId : undefined)
+      : null;
   const hasUnsavedEdits = dirty.size > 0;
   const costLabel = seriesMeta ? "Total series cost (projected)" : "Total event cost";
 
@@ -270,11 +270,16 @@ export function BillingTab() {
         </CardHeader>
         <CardContent className="space-y-4">
           <Field label="Linked invoices" icon={ReceiptIcon}>
-            {canCreateQuote ? (
+            {quoteStart?.kind === "link" ? (
+              <p className="text-sm text-muted-foreground" data-testid="event-quote-void-request">
+                {linkedInvoice?.invoiceNumber ?? "The linked invoice"} is void. Create a new invoice in Ops
+                Center and link it here.
+              </p>
+            ) : quoteStart ? (
               <div className="flex flex-wrap items-center gap-2">
-                {sourceRequestId ? (
+                {quoteStart.kind === "request" ? (
                   <Button asChild type="button" size="sm" data-testid="create-quote-from-request">
-                    <Link href={`/dashboard/ops-center/requests/${sourceRequestId}`}>
+                    <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
                       <ReceiptIcon />
                       Create quote from the booking request
                     </Link>
@@ -285,7 +290,7 @@ export function BillingTab() {
                 {primaryIsVoid ? (
                   <span className="text-xs text-muted-foreground">The linked invoice is void.</span>
                 ) : null}
-                {hasUnsavedEdits && !sourceRequestId ? (
+                {hasUnsavedEdits && quoteStart.kind === "create" ? (
                   <span className="text-xs text-muted-foreground">Save your changes first.</span>
                 ) : null}
               </div>

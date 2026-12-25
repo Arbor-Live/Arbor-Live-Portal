@@ -214,7 +214,11 @@ export function EventGroupBudgetTab({
           ) : multiDay ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm text-muted-foreground">
-                {series.invoiceId ? `${linkedInvoiceNumber} is void.` : "No invoice is linked to these days."}
+                {!series.invoiceId
+                  ? "No invoice is linked to these days."
+                  : quoteStart?.kind === "link"
+                    ? `${linkedInvoiceNumber} is void. Create a new invoice in Ops Center and link it from each day's Billing tab.`
+                    : `${linkedInvoiceNumber} is void.`}
               </p>
               {canCreateQuote && quoteStart?.kind === "request" ? (
                 <Button type="button" size="sm" asChild data-testid="create-quote-from-request">

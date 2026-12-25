@@ -810,36 +810,46 @@ Update `YEARS` there when the Registrar publishes new dates.
 - **Create quote from an event.** The event Billing tab (no primary invoice,
   or a void one) and a multi-day booking's Budget tab create the quote in one
   click (`invoices.createDraftForEvent`): a draft that is already the primary
-  invoice of the event, or of every day of the booking that has none, with
-  the event's host, the host's billing contact when it has exactly one, and a
-  due date of Day 1 + 30 days. Crew and lineup lines come from the link, as on
-  any linked quote, and the editor saves them on first open. That first save
-  happens without a staff edit, so its lineup lines only restate bookings: an
-  act gets a line when it holds a position and is either unpriced (a $0 line)
-  or priced with its payout already started; other acts show on the bill as
-  positions to price. Pull lists are never read into a quote: while a billed
-  day has gear and the quote has no equipment lines, the editor's Events card
-  says to add the gear under Equipment. Not offered on a cancelled event, an
-  occurrence of a recurring series (the series page creates its quote), or an
-  event from a booking request (the request creates its quote, so the client
-  tracks one).
+  invoice of the event, or of every day of the booking that isn't cancelled
+  and has none, with the event's host (an archived host counts as none), the
+  host's billing contact when it has exactly one, and a due date of Day 1 +
+  30 days. A cancelled day stays off the quote and becomes a plain cancelled
+  event; a booking left with one billed day is no longer a booking. Pull
+  lists are never read into a quote: while a billed day has gear and the
+  quote has no equipment lines, the editor's Events card says to add the gear
+  under Equipment. Not offered on a cancelled event, an occurrence of a
+  recurring series (the series page creates its quote), or an event from a
+  booking request (the request creates its quote, so the client tracks one;
+  once that quote is void, staff create an invoice in Ops Center and link it).
+- **A quote stored with no lines has nothing saved.** The editor fills crew
+  lines from the Run of Show and artist lines from the lineup. On a quote
+  with no stored line items those lines are unsaved: an unsent draft
+  autosaves them, and any other quote shows unsaved changes. So a quote just
+  created from an event, a series or a booking request lists and sends with
+  what the editor shows. A quote with stored lines opens clean, as before.
+- **Which acts the editor fills in.** For a quote with no artist line yet, an
+  act on the lineup gets a line at its booking price when it holds a
+  position, the position has a price, no other invoice has a line for that
+  position, and its payout (unless paid) is at that price. Every other act
+  stays an open position on the bill, which staff price with a click. So a
+  line nobody chose never sets a price, seats an act, clears a payout
+  signature or bills an act twice.
 - **Asking before a booking forms.** Making an invoice the primary of an event
   when it already bills another event groups the two into a multi-day
   booking. The event Billing tab asks first, on adding an invoice and on
   "Make primary": bill the events as days of one booking, or keep the event
   separate and add the invoice as an extra. `events.update` refuses the first
-  without that choice (`joinBooking`). Removing a primary promotes the next
-  invoice only when that forms no booking. The quote editor's Events card
-  lists a quote's days and separately linked events; linking and unlinking
-  happen on the event.
+  without that choice (`joinBooking`), which the tab sends only when it asked.
+  Removing a primary promotes the next invoice only when that forms no
+  booking. The quote editor's Events card lists a quote's days and separately
+  linked events; linking and unlinking happen on the event.
 - **Where a crew line came from** (`invoiceLineItems.crewSource`): `event`
   lines are rebuilt from the Run of Show or series template each time the
   editor loads; `manual` lines are hand-added hours on a linked quote; `typed`
-  lines were typed into a quote with no event. Manual and typed lines are
-  kept when a quote is linked. A line with no source (saved before sources
-  were recorded) reads as a schedule line on a linked quote, and is marked
-  `event` when its quote loses its last event, so linking again bills the
-  schedule once.
+  lines were typed (or edited) on a quote with no event. Manual and typed
+  lines are kept when a quote is linked. A line with no source was saved
+  before sources were recorded: it keeps none, and on a linked quote it reads
+  as a schedule line, as it always did.
 - Line items live in a child table, sectioned as equipment package/type,
   external rental, artist, crew, fee. Totals are recomputed server-side
   (`recalculateTotals`); equipment pricing is `subsidized`/`nonSubsidized`

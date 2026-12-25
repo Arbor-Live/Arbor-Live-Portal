@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addLinkedInvoice,
+  bookingChoice,
   bookingQuoteStart,
   makePrimaryInvoice,
   removeLinkedInvoice,
@@ -84,6 +85,22 @@ describe("an extra invoice taking over as primary", () => {
   });
 });
 
+describe("the booking choice sent with the save", () => {
+  it("is sent when the user was asked and chose to bill the events as days", () => {
+    expect(bookingChoice({ as: "day", asked: true }, "inv-1")).toBe("inv-1");
+  });
+
+  it("is not sent when the invoice billed nobody, so nobody was asked", () => {
+    // If another tab links the same invoice first, the server then refuses
+    // this save and asks, instead of forming a booking unasked.
+    expect(bookingChoice({ as: "day", asked: false }, "inv-1")).toBeUndefined();
+  });
+
+  it("is not sent for a separate event", () => {
+    expect(bookingChoice({ as: "extra", asked: true }, "inv-1")).toBeUndefined();
+  });
+});
+
 describe("how a booking with no live invoice gets its quote", () => {
   const day = (fields: Partial<{ _id: string; status: string; invoiceId: string; sourceEventRequestId: string }>) => ({
     _id: "day-1",
@@ -103,6 +120,16 @@ describe("how a booking with no live invoice gets its quote", () => {
       kind: "request",
       requestId: "req-1",
     });
+  });
+
+  it("has staff link a new invoice once a booking request's own quote is void", () => {
+    expect(bookingQuoteStart([day({ invoiceId: "void-1", sourceEventRequestId: "req-1" })], "void-1")).toEqual({
+      kind: "link",
+    });
+  });
+
+  it("offers nothing for a cancelled event", () => {
+    expect(bookingQuoteStart([day({ status: "cancelled" })], undefined)).toBeNull();
   });
 
   it("counts a day still on the void invoice as unbilled, and offers nothing when every day is billed elsewhere", () => {

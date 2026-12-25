@@ -153,9 +153,10 @@ describe("invoice crew rows count a person's shared time once", () => {
   });
 });
 
-describe("crew rows across linking and relinking an event", () => {
-  const typed: InvoiceCrewRow = { label: "Stage manager", quantity: "4", hours: "4", people: "1" };
+describe("crew rows when a quote gets an event", () => {
+  const typed: InvoiceCrewRow = { label: "Stage manager", quantity: "4", hours: "4", people: "1", source: "typed" };
   const extraHours: InvoiceCrewRow = { label: "Late strike", quantity: "2", source: "manual" };
+  const older: InvoiceCrewRow = { label: "Older line", quantity: "1" };
   const schedule = (label: string): InvoiceCrewRow => ({ label, quantity: "3", source: "event" });
 
   it("keeps rows typed before the quote had an event, as hand-added hours", () => {
@@ -163,17 +164,12 @@ describe("crew rows across linking and relinking an event", () => {
     expect(rows).toEqual([schedule("Setup — Sound (Open slot)"), { ...typed, source: "manual" }]);
   });
 
-  it("replaces the old schedule rows and keeps every hand-added row when the schedule is read again", () => {
-    const linked = mergeEventCrewWithManualRows([schedule("Setup — Sound (Open slot)")], [typed, extraHours]);
-    const reread = mergeEventCrewWithManualRows([schedule("Show — Lights (Alex)")], linked);
-    expect(reread).toEqual([schedule("Show — Lights (Alex)"), { ...typed, source: "manual" }, extraHours]);
-  });
-
-  it("drops a schedule row left on the quote instead of doubling it", () => {
-    const stale = schedule("Setup — Sound (Open slot)");
-    expect(mergeEventCrewWithManualRows([schedule("Setup — Sound (Alex)")], [stale])).toEqual([
-      schedule("Setup — Sound (Alex)"),
-    ]);
+  it("replaces every row a schedule produced, and a row with no source, as it always did", () => {
+    const rows = mergeEventCrewWithManualRows(
+      [schedule("Show — Lights (Alex)")],
+      [schedule("Setup — Sound (Open slot)"), older, extraHours],
+    );
+    expect(rows).toEqual([schedule("Show — Lights (Alex)"), extraHours]);
   });
 });
 
@@ -181,7 +177,7 @@ describe("crew rows a quote loads with", () => {
   const row = (label: string): InvoiceCrewRow => ({ label, quantity: "3" });
   const saved = [
     { row: row("Setup — Sound (Open slot)"), source: "event" as const },
-    { row: row("Older schedule line"), source: undefined },
+    { row: row("Older line"), source: undefined },
     { row: row("Late strike"), source: "manual" as const },
     { row: row("Stage manager"), source: "typed" as const },
   ];
@@ -202,19 +198,27 @@ describe("crew rows a quote loads with", () => {
     ]);
   });
 
-  it("loads every line on an unlinked quote, with a left-over schedule line still marked", () => {
+  it("loads every line on an unlinked quote with the source it was saved with", () => {
     expect(crewRowsOnLoad(saved, "none").map((line) => [line.label, line.source])).toEqual([
       ["Setup — Sound (Open slot)", "event"],
-      ["Older schedule line", undefined],
+      ["Older line", undefined],
       ["Late strike", "manual"],
-      ["Stage manager", undefined],
+      ["Stage manager", "typed"],
     ]);
   });
 
-  it("bills an older quote's schedule once after it is unlinked and linked again", () => {
-    // Its saved schedule line has no source. Linked, the editor rebuilds it.
+  it("bills an older quote's schedule once after unlink, save and relink (or duplicate, save and link)", () => {
+    // Saved before sources were recorded: the schedule line has none.
     const olderQuote = [{ row: row("Setup — Sound (Open slot)"), source: undefined }];
+    // Unlinked (or a duplicate, which has no event): the line loads with no
+    // source, so a save writes it back with none.
+    const unlinked = crewRowsOnLoad(olderQuote, "none");
+    expect(unlinked.map((line) => line.source)).toEqual([undefined]);
+    const savedAgain = unlinked.map((line) => ({ row: line, source: line.source }));
+    // Linked: nothing is kept from it, and the schedule supplies its line once.
     const rebuilt: InvoiceCrewRow = { ...row("Setup — Sound (Open slot)"), source: "event" };
-    expect(mergeEventCrewWithManualRows([rebuilt], crewRowsOnLoad(olderQuote, "event"))).toEqual([rebuilt]);
+    expect(mergeEventCrewWithManualRows([rebuilt], crewRowsOnLoad(savedAgain, "event"))).toEqual([rebuilt]);
+    // And if the event is linked while the unlinked quote is open:
+    expect(mergeEventCrewWithManualRows([rebuilt], unlinked)).toEqual([rebuilt]);
   });
 });

@@ -41,10 +41,10 @@ export type InvoiceCrewRow = {
   rateUsd?: string;
   /**
    * "event": built from a linked schedule, and rebuilt whenever it is read.
-   * "manual": added by hand on a linked quote. Unset: typed into a quote that
-   * has no event (saved as "typed").
+   * "manual": added by hand on a linked quote. "typed": typed into a quote
+   * that has no event. Unset: saved before sources were recorded.
    */
-  source?: "event" | "manual";
+  source?: "event" | "manual" | "typed";
   userId?: string;
   /** Assignee compensation mode — used for Lead tagging / rate resolution. */
   rateMode?: CrewCompensationRateMode;
@@ -396,50 +396,49 @@ export function buildCrewRowsFromLinkedEvent(
   return buildCrewRowsFromSlots(slots, sectionOrder, options);
 }
 
+/** Hand-added on a linked quote, or typed before the quote had an event: the rows a schedule never replaces. */
+function isHandAdded(source: InvoiceCrewRow["source"]) {
+  return source === "manual" || source === "typed";
+}
+
 /**
- * The crew rows after reading a linked schedule: its rows, then every row no
- * schedule produced. Those were added by hand, including rows typed before
- * the quote had an event, and stay on the quote as extra hours.
+ * The crew rows after reading a linked schedule: its rows, then the rows
+ * staff added by hand, as extra hours. Every other row is one the schedule
+ * replaces, including a row with no recorded source.
  */
 export function mergeEventCrewWithManualRows(
   eventRows: InvoiceCrewRow[],
   currentRows: InvoiceCrewRow[],
 ): InvoiceCrewRow[] {
   const handRows = currentRows
-    .filter((row) => row.source !== "event")
+    .filter((row) => isHandAdded(row.source))
     .map((row) => (row.source === "manual" ? row : { ...row, source: "manual" as const }));
   return [...eventRows, ...handRows];
 }
 
 /** A crew line's source as saved (`invoiceLineItems.crewSource`); unset on lines saved before sources were recorded. */
-export type SavedCrewSource = "event" | "manual" | "typed" | undefined;
+export type SavedCrewSource = InvoiceCrewRow["source"];
 
 /**
  * The crew rows a quote starts with when it loads, from its saved lines.
- * - Linked to an event: only the hand-added lines ("manual", and "typed" from
- *   before the quote had an event). The schedule supplies the rest.
+ * - Linked to an event: only the hand-added lines. The schedule supplies the
+ *   rest, and a line with no source reads as one of its lines, as it always did.
  * - Linked to a series: those hand-added lines, plus every other saved line
  *   as a schedule line for the template to replace.
- * - Not linked: every saved line. A schedule line left from an earlier link
- *   keeps its mark, so linking again replaces it.
- * A line with no saved source is a schedule line on a linked quote (as it
- * always was) and a typed line on an unlinked one.
+ * - Not linked: every saved line with the source it was saved with, so a
+ *   save writes each one back as it was.
  */
 export function crewRowsOnLoad(
   saved: ReadonlyArray<{ row: InvoiceCrewRow; source: SavedCrewSource }>,
   link: "event" | "series" | "none",
 ): InvoiceCrewRow[] {
-  if (link === "none") {
-    return saved.map(({ row, source }) => ({ ...row, source: source === "typed" ? undefined : source }));
-  }
+  if (link === "none") return saved.map(({ row, source }) => ({ ...row, source }));
   const rows = saved.map(({ row, source }) => ({
     ...row,
-    source: source === "manual" || source === "typed" ? ("manual" as const) : ("event" as const),
+    source: isHandAdded(source) ? ("manual" as const) : ("event" as const),
   }));
   return link === "event" ? rows.filter((row) => row.source === "manual") : rows;
 }
-
-
 
 export function buildInvoiceCrewRowsFromShiftTemplateDrafts(args: {
   drafts: SeriesShiftTemplateDraft[];

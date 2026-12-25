@@ -194,20 +194,6 @@ export function emptyArtistRow(eventId?: string): ArtistRow {
 }
 
 /**
- * Whether the draft differs from what is stored. A draft with no line has no
- * signature and is never dirty; a stored quote with no line has the empty
- * signature, so the first valid line typed into it is unsaved.
- */
-export function isInvoiceDraftDirty(args: {
-  baselineReady: boolean;
-  hydrated: boolean;
-  signature: string;
-  savedSignature: string;
-}) {
-  return args.baselineReady && args.hydrated && args.signature !== "" && args.signature !== args.savedSignature;
-}
-
-/**
  * Whether to say that a billed day's pull list isn't on the quote. A quote
  * never reads pull lists, so gear planned on the event is only billed once
  * staff add equipment lines. The note shows until they have added one, even
@@ -217,6 +203,16 @@ export function pullListNotOnQuote(args: { daysWithPullListGear: number; equipme
   return args.daysWithPullListGear > 0 && args.equipmentLineCount === 0;
 }
 
+/**
+ * The signature the editor treats as saved once its inputs have loaded, or
+ * null while that can't be known. A quote stored with no line items has
+ * nothing saved: whatever its link fills in, or staff type, is unsaved. A
+ * quote with stored lines opens clean on what the editor rebuilt from them.
+ */
+export function savedBaselineSignature(args: { storedLineCount: number; payloadSignature: string | null }) {
+  return args.storedLineCount === 0 ? "" : args.payloadSignature;
+}
+
 /** An act on a linked event's lineup, as the quote editor reads it. */
 export type LineupAct = {
   organizationId: string;
@@ -224,47 +220,46 @@ export type LineupAct = {
   eventId: string;
   needId: string | null;
   price: Parameters<typeof artistRowPriceFields>[0] | null;
-  /** The act already has a payout on this event. */
-  hasPayout: boolean;
+  /** The act's payout on this event, if it has one. */
+  payment: { totalUsd: number; status: string } | null;
 };
 
 /**
- * The artist rows a quote starts with from its event's lineup: each act at its
- * booking's price, else at the act's profile rate.
- *
- * `restateOnly` is for a quote the editor saves without a staff edit (opened
- * by Create quote). Saving a line can seat its act, price its booking and
- * start its payout, so those rows only restate what the lineup already says:
- * - an act with no position gets no row (saving one would give it a position);
- * - a priced act gets a row only once its payout exists (saving would start it);
- * - an unpriced act gets a $0 row, which leaves the booking's price alone.
- * Acts left out still show on the bill as positions staff price with a click.
+ * The artist lines the editor fills in by itself from a linked event's
+ * lineup, for a quote that has none yet. Nobody chose these lines, so an act
+ * only gets one when saving it changes nothing that was agreed:
+ * - it holds a position, and the position has a price (the line bills it);
+ * - no other invoice has a line for that position (it would be billed twice);
+ * - its payout, unless already paid, is at that price (saving would change
+ *   the payout and clear its signature).
+ * Every other act stays an open position on the bill, which staff price with
+ * a click.
  */
 export function artistRowsFromLineup(
   lineup: readonly LineupAct[],
-  profileByAct: ReadonlyMap<string, { ratePerHourUsd: number; memberCount: number }>,
-  options: { restateOnly: boolean },
+  positions: ReadonlyArray<{ needId: string; invoiceIds: readonly string[] }>,
+  invoiceId: string | undefined,
 ): ArtistRow[] {
-  return lineup
-    .filter((act) => !options.restateOnly || (act.needId && (!act.price || act.hasPayout)))
-    .map((act) => {
-      const base = {
+  const positionById = new Map(positions.map((position) => [position.needId, position]));
+  return lineup.flatMap((act) => {
+    const position = act.needId ? positionById.get(act.needId) : undefined;
+    if (!act.needId || !act.price || !position) return [];
+    if (!position.invoiceIds.every((id) => id === invoiceId)) return [];
+    const payoutDiffers =
+      act.payment !== null &&
+      act.payment.status !== "paid" &&
+      Math.abs(act.payment.totalUsd - act.price.totalUsd) > 0.005;
+    if (payoutDiffers) return [];
+    return [
+      {
         organizationId: act.organizationId,
         label: act.bandName,
         eventId: act.eventId,
-        needId: act.needId ?? undefined,
-      };
-      // The booking's price is the one the quote bills.
-      if (act.price) return { ...base, ...artistRowPriceFields(act.price) };
-      if (options.restateOnly) return { ...base, hours: "1", people: "1", rateUsd: "0" };
-      const profile = profileByAct.get(act.organizationId);
-      return {
-        ...base,
-        hours: "1",
-        people: profile && profile.memberCount > 0 ? profile.memberCount.toString() : "1",
-        rateUsd: profile && profile.ratePerHourUsd > 0 ? profile.ratePerHourUsd.toString() : "0",
-      };
-    });
+        needId: act.needId,
+        ...artistRowPriceFields(act.price),
+      },
+    ];
+  });
 }
 
 export function isTbdArtist(row: Pick<ArtistRow, "organizationId">) {
@@ -587,8 +582,9 @@ export function buildInvoiceLineItems(lines: InvoiceDraftLines, ctx: LineItemCon
       rateUsd: crewLineRateUsd(row, ctx.crewRateMode, ctx.customCrewRateUsd, ctx.settings),
       ...(split ? { memberCount: split.people, performanceHours: split.hours } : {}),
       // Where the line came from, so a reload (or a later link) keeps what was
-      // typed and rebuilds only what a schedule produced.
-      crewSource: row.source ?? ("typed" as const),
+      // typed and rebuilds what a schedule produced. A line saved before
+      // sources were recorded has none, and keeps none.
+      ...(row.source ? { crewSource: row.source } : {}),
     });
   }
   for (const row of lines.fees) {

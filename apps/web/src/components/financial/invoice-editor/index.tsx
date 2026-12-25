@@ -31,14 +31,11 @@ import { useInvoiceDraft, type InvoiceDraft } from "./use-invoice-draft";
 export function InvoiceEditor({
   invoiceId,
   initialIssueDate,
-  savePrefill,
 }: {
   invoiceId?: Id<"invoices">;
   initialIssueDate?: string;
-  /** Opened right after "Create quote": save the prefilled lines once they load. */
-  savePrefill?: boolean;
 }) {
-  const draft = useInvoiceDraft({ invoiceId, initialIssueDate, savePrefill });
+  const draft = useInvoiceDraft({ invoiceId, initialIssueDate });
   const lookupId = draft.activeInvoiceId ?? invoiceId;
   const sourceRequest = useQuery(
     api.eventRequests.getByLinkedInvoiceId,

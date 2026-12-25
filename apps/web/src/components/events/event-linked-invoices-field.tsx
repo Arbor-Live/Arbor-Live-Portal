@@ -14,6 +14,7 @@ import {
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import {
   addLinkedInvoice,
+  bookingChoice,
   makePrimaryInvoice,
   removeLinkedInvoice,
   type LinkedInvoiceIds,
@@ -63,19 +64,20 @@ export function EventLinkedInvoicesField({
 
   /**
    * How an invoice joins as this event's primary. Leading the event groups it
-   * with any event the invoice already bills, so that is asked first. Null
-   * means the question was dismissed.
+   * with any event the invoice already bills, so that is asked first. `asked`
+   * says the user really made the choice; null means they dismissed it.
    */
   async function askHowToLead(invoiceId: string) {
     const billed = (
       await convex.query(api.invoices.listPrimaryEvents, { id: invoiceId as Id<"invoices"> })
     ).filter((event) => event._id !== eventId);
-    if (billed.length === 0) return "day" as const;
-    return await bookingLinkPrompt.ask({
+    if (billed.length === 0) return { as: "day" as const, asked: false };
+    const choice = await bookingLinkPrompt.ask({
       quoteLabel: optionById.get(invoiceId)?.label ?? "This invoice",
       eventTitle: eventTitle.trim() || "this event",
       billedEventTitles: billed.map((event) => event.title),
     });
+    return choice ? { as: choice, asked: true } : null;
   }
 
   /** One check at a time, with a failed lookup reported instead of guessed around. */
@@ -102,7 +104,7 @@ export function EventLinkedInvoicesField({
       const links = latestLinks.current;
       const alreadyLinked = links.primaryInvoiceId === invoiceId || links.additionalInvoiceIds.includes(invoiceId);
       if (choice && !alreadyLinked) {
-        onChange(addLinkedInvoice(links, invoiceId, choice), choice === "day" ? invoiceId : undefined);
+        onChange(addLinkedInvoice(links, invoiceId, choice.as), bookingChoice(choice, invoiceId));
       }
     });
   }
@@ -124,8 +126,9 @@ export function EventLinkedInvoicesField({
 
   function makePrimary(invoiceId: string) {
     void withBookingCheck(async () => {
-      if ((await askHowToLead(invoiceId)) === "day") {
-        onChange(makePrimaryInvoice(latestLinks.current, invoiceId), invoiceId);
+      const choice = await askHowToLead(invoiceId);
+      if (choice?.as === "day") {
+        onChange(makePrimaryInvoice(latestLinks.current, invoiceId), bookingChoice(choice, invoiceId));
       }
     });
   }

@@ -10,15 +10,10 @@ import { Button } from "@/components/ui/button";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { notify } from "@/lib/notify";
 
-/** The quote editor, told to save the lines the new quote's link fills in. */
-export function prefilledQuoteHref(invoiceId: string) {
-  return `/dashboard/ops-center/invoices/${invoiceId}?prefill=1`;
-}
-
 /**
  * One click from an event to its quote: a draft that is already the event's
- * invoice (every day's, on a multi-day booking), opened in the editor with
- * host, crew, lineup and pull-list lines filled in.
+ * invoice (every billed day's, on a multi-day booking), opened in the editor,
+ * which fills in crew and lineup lines from the event and saves them.
  */
 export function CreateQuoteButton({
   eventId,
@@ -45,7 +40,7 @@ export function CreateQuoteButton({
         managerName: shell?.account?.name ?? "Manager",
         managerEmail: shell?.account?.email ?? undefined,
       });
-      router.push(prefilledQuoteHref(result.id));
+      router.push(`/dashboard/ops-center/invoices/${result.id}`);
     } catch (error) {
       notify.error(getConvexErrorMessage(error, "Could not create the quote."));
       setCreating(false);

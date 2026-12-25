@@ -43,8 +43,8 @@ import {
   emptyDraftFields,
   emptyDraftLines,
   formatInvoiceDiscountInputValue,
-  isInvoiceDraftDirty,
   isTbdArtist,
+  savedBaselineSignature,
   serverArtistLinesByNeed,
   type CrewRow,
   type EquipmentRow,
@@ -75,16 +75,9 @@ export type ApprovedChange = {
 export function useInvoiceDraft({
   invoiceId,
   initialIssueDate,
-  savePrefill = false,
 }: {
   invoiceId?: Id<"invoices">;
   initialIssueDate?: string;
-  /**
-   * The quote was just created from an event and has no lines of its own yet:
-   * save the lines its link fills in once they are ready, so the quote lists
-   * and sends with what the editor shows.
-   */
-  savePrefill?: boolean;
 }) {
   const router = useRouter();
   const { confirm } = useAppDialog();
@@ -115,7 +108,6 @@ export function useInvoiceDraft({
   const baselineSignaturePendingRef = useRef(false);
   const serverArtistLinesRef = useRef<ReturnType<typeof serverArtistLinesByNeed> | null>(null);
   const savedCrewSnapshotRef = useRef<Array<{ row: CrewRow; source: SavedCrewSource }>>([]);
-  const prefillSpentRef = useRef(false);
   const crewRowsByEventRef = useRef<Map<string, InvoiceCrewRow[]>>(new Map());
   const crewBucketsHydratedInvoiceRef = useRef<string | null>(null);
 
@@ -132,6 +124,7 @@ export function useInvoiceDraft({
     pullListSyncStatus,
     bandsForArtists,
     eventPerformers,
+    artistPositions,
     createDraft,
     updateDraft,
     scaffoldPullListFromInvoice,
@@ -571,27 +564,15 @@ export function useInvoiceDraft({
     if (artistsHydratedFromInvoiceRef.current) return;
     if (artistsBootstrappedFromEventRef.current) return;
     if (!linkedEvent || linkedSeries) return;
-    if (eventPerformers === undefined || bandsForArtists === undefined) return;
+    // The fill needs each position's other invoices, so it waits for them too.
+    if (eventPerformers === undefined || artistPositions === undefined) return;
 
     artistsBootstrappedFromEventRef.current = true;
-    if (eventPerformers.length === 0) return;
-
-    const profileByAct = new Map(
-      bandsForArtists.map((band) => [
-        band.organizationId,
-        { ratePerHourUsd: band.performerHourlyRateUsd, memberCount: band.memberCount },
-      ]),
-    );
+    const filled = artistRowsFromLineup(eventPerformers, artistPositions, activeInvoiceId);
+    if (filled.length === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time bootstrap from event performers
-    setSection(
-      "artists",
-      artistRowsFromLineup(
-        eventPerformers.map((act) => ({ ...act, hasPayout: act.payment !== null })),
-        profileByAct,
-        { restateOnly: savePrefill },
-      ),
-    );
-  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, bandsForArtists, savePrefill, setSection]);
+    setSection("artists", filled);
+  }, [invoiceFieldsHydrated, linkedEvent, linkedSeries, eventPerformers, artistPositions, activeInvoiceId, setSection]);
 
   // --- Host, contact, manager ---------------------------------------------
 
@@ -655,12 +636,8 @@ export function useInvoiceDraft({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately not on the catalog lookups; see the hook doc
   }, [fields, lines, groups, contacts]);
 
-  const isDraftDirty = isInvoiceDraftDirty({
-    baselineReady: editorBaselineReady,
-    hydrated: invoiceFieldsHydrated,
-    signature: draftSignature,
-    savedSignature: lastSavedSignature,
-  });
+  const isDraftDirty =
+    editorBaselineReady && invoiceFieldsHydrated && draftSignature !== "" && draftSignature !== lastSavedSignature;
 
   // Saving gives a new artist line its bill position on the server. Adopt that
   // id so the next save keeps the same position instead of opening another.
@@ -751,13 +728,17 @@ export function useInvoiceDraft({
     }
 
     const payload = buildPayload();
-    if (!payload) return;
+    const baseline = savedBaselineSignature({
+      storedLineCount: invoiceData?.lineItems.length ?? 0,
+      payloadSignature: payload ? JSON.stringify(payload) : null,
+    });
+    if (baseline === null) return;
 
     // One-time baseline establishment once all async dependencies (linked
     // event/series, groups, contacts, crew bootstrap) have settled, guarded
     // by baselineSignaturePendingRef so it never re-fires after that.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLastSavedSignature(JSON.stringify(payload));
+    setLastSavedSignature(baseline);
     baselineSignaturePendingRef.current = false;
     setEditorBaselineReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- buildPayload is recreated each render; deps are its closed-over fields
@@ -966,43 +947,6 @@ export function useInvoiceDraft({
 
     return true;
   }
-
-  // The prefill save writes what the editor shows, so it waits for everything
-  // that fills a line in or prices one: the catalog names equipment lines are
-  // saved under, the lineup that adds the artist lines, and the crew rates.
-  const prefillInputsLoaded =
-    invoiceFieldsHydrated &&
-    linkedEvent !== undefined &&
-    (packages !== undefined || lines.equipmentPackages.every((row) => !row.refId)) &&
-    (types !== undefined || lines.equipmentTypes.every((row) => !row.refId)) &&
-    (!linkedEvent || Boolean(linkedSeries) || (eventPerformers !== undefined && bandsForArtists !== undefined)) &&
-    managerList !== undefined &&
-    settings !== undefined;
-  useEffect(() => {
-    if (!savePrefill || prefillSpentRef.current) return;
-    if (!activeInvoiceId || !prefillInputsLoaded || saving) return;
-    // Re-armed on every line change, so it acts once the lines have settled.
-    const timer = window.setTimeout(() => {
-      const dropFlag = () => router.replace(`/dashboard/ops-center/invoices/${activeInvoiceId}`);
-      if (!buildPayload()) {
-        // Nothing was prefilled. The stored quote, with no lines, is what is
-        // saved: the first line staff type is unsaved and saves like any other.
-        prefillSpentRef.current = true;
-        baselineSignaturePendingRef.current = false;
-        setLastSavedSignature("");
-        setEditorBaselineReady(true);
-        dropFlag();
-        return;
-      }
-      if (!editorBaselineReady) return;
-      prefillSpentRef.current = true;
-      void persistDraft().then((saved) => {
-        if (saved) dropFlag();
-      });
-    }, 300);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- persistDraft and buildPayload are recreated each render; `lines` re-arms the timer with the current rows
-  }, [savePrefill, activeInvoiceId, prefillInputsLoaded, editorBaselineReady, saving, lines]);
 
   const { autosaveEnabled } = useInvoiceDraftAutosave({
     invoiceData,

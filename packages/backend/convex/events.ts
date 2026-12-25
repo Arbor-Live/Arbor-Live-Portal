@@ -27,7 +27,6 @@ import {
   replaceAdditionalInvoiceLinks,
   splitPrimaryAndAdditional,
 } from "./lib/eventInvoiceLinks";
-import { invoiceHasPrimaryEvent, markUnsourcedCrewLinesAsSchedule } from "./lib/quoteFromEvent";
 import { listSiblingDayEvents } from "./lib/siblingDays";
 import { RENTAL_EVENT_TYPES, enrichPullListItems, summarizePullList } from "./eventPullLists";
 import { deleteEventRecord } from "./lib/bookingChainDelete";
@@ -1139,13 +1138,6 @@ export const update = mutation({
     // Cancelled days don't count toward a booking, so status reshapes it too.
     if (args.invoiceId !== undefined || args.startAt !== undefined || prevStatus !== nextStatus) {
       await syncMultiDayGroupsForInvoices(ctx, [existing.invoiceId, nextInvoiceId], now);
-    }
-    if (
-      existing.invoiceId &&
-      existing.invoiceId !== nextInvoiceId &&
-      !(await invoiceHasPrimaryEvent(ctx, existing.invoiceId))
-    ) {
-      await markUnsourcedCrewLinesAsSchedule(ctx, existing.invoiceId, now);
     }
 
     if (prevStatus !== nextStatus) {

@@ -54,8 +54,6 @@ async function createQuoteFrom(page: Page, path: string) {
   await expect(createQuote).toBeEnabled({ timeout: 45_000 });
   await createQuote.click();
   await waitForInvoiceEditorUrl(page);
-  // The editor saves the lines the link fills in, then drops its `?prefill=1` flag.
-  await expect.poll(() => page.url(), { timeout: 60_000 }).not.toContain("prefill=1");
   return invoiceIdFromUrl(page);
 }
 
@@ -99,7 +97,8 @@ test.describe("quote from an event", () => {
     await expect(card.getByTestId("invoice-pull-list-note")).toContainText("Add the gear under Equipment");
     await expect(page.getByTestId("invoice-group-equipment")).toHaveCount(0);
 
-    // The prefilled lines are saved without a click, and the event is billed.
+    // The new quote has no stored lines, so what the link filled in is unsaved
+    // and the unsent draft saves it without a click.
     const state = await billingState(eventId, (value) => {
       const sections = new Set(value?.lines.map((line) => line.section));
       return sections.has("crew") && sections.has("artist");
@@ -152,6 +151,13 @@ test.describe("quote from an event", () => {
     await expect(page.getByTestId("invoice-events-card")).toContainText(title, { timeout: 45_000 });
     expect((await billingState(eventId, (value) => value?.invoiceId === invoiceId)).lines).toEqual([]);
 
+    // On any later open too, not only the first: the quote still stores no lines.
+    await page.goto(`/dashboard/ops-center/invoices/${invoiceId}`);
+    await expect(invoiceEditorHeading(page)).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("main").getByTestId("invoice-events-card")).toContainText(title, {
+      timeout: 45_000,
+    });
+
     await addInvoiceLine(page, "External rental");
     const row = page.getByTestId("invoice-row-external-rental-0");
     await row.getByPlaceholder("Line item").fill("Generator");
@@ -174,7 +180,11 @@ test.describe("quote from an event", () => {
     const secondDay = seedEvent({ title: `E2E Prompt Second Day ${stamp}`, hostName });
 
     const invoiceId = await createQuoteFrom(page, `/dashboard/events/${billed.eventIds[0]}/billing`);
-    const { invoice } = await billingState(billed.eventIds[0]!, (value) => value?.invoiceId === invoiceId);
+    // Wait for the filled-in crew line to save before leaving the editor.
+    const { invoice } = await billingState(billed.eventIds[0]!, (value) =>
+      Boolean(value?.invoiceId === invoiceId && value.lines.some((line) => line.section === "crew")),
+    );
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0, { timeout: 30_000 });
     const invoiceNumber = invoice!.invoiceNumber;
 
     async function linkFromBillingTab(eventId: string, choice: "booking-link-as-day" | "booking-link-as-extra") {

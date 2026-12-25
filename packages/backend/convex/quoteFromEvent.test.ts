@@ -1,6 +1,6 @@
 // @vitest-environment edge-runtime
 import { addPacificCalendarDays, pacificDateKey } from "@arbor/format";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -12,6 +12,10 @@ import {
   setActiveOrg,
   type Test,
 } from "./test/setup.helpers";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -522,32 +526,258 @@ test("creating a quote books, moves and pays nobody", async () => {
   expect(await lineupState()).toEqual(before);
 });
 
+for (const payoutBefore of ["none", "signed at the agreed price"] as const) {
+  test(`saving the lineup lines the editor fills in changes no booking (payout before: ${payoutBefore})`, async () => {
+    // The payout is started by a scheduled function (the price module can't
+    // import the payouts module), so the timers have to be run to see it.
+    vi.useFakeTimers();
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const now = Date.now();
+    const eventId = await seedEvent(t);
+    const needId = await t.run(async (ctx) =>
+      ctx.db.insert("eventArtistNeeds", {
+        eventId,
+        label: "Headliner",
+        status: "open",
+        price: { pricingMode: "fixed_total", totalUsd: 500 },
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const band = await createOrg(t, { type: "band" });
+    await staff.mutation(api.eventBands.addParticipation, {
+      eventId,
+      organizationId: band.organizationId,
+      role: "headliner",
+      needId,
+    });
+    if (payoutBefore !== "none") {
+      await t.run(async (ctx) =>
+        ctx.db.insert("eventBandPayments", {
+          eventId,
+          organizationId: band.organizationId,
+          pricingMode: "fixed_total",
+          totalUsd: 500,
+          status: "confirmed",
+          confirmationToken: "token-signed",
+          confirmedAt: now,
+          signatureTypedName: "Robin Bandleader",
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    }
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const booking = () =>
+      t.run(async (ctx) => ({
+        acts: (
+          await ctx.db
+            .query("eventBandParticipations")
+            .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+            .take(10)
+        ).map((row) => [row.organizationId, row.needId, row.role]),
+        positions: (
+          await ctx.db
+            .query("eventArtistNeeds")
+            .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+            .take(10)
+        ).map((row) => [row._id, row.price]),
+        emails: (await ctx.db.query("emailNotifications").take(50)).length,
+      }));
+    const payouts = () =>
+      t.run(async (ctx) =>
+        (
+          await ctx.db
+            .query("eventBandPayments")
+            .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+            .take(10)
+        ).map((row) => ({
+          organizationId: row.organizationId,
+          totalUsd: row.totalUsd,
+          status: row.status,
+          confirmedAt: row.confirmedAt,
+          signatureTypedName: row.signatureTypedName,
+        })),
+      );
+    const { id } = await staff.mutation(api.invoices.createDraftForEvent, { eventId, ...MANAGER });
+    const before = { booking: await booking(), payouts: await payouts() };
+    const invoice = await invoiceOf(t, id);
+
+    // The line the editor fills in for this act: its position, at its price.
+    await staff.mutation(api.invoices.updateDraft, {
+      id,
+      issueDate: invoice.issueDate,
+      dueDate: invoice.dueDate,
+      managerUserId: invoice.managerUserId,
+      managerName: invoice.managerName,
+      equipmentPricingMode: invoice.equipmentPricingMode,
+      crewRateMode: "normal",
+      discountType: "amount",
+      discountValue: 0,
+      lineItems: [
+        {
+          section: "artist",
+          order: 0,
+          label: band.name,
+          quantity: 1,
+          rateUsd: 500,
+          organizationId: band.organizationId,
+          eventId,
+          needId,
+        },
+      ],
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // Nobody was seated, moved, repriced or emailed.
+    expect(await booking()).toEqual(before.booking);
+    if (payoutBefore === "none") {
+      // The agreed price gets its payout started, as on any quote.
+      expect(await payouts()).toMatchObject([{ organizationId: band.organizationId, totalUsd: 500 }]);
+      expect((await payouts())[0]?.confirmedAt).toBeUndefined();
+    } else {
+      expect(await payouts()).toEqual(before.payouts);
+    }
+  });
+}
+
+test("a booking's quote leaves cancelled days off, and no day is lost or left on a missing booking", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const now = Date.now();
+  async function seedBooking(statuses: Array<Doc<"events">["status"]>) {
+    return await t.run(async (ctx) => {
+      const groupId = await ctx.db.insert("eventSeries", {
+        kind: "multi_day",
+        title: "Frost Fest",
+        status: "active",
+        anchorStartAt: now + 10 * DAY,
+        anchorEndAt: now + 10 * DAY + 4 * HOUR,
+        timezone: "America/Los_Angeles",
+        requiresShowWindow: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const eventIds: Id<"events">[] = [];
+      for (const [index, status] of statuses.entries()) {
+        eventIds.push(
+          await ctx.db.insert("events", {
+            title: `Frost Fest — Day ${index + 1}`,
+            status,
+            visibility: "internal",
+            startAt: now + (10 + index) * DAY,
+            endAt: now + (10 + index) * DAY + 4 * HOUR,
+            timezone: "America/Los_Angeles",
+            spansMultipleDays: false,
+            setupOnly: false,
+            strikeOnly: false,
+            requiresShowWindow: false,
+            seriesId: groupId,
+            occurrenceIndex: index,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+      }
+      return { groupId, eventIds };
+    });
+  }
+  const groupOf = (groupId: Id<"eventSeries">) => t.run(async (ctx) => ctx.db.get(groupId));
+
+  // Day 1 is cancelled: the quote bills days 2 and 3, and is due from day 2.
+  const three = await seedBooking(["cancelled", "tentative", "tentative"]);
+  const first = await staff.mutation(api.invoices.createDraftForEvent, { eventId: three.eventIds[2]!, ...MANAGER });
+  expect(first.linkedEventIds).toEqual([three.eventIds[1], three.eventIds[2]]);
+  expect((await invoiceOf(t, first.id)).dueDate).toBe(pacificDateKey(addPacificCalendarDays(now + 11 * DAY, 30)));
+  const cancelled = await eventOf(t, three.eventIds[0]!);
+  expect(cancelled).toMatchObject({ status: "cancelled" });
+  expect(cancelled.invoiceId).toBeUndefined();
+  // It is a plain cancelled event now; the booking is the two billed days.
+  expect(cancelled.seriesId).toBeUndefined();
+  expect((await groupOf(three.groupId))?.invoiceId).toBe(first.id);
+  expect((await eventOf(t, three.eventIds[1]!)).seriesId).toBe(three.groupId);
+
+  // One active day left: one day is not a booking, so the group goes and both
+  // days stay, as plain events.
+  const two = await seedBooking(["tentative", "cancelled"]);
+  const second = await staff.mutation(api.invoices.createDraftForEvent, { eventId: two.eventIds[0]!, ...MANAGER });
+  expect(second.linkedEventIds).toEqual([two.eventIds[0]]);
+  expect(await groupOf(two.groupId)).toBeNull();
+  const [active, off] = [await eventOf(t, two.eventIds[0]!), await eventOf(t, two.eventIds[1]!)];
+  expect(active).toMatchObject({ invoiceId: second.id });
+  expect(active.seriesId).toBeUndefined();
+  expect(off).toMatchObject({ status: "cancelled" });
+  expect(off.seriesId).toBeUndefined();
+  expect(off.invoiceId).toBeUndefined();
+});
+
+test("an archived host counts as no host, so staff pick one", async () => {
+  const t = makeTest();
+  const staff = await arborStaff(t);
+  const { groupId } = await seedHost(t, [{ firstName: "Jordan", email: "jordan@client.test" }]);
+  await t.run(async (ctx) => ctx.db.patch(groupId, { active: false }));
+  const eventId = await seedEvent(t, { hostGroupId: groupId, host: "Stanford Jazz Society" });
+
+  const { id } = await staff.mutation(api.invoices.createDraftForEvent, { eventId, ...MANAGER });
+
+  const invoice = await invoiceOf(t, id);
+  expect(invoice.groupId).toBeUndefined();
+  expect(invoice.clientGroupName).toBeUndefined();
+  expect(invoice.contactId).toBeUndefined();
+  // The event keeps what it had; nothing was written back to it.
+  expect(await eventOf(t, eventId)).toMatchObject({ hostGroupId: groupId, host: "Stanford Jazz Society" });
+});
+
 const crewSources = async (t: Test, invoiceId: Id<"invoices">) =>
   Object.fromEntries((await linesOf(t, invoiceId)).map((line) => [line.label, line.crewSource]));
 
-test("unlinking and relinking on the Billing tab never turns schedule lines into hand-added ones", async () => {
+test("a crew line keeps the source it was saved with through unlink, relink, duplicate and save", async () => {
   const t = makeTest();
   const staff = await arborStaff(t);
   const invoiceId = await seedInvoice(t);
-  // A quote saved before sources were recorded: its schedule line has none.
+  // An older quote: its schedule line was saved before sources were recorded.
   await seedCrewLine(t, invoiceId, "Load-in — Sound (Open slot)");
   await seedCrewLine(t, invoiceId, "Late strike", "manual");
   await seedCrewLine(t, invoiceId, "Stage manager", "typed");
   const eventId = await seedEvent(t, { invoiceId });
-
-  await staff.mutation(api.events.update, { id: eventId, invoiceId: null, additionalInvoiceIds: [] });
-  const afterUnlink = {
-    "Load-in — Sound (Open slot)": "event",
+  const asSaved = {
+    "Load-in — Sound (Open slot)": undefined,
     "Late strike": "manual",
     "Stage manager": "typed",
   };
-  expect(await crewSources(t, invoiceId)).toEqual(afterUnlink);
 
-  // Linked again, the schedule line is still one the editor rebuilds, so the
-  // schedule is billed once. Typed and hand-added lines are untouched.
+  // Nothing on the server re-marks a line. The line with no source keeps
+  // none, so the editor goes on reading it as a schedule line once linked.
+  await staff.mutation(api.events.update, { id: eventId, invoiceId: null, additionalInvoiceIds: [] });
+  expect(await crewSources(t, invoiceId)).toEqual(asSaved);
   await staff.mutation(api.events.update, { id: eventId, invoiceId, additionalInvoiceIds: [] });
-  expect(await crewSources(t, invoiceId)).toEqual(afterUnlink);
-  expect((await invoiceOf(t, invoiceId)).totalUsd).toBe(0);
+  expect(await crewSources(t, invoiceId)).toEqual(asSaved);
+
+  const copy = await staff.mutation(api.invoices.duplicate, { id: invoiceId });
+  expect(await crewSources(t, copy.id)).toEqual(asSaved);
+
+  // A save writes each line back with the source it was sent with.
+  const invoice = await invoiceOf(t, copy.id);
+  await staff.mutation(api.invoices.updateDraft, {
+    id: copy.id,
+    issueDate: invoice.issueDate,
+    managerUserId: invoice.managerUserId,
+    managerName: invoice.managerName,
+    equipmentPricingMode: invoice.equipmentPricingMode,
+    crewRateMode: "normal",
+    discountType: "amount",
+    discountValue: 0,
+    lineItems: (await linesOf(t, copy.id)).map((line, order) => ({
+      section: "crew" as const,
+      order,
+      label: line.label,
+      quantity: line.quantity,
+      rateUsd: line.rateUsd,
+      ...(line.crewSource ? { crewSource: line.crewSource } : {}),
+    })),
+  });
+  expect(await crewSources(t, copy.id)).toEqual(asSaved);
 });
 
 test("an event joins an invoice that bills another event only by choice", async () => {
