@@ -22,6 +22,7 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
 import { invoiceLifecycle, lifecycleStatusText, lifecycleTone } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
+import { receivedAmountText } from "@/lib/received-amount";
 
 /**
  * A `?invoice=` param as an id, or null. `invoices.get` validates its id and
@@ -96,7 +97,7 @@ function InvoiceSheetBody({
   const lifecycle = invoiceLifecycle({
     status: invoice.status,
     clientApprovalStatus: invoice.clientApprovalStatus,
-    paymentStatus: payment?.paymentStage ?? null,
+    paymentStage: payment?.paymentStage ?? null,
   });
   const stageText = lifecycleStatusText(lifecycle, payment?.daysPastDue ?? 0);
   const client = invoice.clientGroupName?.trim() || invoice.clientContactName?.trim() || "No client yet";
@@ -234,7 +235,9 @@ function InvoiceSheetBody({
           {received ? (
             <p className="text-sm" data-testid="invoice-sheet-received">
               Received {formatDate(payment.paymentReceivedAt!)}
-              {payment.paymentReceivedAmountUsd != null ? ` · ${formatUsd(payment.paymentReceivedAmountUsd)}` : ""}
+              {payment.paymentReceivedAmountUsd != null
+                ? ` · ${receivedAmountText(payment.paymentReceivedAmountUsd, payment.totalUsd)}`
+                : ""}
               {payment.paymentReceivedReference ? ` · ${payment.paymentReceivedReference}` : ""}
             </p>
           ) : !payment.paymentOpen ? (

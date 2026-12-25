@@ -269,8 +269,12 @@ describe("Payments tab membership", () => {
     await seedInvoice(t, { number: "OVERDUE", dueDaysAgo: 40, totalUsd: 500 });
     await seedInvoice(t, { number: "NOT-OPEN", open: false, dueDaysAgo: 40, totalUsd: 500 });
 
-    const { items: board, truncated } = await asUser(t, staff).query(api.paymentProof.listPaymentsBoard, {});
-    expect(truncated).toBe(false);
+    const { items: board, openTruncated, paidTruncated } = await asUser(t, staff).query(
+      api.paymentProof.listPaymentsBoard,
+      {},
+    );
+    expect(openTruncated).toBe(false);
+    expect(paidTruncated).toBe(false);
     const row = (number: string) => board.find((item) => item.row.invoiceNumber === number)!.row;
     expect(row("PAST-DUE")).toMatchObject({ daysPastDue: 10, amountDueUsd: 500, isOverdue: false });
     expect(row("OVERDUE")).toMatchObject({ daysPastDue: 40, amountDueUsd: 525, lateFeeUsd: 25, isOverdue: true });
@@ -328,6 +332,38 @@ describe("listBoard for the previous frontend bundle", () => {
     expect(Object.fromEntries(board.map((item) => [item.row.invoiceNumber, item.group]))).toEqual({
       WAITING: "pending",
       "NOT-OPEN": "pending",
+    });
+  });
+});
+
+describe("invoice list rows for old and new bundles", () => {
+  async function listRow(t: Test, user: TestUser, number: string) {
+    const rows = await asUser(t, user).query(api.invoices.listEnriched, { excludeClosed: true });
+    return rows.find((invoice) => invoice.invoiceNumber === number)!;
+  }
+
+  test("a past due invoice is `overdue` in paymentStatus for tabs opened before the deploy, `past_due` in paymentStage", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    await seedInvoice(t, { number: "PAST", dueDaysAgo: 10, totalUsd: 300 });
+    const past = await listRow(t, staff, "PAST");
+    expect(past).toMatchObject({
+      paymentStatus: "overdue",
+      paymentStage: "past_due",
+      daysPastDue: 10,
+      daysOverdue: 10,
+    });
+  });
+
+  test("a truly overdue invoice reads overdue in both, and other stages are the same in both", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t, "member");
+    await seedInvoice(t, { number: "LATE", dueDaysAgo: 40 });
+    await seedInvoice(t, { number: "WAITING", dueDaysAgo: -10 });
+    expect(await listRow(t, staff, "LATE")).toMatchObject({ paymentStatus: "overdue", paymentStage: "overdue" });
+    expect(await listRow(t, staff, "WAITING")).toMatchObject({
+      paymentStatus: "payment_pending",
+      paymentStage: "payment_pending",
     });
   });
 });

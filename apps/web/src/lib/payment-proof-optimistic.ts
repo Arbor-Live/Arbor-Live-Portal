@@ -41,6 +41,7 @@ export function optimisticMarkPaymentReceived(
     const received: PaymentQueueRow = {
       ...existing,
       paymentReceivedAt: now,
+      paymentReceivedAmountUsd: args.amountUsd,
       ...paidFields(existing.totalUsd),
     };
 
@@ -64,7 +65,7 @@ export function optimisticMarkPaymentReceived(
       ...entry.value,
       items: entry.value.items.map((item) =>
         item.row.invoiceId === args.invoiceId
-          ? { group: "received" as const, row: { ...item.row, paymentReceivedAt: now, ...paidFields(item.row.totalUsd) } }
+          ? { group: "received" as const, row: { ...item.row, paymentReceivedAt: now, paymentReceivedAmountUsd: args.amountUsd, ...paidFields(item.row.totalUsd) } }
           : item,
       ),
     });

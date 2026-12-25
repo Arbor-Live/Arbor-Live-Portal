@@ -21,6 +21,7 @@ import {
 import { formatDate, formatDateTime, formatUsd } from "@/lib/format";
 import { usePaymentActions } from "@/components/financial/payment-actions";
 import { lifecycleStatusText } from "@/lib/invoice-lifecycle";
+import { receivedAmountText } from "@/lib/received-amount";
 import { compressImageToLimit } from "@/lib/image-processing";
 
 export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invoices"> }) {
@@ -176,7 +177,9 @@ export function InvoicePaymentStatusSection({ invoiceId }: { invoiceId: Id<"invo
           {details.paymentReceivedAt ? (
             <p>
               <span className="font-medium">Received:</span> {formatDate(details.paymentReceivedAt)}
-              {details.paymentReceivedAmountUsd != null ? ` · ${formatUsd(details.paymentReceivedAmountUsd)}` : ""}
+              {details.paymentReceivedAmountUsd != null
+                ? ` · ${receivedAmountText(details.paymentReceivedAmountUsd, details.totalUsd)}`
+                : ""}
               {details.paymentReceivedReference ? ` · ${details.paymentReceivedReference}` : ""}
             </p>
           ) : null}

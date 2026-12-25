@@ -20,6 +20,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useSheetParam } from "@/hooks/use-sheet-param";
 import { api } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
+import { paymentDueBuckets } from "@/lib/payment-due-bucket";
+import { receivedAmountText } from "@/lib/received-amount";
 
 type BoardItem = FunctionReturnType<typeof api.paymentProof.listPaymentsBoard>["items"][number];
 type BoardGroup = BoardItem["group"];
@@ -50,8 +52,6 @@ const GROUPS: { id: BoardGroup; label: string; description: string }[] = [
 
 /** Groups that start collapsed: nothing here needs Arbor today. */
 const COLLAPSED_BY_DEFAULT: BoardGroup[] = ["not_open", "received"];
-
-const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const days = (count: number) => `${count} day${count === 1 ? "" : "s"}`;
 
@@ -94,15 +94,7 @@ export function PaymentsBoard() {
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return (board?.items ?? []).filter(({ row }) => {
-      const due = !row.paymentOpen
-        ? "later"
-        : row.isOverdue
-          ? "overdue"
-          : row.daysPastDue > 0
-            ? "past_due"
-            : row.dueAt - nowMs <= TWO_WEEKS_MS
-              ? "soon"
-              : "later";
+      const due = paymentDueBuckets(row, nowMs);
       return (
         (!needle ||
           [row.invoiceNumber, row.eventTitle, row.clientContactName, row.clientEmail, row.submission?.paymentReference].some(
@@ -178,11 +170,23 @@ export function PaymentsBoard() {
             {count("proof")} to verify · {count("overdue")} overdue · {count("pending")} waiting
             {count("not_open") > 0 ? ` · ${count("not_open")} not open yet` : ""} · {formatUsd(owed)} still owed
           </ListSummary>
-          {board.truncated ? (
-            <p className="border border-dashed px-3 py-2 text-sm text-muted-foreground" data-testid="payments-truncated">
-              This tab reads up to 500 open and 200 recently paid invoices, and there are more than that. Some may be
-              missing here; search All invoices for anything you can&apos;t find.
-            </p>
+          {board.openTruncated || board.paidTruncated ? (
+            <div
+              className="space-y-1 border border-dashed px-3 py-2 text-sm text-muted-foreground"
+              data-testid="payments-truncated"
+            >
+              {board.openTruncated ? (
+                <p>
+                  There are more open invoices than this tab reads. It shows the 500 oldest, so the newest ones aren&apos;t
+                  listed here, and payment proof on them won&apos;t show up to verify.
+                </p>
+              ) : null}
+              {board.paidTruncated ? (
+                <p>
+                  Showing the most recent received payments only; older ones from the last 90 days aren&apos;t listed.
+                </p>
+              ) : null}
+            </div>
           ) : null}
           {shown.length === 0 ? (
             <EmptyState>
@@ -285,7 +289,7 @@ export function PaymentsBoard() {
                                 row.submission
                                   ? `${row.submission.paymentMethodLabel} · ${row.submission.paymentReference}`
                                   : row.paymentReceivedAt
-                                    ? `Received ${formatDate(row.paymentReceivedAt)}${row.hasReceipt ? " · receipt attached" : ""}`
+                                    ? `Received ${formatDate(row.paymentReceivedAt)}${row.paymentReceivedAmountUsd != null ? ` · ${receivedAmountText(row.paymentReceivedAmountUsd, row.totalUsd)}` : ""}${row.hasReceipt ? " · receipt attached" : ""}`
                                     : !row.paymentOpen
                                       ? "Waiting on the final invoice"
                                       : row.isOverdue

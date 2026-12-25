@@ -955,12 +955,15 @@ Update `YEARS` there when the Registrar publishes new dates.
     (`collectOpenReceivableRows`, the rows Insights counts as receivables)
     plus invoices paid in the last 90 days. Receivables are indexed by
     `by_clientApprovalStatus_and_paymentReceivedAt`. Both reads are bounded
-    (500 open rows, 200 paid); `listPaymentsBoard` returns `truncated` when either hit its limit
-    and the tab says so.
+    (500 open rows, oldest first; 200 paid, newest first); `listPaymentsBoard`
+    returns `openTruncated` / `paidTruncated` and the tab says which rows are
+    missing (the newest open ones, or the oldest paid ones).
 - **Mark received** (`markPaymentReceived`) is a small dialog: the received
   day (defaults to today, never in the future), the amount (prefilled with the
-  total plus any late fee) and a method or reference, all optional but the
-  date. They're stored on the invoice (`paymentReceivedAt`,
+  total plus any late fee as of today) and a method or reference, all optional
+  but the date. An amount a cent or more under the invoice total shows a
+  warning (the invoice is still marked fully paid and reminders stop) and the
+  Received row reads "$200 of $500"; there is no partial-payment status. They're stored on the invoice (`paymentReceivedAt`,
   `paymentReceivedAmountUsd`, `paymentReceivedReference`, plus
   `paymentRecordedAt`). When payment isn't open yet it refuses unless
   `recordAnyway` is passed: the dialog warns and offers "Record anyway",

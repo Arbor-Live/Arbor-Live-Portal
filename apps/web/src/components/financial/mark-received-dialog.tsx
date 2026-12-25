@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { usePacificToday } from "@/hooks/use-pacific-today";
 import { api, type Id } from "@/lib/convex-api";
 import { formatDate, formatUsd } from "@/lib/format";
+import { isShortPayment } from "@/lib/received-amount";
 
 export type MarkReceivedValues = {
   receivedDate: string;
@@ -66,7 +67,12 @@ function MarkReceivedForm({
   onConfirm: (invoiceId: Id<"invoices">, values: MarkReceivedValues) => Promise<boolean>;
   onClose: (invoiceId?: Id<"invoices">) => void;
 }) {
-  const details = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
+  const live = useQuery(api.paymentProof.getByInvoiceId, { invoiceId });
+  // The optimistic update flips the invoice to paid while the save runs, which would rewrite the
+  // amount and warnings the person was just looking at. Keep what was on screen when it opened.
+  const [seen, setSeen] = useState(live);
+  if (live && !seen) setSeen(live);
+  const details = seen;
   const today = usePacificToday();
   const [date, setDate] = useState(today);
   const [amountEdit, setAmountEdit] = useState<string | null>(null);
@@ -79,6 +85,7 @@ function MarkReceivedForm({
   const notOpen = details ? !details.paymentOpen : false;
   const lateFee = details && details.paymentOpen ? details.lateFeeUsd : 0;
   const canConfirm = Boolean(details) && !busy && !amountInvalid && !dateInvalid;
+  const short = details && amount !== undefined && !amountInvalid && isShortPayment(amount, details.totalUsd);
 
   return (
     <form
@@ -145,6 +152,12 @@ function MarkReceivedForm({
             : "Loading what's owed…"}
         </p>
         {amountInvalid ? <p className="text-xs text-destructive">Enter an amount of $0 or more.</p> : null}
+        {short && details && amount !== undefined ? (
+          <p className="text-xs text-status-amber-700 dark:text-status-amber-300" data-testid="mark-received-short">
+            {formatUsd(details.totalUsd - amount)} less than the {formatUsd(details.totalUsd)} invoice. It will still be
+            marked fully paid, and payment reminders will stop.
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-1.5">

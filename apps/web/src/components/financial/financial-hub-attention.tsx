@@ -307,11 +307,11 @@ export function FinancialHubAttention() {
         tone: "blue",
         count: proofRows.length,
         href: "/dashboard/ops-center/invoices/payments",
-        emptyLabel: board?.truncated
-          ? "None found in the part of the board that loaded."
+        emptyLabel: board?.openTruncated
+          ? "None found among the open invoices read."
           : "No payment proof is waiting to be verified.",
-        note: board?.truncated
-          ? "Results may be incomplete: there are more invoices than the board reads. Check the Payments tab."
+        note: board?.openTruncated
+          ? "There are more open invoices than are read here, so proof on the newest ones may be missing."
           : undefined,
         items: proofRows.slice(0, 3).map((row): AttentionItem => ({
           id: row.invoiceId,

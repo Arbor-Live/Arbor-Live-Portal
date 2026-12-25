@@ -57,6 +57,7 @@ const paymentQueueRowValidator = v.object({
   /** The invoice total plus any late fee: what the client owes today. */
   amountDueUsd: v.number(),
   paymentReceivedAt: v.optional(v.number()),
+  paymentReceivedAmountUsd: v.optional(v.number()),
   hasReceipt: v.boolean(),
   submission: v.optional(
     v.object({
@@ -210,6 +211,7 @@ async function buildPaymentQueueRow(
     paymentOpen: details.paymentOpen,
     amountDueUsd: details.amountDueUsd,
     paymentReceivedAt: details.paymentReceivedAt,
+    paymentReceivedAmountUsd: details.paymentReceivedAmountUsd,
     hasReceipt: details.hasReceipt,
     queue:
       details.status === "payment_received"
@@ -350,8 +352,10 @@ const RECEIVED_SCAN_LIMIT = 1000;
  * Every invoice the Payments tab shows, once, with its payment queue: every
  * approved invoice still unpaid however old (`collectOpenReceivableRows`, the
  * same rows Insights counts as receivables), plus invoices paid in the last 90
- * days. The two never overlap, so each invoice appears once. `truncated` is
- * set when either read stopped at its limit.
+ * days. The two never overlap, so each invoice appears once. The open read
+ * runs oldest first, so when it stops the newest open invoices are the ones
+ * missing (`openTruncated`); the paid read runs newest first, so when it stops
+ * the oldest paid ones are (`paidTruncated`).
  */
 export async function collectPaymentRows(ctx: QueryCtx, now: number) {
   const { rows, truncated: openTruncated } = await collectOpenReceivableRows(ctx, now);
@@ -378,7 +382,7 @@ export async function collectPaymentRows(ctx: QueryCtx, now: number) {
     const row = await buildPaymentQueueRow(ctx, invoice, event ?? null, now);
     if (row) rows.push(row);
   }
-  return { rows, truncated: openTruncated || paidTruncated };
+  return { rows, openTruncated, paidTruncated };
 }
 
 /** Unpaid invoices read for receivables. */
@@ -443,7 +447,7 @@ const paymentBoardGroupValue = v.union(
 const paymentBoardItemValidator = v.object({ group: paymentBoardGroupValue, row: paymentQueueRowValidator });
 
 async function buildPaymentBoard(ctx: QueryCtx) {
-  const { rows, truncated } = await collectPaymentRows(ctx, Date.now());
+  const { rows, openTruncated, paidTruncated } = await collectPaymentRows(ctx, Date.now());
   const items = rows
     .map(({ queue: _queue, ...row }) => ({
       group: row.paymentReceivedAt
@@ -458,7 +462,7 @@ async function buildPaymentBoard(ctx: QueryCtx) {
       row,
     }))
     .sort((a, b) => a.row.dueAt - b.row.dueAt);
-  return { items, truncated };
+  return { items, openTruncated, paidTruncated };
 }
 
 /**
@@ -466,12 +470,15 @@ async function buildPaymentBoard(ctx: QueryCtx) {
  * acts on them. Proof to verify comes first even when the invoice is also
  * overdue, because verifying it is what clears the overdue. Approved quotes
  * still waiting on the final invoice sit in "not open yet", not in pending.
- * `truncated` is set when a bounded read hit its limit, so the board may be
- * missing invoices.
+ * `openTruncated` and `paidTruncated` say which bounded read hit its limit.
  */
 export const listPaymentsBoard = query({
   args: {},
-  returns: v.object({ items: v.array(paymentBoardItemValidator), truncated: v.boolean() }),
+  returns: v.object({
+    items: v.array(paymentBoardItemValidator),
+    openTruncated: v.boolean(),
+    paidTruncated: v.boolean(),
+  }),
   handler: async (ctx) => {
     await requireArborInternalContext(ctx);
     return await buildPaymentBoard(ctx);

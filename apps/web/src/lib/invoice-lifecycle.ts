@@ -49,11 +49,15 @@ const LIFECYCLE_TONES: Record<InvoiceLifecycle, Tone> = {
 export function invoiceLifecycle(invoice: {
   status: string;
   clientApprovalStatus?: string;
+  /** The stage the current page reads (it includes "past_due"). */
+  paymentStage?: InvoiceLifecycle | null;
+  /** The stage the previous frontend bundle reads; kept for it, never read first here. */
   paymentStatus?: InvoiceLifecycle | null;
 }): InvoiceLifecycle {
   if (invoice.status === "void") return "void";
   if (invoice.status === "draft") return "draft";
-  if (invoice.paymentStatus) return invoice.paymentStatus;
+  const stage = invoice.paymentStage ?? invoice.paymentStatus;
+  if (stage) return stage;
   if (invoice.clientApprovalStatus === "changes_requested") return "changes_requested";
   return "awaiting_approval";
 }
