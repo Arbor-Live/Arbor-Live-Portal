@@ -308,22 +308,19 @@ export async function moveThread(
   }
   for (const message of messages) await ctx.db.patch(message._id, { threadId: into._id });
 
-  const notifications =
-    budget.bytes > 0
-      ? await ctx.db
-          .query("emailNotifications")
-          .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
-          .take(MOVE_BATCH)
-      : [];
-  if (budget.bytes <= 0 && !more) {
-    more =
-      (await ctx.db
-        .query("emailNotifications")
-        .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))
-        .first()) !== null;
+  // Booking emails the same way, against what is left of the same budget.
+  const notifications: Doc<"emailNotifications">[] = [];
+  for await (const notification of ctx.db
+    .query("emailNotifications")
+    .withIndex("by_booking_threadId_and_status", (q) => q.eq("booking.threadId", from._id))) {
+    if (notifications.length >= MOVE_BATCH || budget.bytes <= 0) {
+      more = true;
+      break;
+    }
+    notifications.push(notification);
+    budget.bytes -= approxBytes(notification);
   }
   for (const notification of notifications) {
-    budget.bytes -= approxBytes(notification);
     if (!notification.booking) continue;
     await ctx.db.patch(notification._id, {
       booking: { ...notification.booking, threadId: into._id },
@@ -341,7 +338,7 @@ export async function moveThread(
     await ctx.db.patch(from._id, { messageCount: Math.max(0, from.messageCount - moved) });
   }
 
-  if (more || notifications.length === MOVE_BATCH) {
+  if (more) {
     await ctx.scheduler.runAfter(0, internal.emailThreadMerge.continueMerge, {
       fromId: from._id,
       intoId: into._id,

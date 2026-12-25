@@ -516,6 +516,42 @@ describe("merging a booking's email threads", () => {
     }
   });
 
+  it("moves large booking emails within the same budget, finishing in the background", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTest();
+      const ids = await seedSplitBooking(t);
+      await t.run(async (ctx) => {
+        for (let index = 0; index < 6; index += 1) {
+          await ctx.db.insert("emailNotifications", {
+            template: "booking_reply",
+            status: "failed",
+            to: "maya@client.test",
+            subject: "Re: About our booking",
+            booking: { threadId: ids.eventThreadId, from: "bookings@arbor.st" },
+            idempotencyKey: `reply-long-${index}`,
+            payload: { body: "x".repeat(900_000) },
+            error: "Bounced",
+            createdAt: Date.now(),
+          });
+        }
+      });
+      await linkEventToQuote(t, ids.eventId, ids.invoiceId);
+      await t.run((ctx) => mergeBookingThreads(ctx, { eventId: ids.eventId }));
+
+      // Not everything fit in one mutation: the event's thread is still emptying.
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toMatchObject({
+        mergingIntoId: ids.quoteThreadId,
+      });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await t.run((ctx) => ctx.db.get(ids.eventThreadId))).toBeNull();
+      const notifications = await t.run((ctx) => ctx.db.query("emailNotifications").collect());
+      expect(notifications.map((row) => row.booking?.threadId)).toEqual(Array(6).fill(ids.quoteThreadId));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves two bookings' threads apart", async () => {
     const t = makeTest();
     const ids = await seedSplitBooking(t);

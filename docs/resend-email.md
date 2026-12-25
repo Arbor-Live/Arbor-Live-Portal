@@ -186,8 +186,9 @@ from there (see [Staff replies](#staff-replies)).
   over existing data (`migrations:mergeSplitBookingThreads`). Opening a thread
   in the inbox merges it too (`emailInbox.markRead` returns the thread it now
   lives on, and the inbox follows it, even mid-merge). A merge moves at most
-  100 messages and about 4 MB of them per mutation, across every thread it
-  folds in; the rest, or more than 100 booking emails, finishes in a scheduled `emailThreadMerge.continueMerge`
+  100 messages and 100 booking emails per thread, and about 4 MB of rows in
+  all, across every thread it folds in; the rest finishes in a scheduled
+  `emailThreadMerge.continueMerge`
   (`mergingIntoId` is set meanwhile), with both threads' counts kept true after
   each batch. Meanwhile the inbox lists and counts only the thread it merges
   into, and a link to the emptying thread opens that one.
