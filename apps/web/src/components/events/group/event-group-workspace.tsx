@@ -237,7 +237,7 @@ function EventGroupPanels({ activeTab }: { activeTab: EventGroupTabId }) {
   // Every tab stays mounted (inactive ones hidden, save bars included), so
   // switching tabs never throws away a half-edited template.
   return (
-    <fieldset disabled={!canEdit} className="contents">
+    <fieldset disabled={!canEdit} className="min-w-0 space-y-4">
       {visibleGroupTabs(canEdit).map((tab) => (
         <div key={tab} hidden={tab !== activeTab} data-testid={`event-group-panel-${tab}`}>
           {panels[tab]}
