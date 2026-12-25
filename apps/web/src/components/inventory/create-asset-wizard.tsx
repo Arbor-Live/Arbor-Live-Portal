@@ -82,6 +82,8 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
   const types = useQuery(api.inventoryTypes.listOptions, {});
   const locations = useQuery(api.storageLocations.list, {});
   const itemSummaries = useQuery(api.inventoryItems.listSummaries, {});
+  const allAssetIds = useQuery(api.inventoryItems.listAssetIds, {});
+  const oldAssetIds = useQuery(api.inventoryItems.listAssetIdAliases, {});
   const convex = useConvex();
   const createType = useMutation(api.inventoryTypes.create);
   const createMany = useMutation(api.inventoryItems.createMany);
@@ -129,8 +131,11 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
   );
 
   const existingAssetIds = useMemo(
-    () => (itemSummaries ?? []).flatMap((item) => (item.assetId ? [item.assetId] : [])),
-    [itemSummaries],
+    () => [
+      ...(allAssetIds ?? []).flatMap((item) => (item.assetId ? [item.assetId] : [])),
+      ...(oldAssetIds ?? []),
+    ],
+    [allAssetIds, oldAssetIds],
   );
 
   function nextFreeAssetId(forTag: WizardTag) {
@@ -557,7 +562,7 @@ function CreateAssetWizardForm({ onClose }: { onClose: () => void }) {
                     }}
                     autoFocusAssetId={index === 0}
                     assetIdSuggestion={
-                      itemSummaries && !tag.assetId.trim() ? nextFreeAssetId(tag) : undefined
+                      allAssetIds && oldAssetIds && !tag.assetId.trim() ? nextFreeAssetId(tag) : undefined
                     }
                     testIdPrefix="wizard"
                   />

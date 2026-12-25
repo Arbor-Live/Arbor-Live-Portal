@@ -280,6 +280,16 @@ export const listAssetIds = query({
   },
 });
 
+/** Tags units used to carry before a relabel. They stay reserved, so a "next free tag" must skip them too. */
+export const listAssetIdAliases = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireAuth(ctx);
+    const aliases = await ctx.db.query("inventoryAssetIdAliases").take(MAX_ASSET_ID_LIMIT);
+    return aliases.map((alias) => alias.assetId);
+  },
+});
+
 export const create = mutation({
   args: {
     assetId: v.optional(v.string()),

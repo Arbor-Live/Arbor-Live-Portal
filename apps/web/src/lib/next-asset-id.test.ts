@@ -21,6 +21,13 @@ describe("suggestNextAssetId", () => {
     expect(suggestNextAssetId(["SPARE", "", "  ", "12"])).toEqual({ assetId: "13", label: "ALE-0013" });
   });
 
+  it("ignores serial-length numbers instead of counting up from them", () => {
+    expect(suggestNextAssetId(["10000000000000000", "SN-9007199254740993", "41"])).toEqual({
+      assetId: "42",
+      label: "ALE-0042",
+    });
+  });
+
   it("counts tags already picked in the same batch", () => {
     expect(suggestNextAssetId(["41", "42", "43"])).toEqual({ assetId: "44", label: "ALE-0044" });
   });

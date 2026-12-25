@@ -31,7 +31,7 @@ export function useDebouncedAutosave<V>({
   });
 
   const run = useCallback(async (): Promise<void> => {
-    await inFlightRef.current?.catch(() => undefined);
+    while (inFlightRef.current) await inFlightRef.current.catch(() => undefined);
     const snapshot = Object.entries(draftRef.current);
     if (snapshot.length === 0) return;
     setStatus("saving");
@@ -81,9 +81,11 @@ export function useDebouncedAutosave<V>({
     delete next[id];
     draftRef.current = next;
     setDraft(next);
-    if (Object.keys(next).length === 0 && timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
+    if (Object.keys(next).length === 0) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       setStatus("idle");
     }
   }, []);

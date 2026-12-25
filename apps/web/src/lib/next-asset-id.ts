@@ -7,6 +7,8 @@ export type AssetIdSuggestion = {
 
 const NUMERIC = /^\d+$/;
 const PREFIXED = /^(.*\D)(\d+)$/;
+/** Longer digit runs are serials and barcodes, not tags a person counts up from; they also exceed exact integer math. */
+const MAX_TAG_DIGITS = 9;
 
 type Group = { count: number; max: number; padTo: number };
 
@@ -27,6 +29,7 @@ export function suggestNextAssetId(taken: Iterable<string>): AssetIdSuggestion {
     if (!numeric && !prefixed) continue;
     const prefix = numeric ? "" : prefixed![1]!;
     const digits = numeric ? id : prefixed![2]!;
+    if (digits.length > MAX_TAG_DIGITS) continue;
     const group = groups.get(prefix) ?? { count: 0, max: 0, padTo: 0 };
     group.count += 1;
     group.max = Math.max(group.max, Number(digits));
