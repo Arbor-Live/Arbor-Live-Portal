@@ -1,6 +1,6 @@
 // @vitest-environment edge-runtime
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { seedEvent, seedInvoice } from "./test/bookingSeeds.helpers";
 import {
@@ -52,7 +52,16 @@ async function immichFetch(input: string, init?: RequestInit): Promise<Response>
     for (const id of body.ids) album.add(id);
     return Response.json([]);
   }
-  if (album && method === "GET") return Response.json({ id: albumId, albumName: albumId });
+  if (method === "GET" && albumId) {
+    return album ? Response.json({ id: albumId }) : new Response("Not found", { status: 400 });
+  }
+  if (method === "POST" && url.pathname === "/api/albums") {
+    immichAlbums.set("album-new", new Set());
+    return Response.json({ id: "album-new" });
+  }
+  if (method === "POST" && url.pathname === "/api/shared-links") {
+    return Response.json({ id: "link-new", key: "key-new" });
+  }
   throw new Error(`Unexpected Immich call: ${method} ${input}`);
 }
 
@@ -190,6 +199,17 @@ describe("adding a photo the caller may not see", () => {
     await expectRefused(t, artistAlbum, "event-photo");
   });
 
+  it("refuses a photo taken out of the only album the caller saw it in", async () => {
+    const { t, arbor, otherArtistUser, otherArtistAlbum, eventAlbum } = await world();
+    await seedRecord(t, eventAlbum, "taken-down");
+    immichAlbums.get(eventAlbum.immichAlbumId)!.delete("taken-down");
+    await record(t, otherArtistUser, otherArtistAlbum, "taken-down");
+    await expectRefused(t, otherArtistAlbum, "taken-down");
+    const crew = await member(t, arbor);
+    await record(t, crew, otherArtistAlbum, "taken-down");
+    await expectRefused(t, otherArtistAlbum, "taken-down");
+  });
+
   it("refuses crew naming a library photo that is in no portal album", async () => {
     const { t, arbor, eventAlbum, otherArtistAlbum } = await world();
     const crew = await member(t, arbor);
@@ -324,4 +344,28 @@ describe("adding a photo the caller uploaded or can already see", () => {
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await recordedIn(t, artistAlbum.albumLinkId)).toEqual(["fresh"]);
   });
+});
+
+it("keeps the album when Immich fails to answer, and replaces one that is gone", async () => {
+  const { t, eventId, eventAlbum } = await world();
+  const ensure = () =>
+    t.action(internal.immichActions.ensureEventAlbumBestEffort, { eventId });
+  const linkedAlbum = () =>
+    t.run(async (ctx) => {
+      const link = await ctx.db
+        .query("immichAlbumLinks")
+        .withIndex("by_entityType_and_entityId", (q) =>
+          q.eq("entityType", "event").eq("entityId", eventId),
+        )
+        .unique();
+      return link?.immichAlbumId;
+    });
+  immichDown = true;
+  expect((await ensure())?.error).toBeDefined();
+  expect(await linkedAlbum()).toBe(eventAlbum.immichAlbumId);
+
+  immichDown = false;
+  immichAlbums.delete(eventAlbum.immichAlbumId);
+  await ensure();
+  expect(await linkedAlbum()).toBe("album-new");
 });

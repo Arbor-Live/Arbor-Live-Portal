@@ -32,10 +32,10 @@ event / band  ──►  immichAlbumLinks (Convex)  ──►  Immich album + sh
    event** tab), and `immichActions.addUploadedAssetToAlbum` records and mirrors
    it.
    The id is not trusted: the action records it only if Immich already has it in
-   that album. Someone who can already see the photo (it is in a portal album
-   they can open, or they can browse the library as an admin or Marketing) may
-   also add it to another album (`canSeeAsset`). Any other id is ignored and
-   logged. If Immich can't be reached, the action tries again three times.
+   that album. Someone who can already see the photo (Immich has it in a portal
+   album they can open, or they browse the library as an admin or Marketing) may
+   also add it to another album (`albumsShowingAsset`). Any other id is ignored
+   and logged. If Immich can't be reached, the action tries again three times.
    > **Note:** the public path is *registration*, not a byte proxy. The browser
    > still uploads to Immich directly with the album share key, so the
    > per-token rate limit in `recordMediaUploadByToken` is a best-effort

@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, mutation, query } from "./_generated/server";
 import {
-  canSeeAsset,
+  albumsShowingAsset,
   canUploadToAlbum,
   getAlbumLinkForBand,
   getAlbumLinkForEvent,
@@ -170,7 +170,7 @@ export const recordUploadedAsset = mutation({
       immichAssetId: args.immichAssetId,
       originalFileName: args.originalFileName,
       type: args.type,
-      callerCanSeeAsset: await canSeeAsset(ctx, args.immichAssetId),
+      callerSeesItIn: await albumsShowingAsset(ctx, args.immichAssetId),
     });
     return null;
   },

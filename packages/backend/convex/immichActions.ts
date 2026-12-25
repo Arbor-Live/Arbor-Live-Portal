@@ -10,9 +10,9 @@ import {
   createImmichAlbum,
   createImmichAlbumSharedLink,
   immichAlbumExists,
-  isAssetInImmichAlbum,
   isImmichConfigured,
   listImmichAlbumAssets,
+  listImmichAlbumIdsWithAsset,
 } from "./lib/immichClient";
 import { albumLinkResultValidator } from "./lib/immichValidators";
 
@@ -471,7 +471,8 @@ export const addUploadedAssetToAlbum = internalAction({
     immichAssetId: v.string(),
     originalFileName: v.string(),
     type: v.union(v.literal("IMAGE"), v.literal("VIDEO")),
-    callerCanSeeAsset: v.optional(v.boolean()),
+    /** Immich albums the caller can open that should hold it, or "any" (`albumsShowingAsset`). */
+    callerSeesItIn: v.optional(v.union(v.literal("any"), v.array(v.string()))),
     attempt: v.optional(v.number()),
   },
   returns: v.null(),
@@ -480,12 +481,15 @@ export const addUploadedAssetToAlbum = internalAction({
       albumLinkId: args.albumLinkId,
     });
     if (!link) throw new Error("Album link not found.");
-    let inAlbum = true;
+    let inAlbum: boolean;
     try {
-      if (args.callerCanSeeAsset) {
+      const seenIn = args.callerSeesItIn ?? [];
+      const heldBy =
+        seenIn === "any" ? [] : await listImmichAlbumIdsWithAsset(args.immichAssetId);
+      inAlbum = heldBy.includes(link.immichAlbumId);
+      if (seenIn === "any" || (!inAlbum && seenIn.some((albumId) => heldBy.includes(albumId)))) {
         await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
-      } else {
-        inAlbum = await isAssetInImmichAlbum(link.immichAlbumId, args.immichAssetId);
+        inAlbum = true;
       }
     } catch (error) {
       const attempt = args.attempt ?? 0;
