@@ -481,17 +481,45 @@ export const addUploadedAssetToAlbum = internalAction({
       albumLinkId: args.albumLinkId,
     });
     if (!link) throw new Error("Album link not found.");
-    let inAlbum: boolean;
     try {
       const seenIn = args.callerSeesItIn ?? [];
       const heldBy =
         seenIn === "any" ? [] : await listImmichAlbumIdsWithAsset(args.immichAssetId);
-      inAlbum = heldBy.includes(link.immichAlbumId);
-      if (seenIn === "any" || (!inAlbum && seenIn.some((albumId) => heldBy.includes(albumId)))) {
+      if (!heldBy.includes(link.immichAlbumId)) {
+        if (seenIn !== "any" && !seenIn.some((albumId) => heldBy.includes(albumId))) {
+          console.error(
+            `Ignored asset ${args.immichAssetId} for album ${args.albumLinkId}: Immich does not have it in that album.`,
+          );
+          return null;
+        }
         await addAssetsToImmichAlbum(link.immichAlbumId, [args.immichAssetId]);
-        inAlbum = true;
+      }
+      await ctx.runMutation(internal.immichDb.recordAssetInternal, {
+        albumLinkId: args.albumLinkId,
+        immichAssetId: args.immichAssetId,
+        originalFileName: args.originalFileName,
+        type: args.type,
+      });
+
+      // Mirror before the event-album resync: syncAlbumAssets can fail on an
+      // Immich hiccup and isn't retried, so mirroring first keeps the artist
+      // albums in step with the asset we just recorded.
+      if (link.entityType === "event") {
+        const eventId = link.entityId as Id<"events">;
+        const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
+        const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, {
+          immichAssetId: args.immichAssetId,
+          originalFileName: args.originalFileName,
+          type: args.type,
+        });
+        if (failed > 0) {
+          throw new Error(
+            `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`,
+          );
+        }
       }
     } catch (error) {
+      // Every step above can run again, so start over rather than track progress.
       const attempt = args.attempt ?? 0;
       const retryDelay = IMMICH_RETRY_DELAYS_MS[attempt];
       if (retryDelay === undefined) throw error;
@@ -500,38 +528,6 @@ export const addUploadedAssetToAlbum = internalAction({
         attempt: attempt + 1,
       });
       return null;
-    }
-    if (!inAlbum) {
-      console.error(
-        `Ignored asset ${args.immichAssetId} for album ${args.albumLinkId}: Immich does not have it in that album.`,
-      );
-      return null;
-    }
-    await ctx.runMutation(internal.immichDb.recordAssetInternal, {
-      albumLinkId: args.albumLinkId,
-      immichAssetId: args.immichAssetId,
-      originalFileName: args.originalFileName,
-      type: args.type,
-    });
-
-    // Mirror before the event-album resync: syncAlbumAssets can fail on an
-    // Immich hiccup, and scheduled actions are not retried, so mirroring first
-    // keeps the artist albums in step with the asset we just recorded.
-    if (link.entityType === "event") {
-      const eventId = link.entityId as Id<"events">;
-      const artistAlbums = await resolveEventArtistAlbums(ctx, eventId);
-      const failed = await mirrorAssetIntoAlbums(ctx, artistAlbums, {
-        immichAssetId: args.immichAssetId,
-        originalFileName: args.originalFileName,
-        type: args.type,
-      });
-      if (failed > 0) {
-        // No retry here (scheduled actions aren't retried) — surface it so a
-        // stuck artist album is visible rather than a silent success.
-        console.error(
-          `Event asset ${args.immichAssetId} failed to mirror into ${failed} artist album(s); re-run the backfill to catch up.`,
-        );
-      }
     }
 
     await ctx.runAction(internal.immichActions.syncAlbumAssets, {

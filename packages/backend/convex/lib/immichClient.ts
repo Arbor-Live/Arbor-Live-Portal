@@ -75,8 +75,9 @@ export async function immichAlbumExists(albumId: string) {
     headers: immichHeaders(apiKey),
   });
   if (response.ok) return true;
-  // Immich answers 400, not 404, for an album that is gone.
-  if (response.status === 400 || response.status === 404) return false;
+  // Immich answers 400 for an album that is gone. In maintenance mode, or behind
+  // a proxy while it is down, every path is a 404.
+  if (response.status === 400) return false;
   throw new Error(`Immich album check failed (${response.status}).`);
 }
 

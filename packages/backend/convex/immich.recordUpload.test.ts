@@ -21,10 +21,13 @@ const LIBRARY_PHOTO = "photo-nobody-shared";
 
 /** Stands in for the photo library: which assets each Immich album really holds. */
 let immichAlbums: Map<string, Set<string>>;
-let immichDown: boolean;
+/** Answer every call, or only calls for one album, with this status. */
+let immichFailure: { status: number; albumId?: string } | null;
 
 async function immichFetch(input: string, init?: RequestInit): Promise<Response> {
-  if (immichDown) return new Response("down", { status: 503 });
+  if (immichFailure && input.includes(immichFailure.albumId ?? "")) {
+    return new Response("down", { status: immichFailure.status });
+  }
   const url = new URL(input);
   const method = init?.method ?? "GET";
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -68,7 +71,7 @@ async function immichFetch(input: string, init?: RequestInit): Promise<Response>
 beforeEach(() => {
   vi.useFakeTimers();
   immichAlbums = new Map();
-  immichDown = false;
+  immichFailure = null;
   vi.stubEnv("IMMICH_URL", IMMICH_URL);
   vi.stubEnv("IMMICH_API_KEY", "test-key");
   vi.stubGlobal("fetch", vi.fn(immichFetch));
@@ -330,7 +333,7 @@ describe("adding a photo the caller uploaded or can already see", () => {
   it("keeps an upload when Immich can't be reached at first", async () => {
     const { t, artistUser, artistAlbum } = await world();
     uploadThroughShareLink(artistAlbum, "fresh");
-    immichDown = true;
+    immichFailure = { status: 503 };
     await asUser(t, artistUser).mutation(api.immich.recordUploadedAsset, {
       albumLinkId: artistAlbum.albumLinkId,
       immichAssetId: "fresh",
@@ -340,10 +343,31 @@ describe("adding a photo the caller uploaded or can already see", () => {
     vi.advanceTimersByTime(1);
     await t.finishInProgressScheduledFunctions();
     expect(await recordedIn(t, artistAlbum.albumLinkId)).toEqual([]);
-    immichDown = false;
+    immichFailure = null;
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await recordedIn(t, artistAlbum.albumLinkId)).toEqual(["fresh"]);
   });
+});
+
+it("mirrors an event upload to the lineup once a failing artist album answers again", async () => {
+  const { t, arbor, eventAlbum, otherArtistAlbum } = await world();
+  const crew = await member(t, arbor);
+  uploadThroughShareLink(eventAlbum, "crew-photo");
+  immichFailure = { status: 502, albumId: otherArtistAlbum.immichAlbumId };
+  await asUser(t, crew).mutation(api.immich.recordUploadedAsset, {
+    albumLinkId: eventAlbum.albumLinkId,
+    immichAssetId: "crew-photo",
+    originalFileName: "photo.jpg",
+    type: "IMAGE",
+  });
+  vi.advanceTimersByTime(1);
+  await t.finishInProgressScheduledFunctions();
+  expect(await recordedIn(t, eventAlbum.albumLinkId)).toEqual(["crew-photo"]);
+  expect(await recordedIn(t, otherArtistAlbum.albumLinkId)).toEqual([]);
+  immichFailure = null;
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await recordedIn(t, eventAlbum.albumLinkId)).toEqual(["crew-photo"]);
+  expect(await recordedIn(t, otherArtistAlbum.albumLinkId)).toEqual(["crew-photo"]);
 });
 
 it("keeps the album when Immich fails to answer, and replaces one that is gone", async () => {
@@ -360,11 +384,13 @@ it("keeps the album when Immich fails to answer, and replaces one that is gone",
         .unique();
       return link?.immichAlbumId;
     });
-  immichDown = true;
-  expect((await ensure())?.error).toBeDefined();
-  expect(await linkedAlbum()).toBe(eventAlbum.immichAlbumId);
+  for (const status of [503, 404]) {
+    immichFailure = { status };
+    expect((await ensure())?.error).toBeDefined();
+    expect(await linkedAlbum()).toBe(eventAlbum.immichAlbumId);
+  }
 
-  immichDown = false;
+  immichFailure = null;
   immichAlbums.delete(eventAlbum.immichAlbumId);
   await ensure();
   expect(await linkedAlbum()).toBe("album-new");
