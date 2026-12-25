@@ -6,7 +6,7 @@ import { isShiftFilled, isTraineeShift } from "./crewShiftKinds";
 import { normalizeEventStatus } from "./eventStatus";
 import { isSectionBlockType } from "./scheduleBlockTypes";
 import { resolveUserContact } from "./userContact";
-import { resolveInheritedVenueFields } from "./venues";
+import { loadVenueAncestors } from "./venues";
 
 const EVENT_ROW_CAP = 500;
 
@@ -49,27 +49,25 @@ export const myEventShiftValue = v.object({
 type SectionBlock = Pick<Doc<"eventScheduleBlocks">, "_id" | "label" | "startsAt">;
 
 /**
- * Address and maps link from the nearest venue that has each. The link is kept
- * only when it comes from the same venue as the address, or there is no address:
- * a link from further up the tree would open a different place than the one shown.
+ * Address and maps link from the nearest venue that has each. A link from
+ * further up the tree than the address is dropped: it would open a different
+ * place than the one shown. A link from the same venue or a nearer one stays.
  */
 async function resolveShiftVenue(ctx: QueryCtx, event: Doc<"events">) {
   const name = event.venueName?.trim() || undefined;
   const venue = event.venueId ? await ctx.db.get(event.venueId) : null;
   if (!venue) return name ? { name } : null;
-  const inherited = await resolveInheritedVenueFields(ctx, venue.parentId);
-  const pick = (own: string | undefined, found: { value: string; source: { path: string } } | undefined) =>
-    own?.trim()
-      ? { value: own.trim(), sourcePath: venue.path }
-      : found?.value.trim()
-        ? { value: found.value.trim(), sourcePath: found.source.path }
-        : undefined;
-  const address = pick(venue.address, inherited.address);
-  const maps = pick(venue.googleMapsUrl, inherited.googleMapsUrl);
+  const chain = [venue, ...(await loadVenueAncestors(ctx, venue.parentId))];
+  const nearest = (field: "address" | "googleMapsUrl") => {
+    const depth = chain.findIndex((row) => row[field]?.trim());
+    return depth < 0 ? undefined : { depth, value: chain[depth]![field]!.trim() };
+  };
+  const address = nearest("address");
+  const maps = nearest("googleMapsUrl");
   return {
     name: name || venue.path || venue.name,
     address: address?.value,
-    googleMapsUrl: maps && (!address || address.sourcePath === maps.sourcePath) ? maps.value : undefined,
+    googleMapsUrl: maps && (!address || maps.depth <= address.depth) ? maps.value : undefined,
   };
 }
 

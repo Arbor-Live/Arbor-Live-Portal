@@ -312,7 +312,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const canEdit = eventData?.canEdit ?? false;
   const readOnly = eventData !== undefined && !canEdit;
   // Crew who can't edit get their own shift first; a hash's crew work from its runner.
-  const askedForMyShift = readOnly && !isHash;
+  const askedForMyShift =
+    readOnly && !isHash && eventData !== null && eventData?.event.status !== "cancelled";
   const myShift = useQuery(api.eventCrew.getMyShiftForEvent, askedForMyShift ? { eventId } : "skip");
   const myShiftLoading = askedForMyShift && myShift === undefined;
 

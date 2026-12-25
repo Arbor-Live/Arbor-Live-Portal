@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { api } from "@/lib/convex-api";
-import { formatDateTime, formatDateTimeRange, formatTime } from "@/lib/format";
+import { formatDateTime, formatDateTimeRange, formatTime, pacificDateKey } from "@/lib/format";
 
 export type MyShift = NonNullable<FunctionReturnType<typeof api.eventCrew.getMyShiftForEvent>>;
 
@@ -50,7 +50,10 @@ function ShiftRows({ shifts }: { shifts: MyShift["shifts"] }) {
             <p className="tabular-nums">{formatDateTimeRange(shift.startsAt, shift.endsAt)}</p>
             {shift.callTime !== undefined ? (
               <p className="w-fit rounded-md bg-status-blue-500/15 px-2 py-0.5 text-xs tabular-nums text-status-blue-700 dark:text-status-blue-200">
-                Call time {formatTime(shift.callTime)}
+                Call time{" "}
+                {pacificDateKey(shift.callTime) === pacificDateKey(shift.startsAt)
+                  ? formatTime(shift.callTime)
+                  : formatDateTime(shift.callTime)}
               </p>
             ) : null}
           </div>
@@ -130,7 +133,7 @@ function CrewBlock({ crew }: { crew: MyShift["crew"] }) {
       <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
         {crew.map((group, groupIndex) => (
           <div key={`${groupIndex}:${group.section}`} className="min-w-0">
-            <p className="font-medium">
+            <p className="font-medium break-words">
               {group.section}
               {group.startsAt !== undefined && (sectionCounts.get(group.section) ?? 0) > 1 ? (
                 <span className="font-normal text-muted-foreground tabular-nums">

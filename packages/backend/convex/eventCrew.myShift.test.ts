@@ -231,18 +231,33 @@ test("other crew appear by name and role only, never contact details or pay", as
     });
   }
   await t.run(async (ctx) => {
-    const [shift] = await ctx.db
+    for (const shift of await ctx.db
       .query("eventCrewShifts")
       .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
-      .take(1);
-    await ctx.db.patch(shift!._id, { estimatedHourlyRateUsd: 31, notes: "private note" });
+      .take(10)) {
+      await ctx.db.patch(shift._id, {
+        estimatedHourlyRateUsd: 47.25,
+        notes: `private note ${shift.userId === teammate._id ? "teammate" : "viewer"}`,
+      });
+    }
+    await ctx.db.insert("userAdminProfiles", {
+      userId: teammate._id,
+      phone: "650-555-0177",
+      createdAt: START,
+      updatedAt: START,
+    });
   });
 
-  const json = JSON.stringify(await myShift(t, me, eventId));
+  const result = await myShift(t, me, eventId);
+  const json = JSON.stringify(result);
 
-  expect(json).not.toContain("sam@stanford.edu");
-  expect(json).not.toContain("31");
-  expect(json).not.toContain("private note");
+  expect(result?.crew[0]?.people).toEqual([
+    { name: expect.any(String), role: "FOH", isYou: true },
+    { name: "Sam Sound", role: "FOH", isYou: false },
+  ]);
+  for (const hidden of ["sam@stanford.edu", "650-555-0177", "47.25", "private note"]) {
+    expect(json).not.toContain(hidden);
+  }
 });
 
 test("trainees and open slots are not listed as crew", async () => {
@@ -395,4 +410,23 @@ test("a link two levels up is not paired with an address from a nearer parent", 
   const result = await myShift(t, me, eventId);
 
   expect(result?.venue).toEqual({ name: "Campus > Hall > Room", address: "9 Hall Rd, Stanford, CA" });
+});
+
+test("a child's own maps pin stays when the address comes from its parent", async () => {
+  const t = makeTest();
+  const { user: me } = await arborMember(t);
+  const { eventId, show } = await seedEvent(t, { withVenue: true });
+  await t.run(async (ctx) => {
+    const event = await ctx.db.get(eventId);
+    await ctx.db.patch(event!.venueId!, { googleMapsUrl: "https://maps.example/studio-door" });
+  });
+  await addShift(t, eventId, { userId: me._id, scheduleBlockId: show, role: "FOH", startsAt: START, endsAt: START + HOUR });
+
+  const result = await myShift(t, me, eventId);
+
+  expect(result?.venue).toEqual({
+    name: "Bing > Studio",
+    address: "327 Lasuen St, Stanford, CA",
+    googleMapsUrl: "https://maps.example/studio-door",
+  });
 });

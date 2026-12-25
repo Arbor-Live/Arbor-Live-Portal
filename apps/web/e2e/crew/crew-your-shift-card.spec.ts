@@ -5,12 +5,20 @@ import { e2eEnv } from "../helpers/env";
 
 const PASSWORD = "E2eTestPassword1!";
 
-function seedShiftEvent(title: string, viewerOffCrew = false) {
-  const crew = runConvex("e2eHelpers:ensureCrewUser", {
-    email: e2eEnv.crewEmail,
-    password: e2eEnv.crewPassword,
-    name: e2eEnv.crewName,
-  }) as { userId: string };
+function seedShiftEvent(title: string, options: { viewerOffCrew?: boolean; asAdmin?: boolean } = {}) {
+  const crew = (
+    options.asAdmin
+      ? runConvex("e2eHelpers:ensureAdmin", {
+          email: e2eEnv.adminEmail,
+          password: e2eEnv.adminPassword,
+          name: e2eEnv.adminName,
+        })
+      : runConvex("e2eHelpers:ensureCrewUser", {
+          email: e2eEnv.crewEmail,
+          password: e2eEnv.crewPassword,
+          name: e2eEnv.crewName,
+        })
+  ) as { userId: string };
   const teammate = runConvex("e2eHelpers:ensureCrewUser", {
     email: "e2e-teammate@arborlive.test",
     password: PASSWORD,
@@ -26,7 +34,7 @@ function seedShiftEvent(title: string, viewerOffCrew = false) {
     teammateUserId: teammate.userId,
     leadUserId: lead.userId,
     title,
-    viewerOffCrew,
+    viewerOffCrew: options.viewerOffCrew ?? false,
   }) as { eventId: string };
 }
 
@@ -78,7 +86,7 @@ test.describe("crew viewer", () => {
   test("a crew member with no shift on the event sees the read-only form, not the card", async ({
     page,
   }) => {
-    const { eventId } = seedShiftEvent(`E2E No Shift ${Date.now()}`, true);
+    const { eventId } = seedShiftEvent(`E2E No Shift ${Date.now()}`, { viewerOffCrew: true });
     try {
       await page.goto(`/dashboard/events/${eventId}`);
       await expect(page.getByRole("main").getByText("Read-only view")).toBeVisible({ timeout: 25_000 });
@@ -92,8 +100,10 @@ test.describe("crew viewer", () => {
 test.describe("editor", () => {
   test.use({ storageState: adminAuthFile });
 
-  test("keeps the event details form and gets no shift card", async ({ page }) => {
-    const { eventId } = seedShiftEvent(`E2E Editor ${Date.now()}`);
+  test("keeps the event details form and gets no shift card, even with a shift on the event", async ({
+    page,
+  }) => {
+    const { eventId } = seedShiftEvent(`E2E Editor ${Date.now()}`, { asAdmin: true });
     try {
       await page.goto(`/dashboard/events/${eventId}`);
       const main = page.getByRole("main");
