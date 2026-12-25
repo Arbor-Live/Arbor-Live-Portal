@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import { api, type Id } from "@/lib/convex-api";
 import { FormSaveBar } from "@/components/forms";
 import { Form } from "@/components/ui/form";
@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
-import { useConvexForm } from "@/hooks/use-convex-form";
+import { useConfirmCrewTimes } from "@/components/events/crew-time-changes";
+import { SaveCalledOffError, useConvexForm } from "@/hooks/use-convex-form";
+import { applyWithCrewTimes } from "@/lib/crew-time-changes";
 import type { TimelineBlockDraft } from "@/components/events/event-timeline-scheduler";
 import { RunOfShowEditor } from "@/components/events/workspace/run-of-show/run-of-show-editor";
 import {
@@ -92,6 +94,8 @@ export function EventSeriesScheduleEditor({
   occurrences,
   onMessage,
 }: SeriesScheduleEditorProps) {
+  const convex = useConvex();
+  const confirmCrewTimes = useConfirmCrewTimes();
   const regenerateBlocks = useMutation(api.eventSeries.regenerateFutureBlocks);
   const importSchedule = useMutation(api.eventSeries.importScheduleFromOccurrence);
   const localBlockCounterRef = useRef(0);
@@ -112,12 +116,19 @@ export function EventSeriesScheduleEditor({
   const resolvedFulfillment = normalizeFulfillment(rentalFulfillmentMode);
   const hideSchedule = resolvedEventType === "Services Only";
 
+  // Keyed on content, not identity: the series query re-runs on any occurrence
+  // change and must not wipe unsaved edits.
+  const blockTemplatesSignature = JSON.stringify(blockTemplates ?? []);
   const initialBlocks = useMemo(
-    () => blocksFromTemplates(blockTemplates, anchorStartAt),
-    [blockTemplates, anchorStartAt],
+    () =>
+      blocksFromTemplates(
+        JSON.parse(blockTemplatesSignature) as SeriesBlockTemplate[],
+        anchorStartAt,
+      ),
+    [blockTemplatesSignature, anchorStartAt],
   );
 
-  // Reset local block edits whenever the template identity changes (adjusting
+  // Reset local block edits whenever the saved template changes (adjusting
   // state in response to a prop change, computed during render rather than in
   // an effect). Keeps form.reset — a library call, not React state — in the
   // effect below.
@@ -182,12 +193,18 @@ export function EventSeriesScheduleEditor({
       throw new Error(`Pick a ${groupDayNoun(kind)} to apply from.`);
     }
     const templates = timelineDraftsToTemplates(blocks, anchorStartAt);
-    const result = await regenerateBlocks({
+    const target = {
       id: seriesId,
       scope: values.applyScope,
       fromOccurrenceIndex: parsedFromIndex,
       blockTemplates: templates,
+    };
+    const result = await applyWithCrewTimes({
+      preview: () => convex.query(api.eventCrewTimes.forTemplateApply, { ...target, now: Date.now() }),
+      confirm: confirmCrewTimes,
+      apply: (crewTimesShown) => regenerateBlocks({ ...target, crewTimesShown }),
     });
+    if (!result) throw new SaveCalledOffError();
     const saved =
       result.updatedCount === 0
         ? "Saved template."

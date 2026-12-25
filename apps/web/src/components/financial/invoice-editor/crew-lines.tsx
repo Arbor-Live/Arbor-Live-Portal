@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useMutation } from "convex/react";
 import { CaretDownIcon, ClockIcon, CopyIcon, UsersThreeIcon } from "@phosphor-icons/react";
-import { api } from "@/lib/convex-api";
-import { ApplyDaySetupDialog, type ApplyDaySetupArgs } from "@/components/events/apply-day-setup-dialog";
+import {
+  ApplyDaySetupDialog,
+  useApplyDaySetup,
+  type ApplyDaySetupArgs,
+} from "@/components/events/apply-day-setup-dialog";
 import { EventSeriesShiftEditor } from "@/components/events/event-series-shift-editor";
 import { LinkedEventDaySwitcher } from "@/components/events/linked-event-day-switcher";
 import { InvoiceLinkedEventCrewSection } from "@/components/financial/invoice-linked-event-crew";
@@ -13,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import type { ConfirmCrewTimes } from "@/lib/crew-time-changes";
 import { setupApplyOutcome } from "@/lib/event-series";
 import { formatUsd } from "@/lib/format";
 import { notify } from "@/lib/notify";
@@ -263,17 +266,18 @@ function crewRateDetail(draft: InvoiceDraft) {
  * to the quote.
  */
 function CrewScheduleEditor({ draft }: { draft: InvoiceDraft }) {
-  const applyDaySetup = useMutation(api.eventSeries.applyDaySetup);
+  const applyDaySetup = useApplyDaySetup();
   // Open by default: the schedule is where headcount per phase is set.
   const [open, setOpen] = useState(true);
   const [applySetupOpen, setApplySetupOpen] = useState(false);
   const { linkedSeries, linkedEvent, linkedDayEvents, selectedDayEventId, seriesCostData, billableOccurrenceCount } =
     draft;
 
-  async function handleApplyDaySetup(args: ApplyDaySetupArgs) {
+  async function handleApplyDaySetup(args: ApplyDaySetupArgs, confirm: ConfirmCrewTimes) {
     if (!selectedDayEventId) return false;
     try {
-      const result = await applyDaySetup({ eventId: selectedDayEventId, ...args });
+      const result = await applyDaySetup(selectedDayEventId, args, confirm);
+      if (!result) return false;
       draft.invalidateCrewBuckets();
       const applied = `Applied this day's setup to ${result.updatedCount} other day${result.updatedCount === 1 ? "" : "s"}.`;
       notify.success(

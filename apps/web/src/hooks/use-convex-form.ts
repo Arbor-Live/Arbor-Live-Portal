@@ -15,6 +15,9 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
+/** Throw from a save handler when the user calls the save off: not saved, and not an error. */
+export class SaveCalledOffError extends Error {}
+
 export type UseConvexFormOptions<T extends FieldValues> = Omit<
   UseFormProps<T>,
   "resolver"
@@ -80,13 +83,17 @@ export function useConvexForm<T extends FieldValues>({
         options?.onSuccess?.(result);
         return result;
       } catch (error) {
+        if (error instanceof SaveCalledOffError) {
+          resetSaveState();
+          return undefined;
+        }
         const message = getConvexErrorMessage(error);
         setSaveStatus("error");
         setSaveError(message);
         return undefined;
       }
     },
-    [markSaved],
+    [markSaved, resetSaveState],
   );
 
   const submitMutation = useCallback(

@@ -582,7 +582,13 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   `crewTemplateSections.ts`). A guess can land crew on the nearest section of
   the same type after an ambiguous rename, or when one section is removed and
   another of its type is added in the same edit. A shift with no counterpart
-  stays on the day, unlinked. Crew template slots name their section by its
+  stays on the day, unlinked. An apply that moves
+  someone's times emails nobody, so staff see it first: `eventCrewTimes.ts`
+  lists the assigned shifts (trainees too) whose times would change, from the
+  same plan the apply carries out (`planSectionReplacement`), and the apply is
+  sent that list as `crewTimesShown`. If it would change any other times, it
+  writes nothing and answers with the current list
+  (`requireCrewTimesShown`), and the page asks again. Crew template slots name their section by its
   place in offset order, so saving or importing a Run of Show template moves
   them with their sections (`remapCrewSlots`, same guesses); a slot whose
   section was removed with no stand-in is taken off the crew template, and the
