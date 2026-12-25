@@ -1,4 +1,4 @@
-import { pacificDateKey } from "@arbor/format";
+import { editedGroupFields, overridesSeriesTemplate, pacificDateKey } from "@arbor/format";
 import { v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -33,8 +33,8 @@ import { deleteEventRecord } from "./lib/bookingChainDelete";
 import {
   editedSharedDayFields,
   propagateInvoiceIdToSeriesOccurrences,
+  propagateSeriesTemplateFields,
   propagateSharedDayFields,
-  propagateOverviewToSeriesOccurrences,
   type SeriesEditScope,
   type SeriesOverviewAffectedOccurrence,
   type SeriesOverviewOverride,
@@ -737,27 +737,6 @@ export const create = mutation({
   },
 });
 
-/**
- * Update args that only describe this day and never detach it from its series.
- * Notes aside, none of these are restored by a reset to the template.
- */
-const PER_DAY_UPDATE_KEYS = new Set<string>([
-  "id",
-  "editScope",
-  "status",
-  "visibility",
-  "additionalInvoiceIds",
-  "joinBooking",
-  "actualTurnout",
-  "crewCostUsd",
-  "otPremium",
-  "needsCart",
-  "crewCostBufferPercent",
-  "notes",
-  "openMicEnabled",
-  "openMicNotes",
-]);
-
 export const update = mutation({
   args: {
     id: v.id("events"),
@@ -953,141 +932,49 @@ export const update = mutation({
     const group = existing.seriesId ? await ctx.db.get(existing.seriesId) : null;
     const multiDayGroup = group !== null && isMultiDayGroup(group);
 
-    const propagateToOtherDays = hasSeries && existing.seriesId && scope !== "this" && multiDayGroup;
-    if (propagateToOtherDays && existing.seriesId) {
-      // A multi-day booking's days keep their own title, times and costs: this
-      // day takes the whole edit now; its shared fields reach the other days
-      // below, once explicit clears have landed on it.
+    const spreads = hasSeries && scope !== "this";
+    let dissolvedInvoiceId: Id<"invoices"> | undefined;
+    // Only a primary invoice that moved is an invoice edit for the group. A
+    // caller may send the stored one again, or "no primary" again with a change
+    // to the extra invoices, which are this day's own.
+    const movesInvoice = args.invoiceId !== undefined && nextInvoiceId !== existing.invoiceId;
+    const groupEdit = movesInvoice ? args : { ...args, invoiceId: undefined };
+    if (spreads && !group) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
+    if (spreads && group) {
+      // The edited day takes the whole edit now. The fields it shares with its
+      // group reach the other days below, once explicit clears have landed on it.
       await ctx.db.patch(args.id, patch);
-      if (args.invoiceId !== undefined) {
-        if (scope === "all" && group) {
+      if (movesInvoice) {
+        if (!multiDayGroup) {
+          await ctx.db.patch(group._id, { invoiceId: nextInvoiceId, updatedAt: now });
+        } else if (scope === "all") {
           if (!nextInvoiceId) {
-            // No invoice, no booking: the days become plain events.
-            await dissolveMultiDayGroupsForInvoice(ctx, existing.invoiceId ?? group.invoiceId!);
+            // No invoice, no booking: the days become plain events, once the
+            // rest of this edit has reached them through the group.
+            dissolvedInvoiceId = existing.invoiceId ?? group.invoiceId;
           } else if (!(await findMultiDayGroupForInvoice(ctx, nextInvoiceId))) {
             // The whole booking moves: the group (and its templates) moves with
             // it. Onto an invoice that already has a booking, the sync merges
             // these days into that one instead.
-            await ctx.db.patch(existing.seriesId, { invoiceId: nextInvoiceId, updatedAt: now });
+            await ctx.db.patch(group._id, { invoiceId: nextInvoiceId, updatedAt: now });
           }
         }
         await propagateInvoiceIdToSeriesOccurrences(
           ctx,
-          existing.seriesId,
+          group._id,
           nextInvoiceId,
           existing.occurrenceIndex ?? 0,
           scope,
           now,
         );
       }
-    } else if (hasSeries && existing.seriesId && scope !== "this") {
-      const series = group;
-      if (!series) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
-      const referenceIndex = existing.occurrenceIndex ?? 0;
-      const nextAnchorStartAt =
-        referenceIndex === 0 && args.startAt !== undefined ? args.startAt : series.anchorStartAt;
-      const nextAnchorEndAt =
-        referenceIndex === 0 && args.endAt !== undefined
-          ? args.endAt
-          : args.startAt !== undefined && args.endAt !== undefined && referenceIndex === 0
-            ? args.endAt
-            : series.anchorEndAt;
-
-      await ctx.db.patch(existing.seriesId, {
-        title: patch.title,
-        anchorStartAt: nextAnchorStartAt,
-        anchorEndAt: nextAnchorEndAt,
-        requiresShowWindow: patch.requiresShowWindow,
-        venueId: patch.venueId,
-        venueName: patch.venueName,
-        eventType: patch.eventType,
-        teamsInterested: patch.teamsInterested,
-        category: patch.category,
-        hostGroupId: patch.hostGroupId,
-        host: patch.host,
-        additionalHostGroupIds: patch.additionalHostGroupIds,
-        expectedTurnout: patch.expectedTurnout,
-        budgetUsd: patch.budgetUsd,
-        occurrenceExternalRentalsCostUsd:
-          args.externalRentalsCostUsd !== undefined
-            ? args.externalRentalsCostUsd
-            : series.occurrenceExternalRentalsCostUsd,
-        occurrenceOtherCostUsd:
-          args.otherCostUsd !== undefined ? args.otherCostUsd : series.occurrenceOtherCostUsd,
-        dayOfLeadUserId: patch.dayOfLeadUserId,
-        eventManagerUserId: patch.eventManagerUserId,
-        operationsLeadUserId: patch.operationsLeadUserId,
-        rentalFulfillmentMode: patch.rentalFulfillmentMode,
-        notes: patch.notes,
-        ...(args.invoiceId !== undefined ? { invoiceId: nextInvoiceId } : {}),
-        updatedAt: now,
-      });
-      if (clearDayOfLead || clearManager || clearOperationsLead) {
-        const cleared = await ctx.db.get(existing.seriesId);
-        if (cleared) {
-          const next = { ...cleared };
-          if (clearDayOfLead) delete next.dayOfLeadUserId;
-          if (clearManager) delete next.eventManagerUserId;
-          if (clearOperationsLead) delete next.operationsLeadUserId;
-          await ctx.db.replace(existing.seriesId, next);
-        }
-      }
-      const updatedSeries = await ctx.db.get(existing.seriesId);
-      if (!updatedSeries) appError("EVENT_SERIES_NOT_FOUND", "Linked event series not found.");
-      const overrides: SeriesOverviewOverride = {
-        status: nextStatus,
-        visibility: patch.visibility,
-      };
-      if (patch.otPremium !== undefined) overrides.otPremium = patch.otPremium;
-      if (args.needsCart !== undefined) overrides.needsCart = args.needsCart;
-      if (patch.crewCostBufferPercent !== undefined) {
-        overrides.crewCostBufferPercent = patch.crewCostBufferPercent;
-      }
-      const propagated = await propagateOverviewToSeriesOccurrences(
-        ctx,
-        updatedSeries,
-        referenceIndex,
-        scope,
-        now,
-        overrides,
-      );
-      const propagatedIds = new Set(propagated.map((o) => o.id));
-      if (!propagatedIds.has(args.id)) {
-        await ctx.db.patch(args.id, { ...overrides, updatedAt: now });
-      }
-      affectedOccurrences = [...affectedOccurrences, ...propagated];
-      if (args.invoiceId !== undefined) {
-        await propagateInvoiceIdToSeriesOccurrences(
-          ctx,
-          existing.seriesId,
-          nextInvoiceId,
-          referenceIndex,
-          scope,
-          now,
-        );
-      }
-      // Open Mic is a per-occurrence add-on, not part of the series template.
-      // Apply it directly to the reference occurrence so the admin's toggle
-      // isn't silently dropped when saving with a non-"this" series scope.
-      if (args.openMicEnabled !== undefined || args.openMicNotes !== undefined) {
-        await ctx.db.patch(args.id, {
-          openMicEnabled: patch.openMicEnabled,
-          openMicStatus: patch.openMicStatus,
-          openMicNotes: patch.openMicNotes,
-          updatedAt: now,
-        });
-      }
     } else {
-      // Editing only per-day fields isn't an override of the template.
-      const editsTemplateFields = Object.entries(args).some(
-        ([key, value]) =>
-          value !== undefined && !PER_DAY_UPDATE_KEYS.has(key),
-      );
       await ctx.db.patch(args.id, {
         ...patch,
+        // Only an edit to a field the series template holds overrides it.
         // Editing one day of a multi-day booking is normal, not an override.
         seriesDetached:
-          hasSeries && scope === "this" && !multiDayGroup && editsTemplateFields
+          hasSeries && !multiDayGroup && overridesSeriesTemplate(groupEdit)
             ? true
             : existing.seriesDetached,
       });
@@ -1104,7 +991,7 @@ export const update = mutation({
       }
     }
 
-    if (propagateToOtherDays && existing.seriesId) {
+    if (spreads && group) {
       const editedDay = await ctx.db.get(args.id);
       if (editedDay) {
         // Only what this edit set: re-saving a venue must not reset every
@@ -1113,17 +1000,32 @@ export const update = mutation({
         if (args.status !== undefined) overrides.status = nextStatus;
         if (args.visibility !== undefined) overrides.visibility = patch.visibility;
         if (args.needsCart !== undefined) overrides.needsCart = args.needsCart;
-        const propagated = await propagateSharedDayFields(
-          ctx,
-          existing.seriesId,
-          editedDay,
-          scope,
-          now,
-          overrides,
-          editedSharedDayFields(args),
-        );
+        if (!multiDayGroup) {
+          if (args.otPremium !== undefined) overrides.otPremium = args.otPremium;
+          if (args.crewCostBufferPercent !== undefined) {
+            overrides.crewCostBufferPercent = args.crewCostBufferPercent;
+          }
+        }
+        const propagated = multiDayGroup
+          ? await propagateSharedDayFields(
+              ctx,
+              group._id,
+              editedDay,
+              scope,
+              now,
+              overrides,
+              editedSharedDayFields(groupEdit),
+            )
+          : await propagateSeriesTemplateFields(ctx, group._id, editedDay, scope, now, {
+              fields: editedGroupFields("recurring", groupEdit),
+              // Only an edge that moved counts, whatever the caller sent.
+              movesStart: args.startAt !== undefined && args.startAt !== existing.startAt,
+              movesEnd: args.endAt !== undefined && args.endAt !== existing.endAt,
+              dayState: overrides,
+            });
         affectedOccurrences = [...affectedOccurrences, ...propagated];
       }
+      if (dissolvedInvoiceId) await dissolveMultiDayGroupsForInvoice(ctx, dissolvedInvoiceId);
     }
 
     // Additional invoices stay on this occurrence. The primary still propagates
@@ -1136,7 +1038,12 @@ export const update = mutation({
 
     // Moving a day between invoices (or its date) reshapes the bookings' groups.
     // Cancelled days don't count toward a booking, so status reshapes it too.
-    if (args.invoiceId !== undefined || args.startAt !== undefined || prevStatus !== nextStatus) {
+    if (
+      args.invoiceId !== undefined ||
+      args.startAt !== undefined ||
+      args.endAt !== undefined ||
+      prevStatus !== nextStatus
+    ) {
       await syncMultiDayGroupsForInvoices(ctx, [existing.invoiceId, nextInvoiceId], now);
     }
 

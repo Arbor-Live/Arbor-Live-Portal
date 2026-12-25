@@ -265,6 +265,33 @@ export function changedDraftKeys(draft: EventDraft, baseline: EventDraft | null)
   );
 }
 
+/**
+ * The patch as the scope prompt reads it. A primary invoice that is sent only
+ * to keep it as it is (with an extra-invoice edit, or a repeated booking
+ * choice) is not an invoice change, and the server does not spread it.
+ */
+export function patchForScopePrompt<T extends { invoiceId?: unknown }>(
+  patch: T,
+  changedKeys: readonly EventDraftKey[],
+): T {
+  return changedKeys.includes("invoiceId") ? patch : { ...patch, invoiceId: undefined };
+}
+
+/**
+ * The baseline once a save of `savedKeys` has landed. Only those keys move:
+ * a field someone else saved while this save was open keeps its newer
+ * baseline, so it does not turn into this user's unsaved change.
+ */
+export function baselineAfterSave(
+  baseline: EventDraft,
+  saved: EventDraft,
+  savedKeys: readonly EventDraftKey[],
+): EventDraft {
+  const next = { ...baseline };
+  for (const key of savedKeys) Object.assign(next, { [key]: saved[key] });
+  return next;
+}
+
 export function dirtySections(changedKeys: EventDraftKey[]): Set<DraftSection> {
   return new Set(changedKeys.map((key) => DRAFT_FIELD_SECTIONS[key]));
 }
@@ -281,7 +308,13 @@ function parseUsd(value: string) {
 export function buildEventUpdatePatch(
   draft: EventDraft,
   changedKeys: EventDraftKey[],
-  options: { isAdmin: boolean; hasOperationsAccess: boolean; effectivePrimaryHostGroupId: string },
+  options: {
+    isAdmin: boolean;
+    hasOperationsAccess: boolean;
+    effectivePrimaryHostGroupId: string;
+    /** The co-hosts as last saved, to tell a real co-host edit from a host promotion. */
+    savedAdditionalHostGroupIds: string[];
+  },
 ) {
   const changed = new Set(changedKeys);
   const patch: {
@@ -315,37 +348,47 @@ export function buildEventUpdatePatch(
   if (changed.has("title")) patch.title = draft.title.trim();
   if (changed.has("status")) patch.status = draft.status;
   if (changed.has("visibility")) patch.visibility = draft.visibility;
-  if (changed.has("invoiceId") || changed.has("additionalInvoiceIds") || changed.has("bookingInvoiceId")) {
+  // Extra invoices are this day's own. The primary goes when it changed, or
+  // with the booking choice. With no primary, an extra-invoice edit says so
+  // (null), or the server would promote an extra.
+  const primaryChanged = changed.has("invoiceId") || changed.has("bookingInvoiceId");
+  if (primaryChanged || (changed.has("additionalInvoiceIds") && !draft.invoiceId)) {
     patch.invoiceId = draft.invoiceId ? (draft.invoiceId as Id<"invoices">) : null;
+  }
+  if (primaryChanged || changed.has("additionalInvoiceIds")) {
     patch.additionalInvoiceIds = draft.additionalInvoiceIds.map((id) => id as Id<"invoices">);
     if (draft.invoiceId && draft.bookingInvoiceId === draft.invoiceId) patch.joinBooking = true;
   }
-  if (changed.has("startAt") || changed.has("endAt")) {
-    patch.startAt = localDateTimeInputToMs(draft.startAt) ?? Number.NaN;
-    patch.endAt = localDateTimeInputToMs(draft.endAt) ?? Number.NaN;
-  }
+  // Each time on its own: sending an unchanged start would undo a start that
+  // someone else moved meanwhile, here and on every day the save spreads to.
+  if (changed.has("startAt")) patch.startAt = localDateTimeInputToMs(draft.startAt) ?? Number.NaN;
+  if (changed.has("endAt")) patch.endAt = localDateTimeInputToMs(draft.endAt) ?? Number.NaN;
   if (changed.has("venueId")) {
     patch.venueId = draft.venueId ? (draft.venueId as Id<"venues">) : null;
   }
-  if (changed.has("eventType") || changed.has("rentalFulfillmentMode")) {
-    patch.eventType = draft.eventType;
-    if (RENTAL_EVENT_TYPES.includes(draft.eventType)) {
-      patch.rentalFulfillmentMode = draft.rentalFulfillmentMode;
-    }
+  if (changed.has("eventType")) patch.eventType = draft.eventType;
+  if (
+    (changed.has("eventType") || changed.has("rentalFulfillmentMode")) &&
+    RENTAL_EVENT_TYPES.includes(draft.eventType)
+  ) {
+    patch.rentalFulfillmentMode = draft.rentalFulfillmentMode;
   }
   if (changed.has("teamsInterested")) patch.teamsInterested = draft.teamsInterested;
   // With an invoice linked, the invoice's group is the primary host.
   if (changed.has("hostGroupId") && !draft.invoiceId) {
     patch.hostGroupId = draft.hostGroupId ? (draft.hostGroupId as Id<"invoiceGroups">) : null;
   }
+  // The server drops a co-host that became the primary host, on each day. So
+  // picking a co-host as the primary is not a co-host edit, and sending the
+  // list would replace every other day's co-hosts.
+  const withoutPrimary = (ids: string[]) =>
+    ids.filter((id) => id && id !== options.effectivePrimaryHostGroupId);
+  const coHosts = withoutPrimary(draft.additionalHostGroupIds);
   if (
-    changed.has("additionalHostGroupIds") ||
-    patch.hostGroupId !== undefined ||
-    patch.invoiceId !== undefined
+    changed.has("additionalHostGroupIds") &&
+    !sameValue(coHosts, withoutPrimary(options.savedAdditionalHostGroupIds))
   ) {
-    patch.additionalHostGroupIds = draft.additionalHostGroupIds
-      .filter((id) => id && id !== options.effectivePrimaryHostGroupId)
-      .map((id) => id as Id<"invoiceGroups">);
+    patch.additionalHostGroupIds = coHosts.map((id) => id as Id<"invoiceGroups">);
   }
   // "" is an explicit clear on the server; undefined means unchanged.
   if (changed.has("managerUserId")) patch.eventManagerUserId = draft.managerUserId;

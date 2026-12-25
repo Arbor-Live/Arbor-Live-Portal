@@ -9,7 +9,12 @@ import {
 import { EMPTY_EVENT_DRAFT, buildEventUpdatePatch } from "@/components/events/workspace/event-draft";
 
 const NO_INVOICES = { primaryInvoiceId: "", additionalInvoiceIds: [] };
-const PATCH_OPTIONS = { isAdmin: true, hasOperationsAccess: true, effectivePrimaryHostGroupId: "" };
+const PATCH_OPTIONS = {
+  isAdmin: true,
+  hasOperationsAccess: true,
+  effectivePrimaryHostGroupId: "",
+  savedAdditionalHostGroupIds: [],
+};
 
 describe("linking an invoice that already bills another event", () => {
   it("as a day of one booking makes it the event's primary invoice, and the save carries the choice", () => {

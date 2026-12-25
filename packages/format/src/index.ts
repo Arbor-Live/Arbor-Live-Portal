@@ -593,4 +593,6 @@ export * from "./crewTemplateSections";
 
 export * from "./emailSummaryBlock";
 
+export * from "./eventGroupFields";
+
 export * from "./rainForecast";

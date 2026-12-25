@@ -594,9 +594,34 @@ Event types (drive which workspace tabs and quick-add blocks appear):
   server-side (max 50; a length needs a start). "Apply this day's setup" (`eventSeries.applyDaySetup`) makes
   one day's setup the template and applies it to the other days (the pull list
   copies straight across).
-- Editing a day with a scope: on a series, "this occurrence only" detaches it;
-  on a multi-day booking, other days take only the shared details (venue, type,
-  host, people) and keep their own title, times and costs.
+- Editing a day with a scope (`events.update` `editScope`): a scoped save
+  spreads only the group fields that the save changed. `editedGroupFields`
+  (`packages/format/src/eventGroupFields.ts`) names them for both the save path
+  and the scope prompt, which lists them.
+  - On a series, the template fields reach the template and each occurrence in
+    scope: title, times, venue, type, fulfillment, teams, host, co-hosts,
+    people, budget, external-rentals and other costs, and the invoice. Status,
+    visibility, cart event, OT premium and crew buffer reach the occurrences
+    only, because the template has no place for them.
+  - On a multi-day booking they are the shared details (venue, type, host,
+    people), status, visibility, cart event and the invoice. The days keep
+    their own title, times and costs.
+  - Every other field belongs to its day: notes, extra invoices, Open Mic,
+    actual turnout, crew cost. Such a field never spreads, and a save that
+    changes only such fields skips the scope prompt.
+  - Spreading and detaching are separate. On a series, "this occurrence only"
+    detaches the occurrence only when the save sets a template field. Status,
+    visibility, cart event, OT premium and crew buffer never detach.
+  - The host follows the invoice to the days in scope. When the edited day
+    leaves its booking's invoice (a split or a move), the edit reaches the days
+    in scope but not the booking they leave. Each day keeps its own co-hosts,
+    minus one that became its primary host.
+  - A moved start moves the weekly rule so that the edited occurrence keeps its
+    new window, and the occurrences in scope follow the rule. A moved end alone
+    leaves every start where it is, and the save is refused when the new end
+    does not fit an occurrence in scope (before its start, or about a day
+    after it). Run of Show blocks, crew shifts and positions of the moved
+    occurrences keep their old clock times.
 - Band participation in events is tracked in `eventBandParticipations`
   (headliner/support/other). That row is the canonical **assignment**: staff
   manage it from the event workspace **Lineup** tab (not Promo).

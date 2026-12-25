@@ -301,6 +301,7 @@ describe("shared day fields on an 'all days' edit", () => {
     ]);
     expect(editedSharedDayFields({ dayOfLeadUserId: "" })).toEqual(["dayOfLeadUserId"]);
     expect(editedSharedDayFields({ notes: "per day" })).toEqual([]);
+    expect(editedSharedDayFields({ invoiceId: "invoice-2" })).toEqual(["hostGroupId", "host"]);
   });
 
   it("copies edited fields, clears edited-away ones, and leaves the rest alone", () => {
@@ -310,6 +311,22 @@ describe("shared day fields on an 'all days' edit", () => {
       dayOfLeadUserId: "lead-1",
       host: "Host B",
     });
+  });
+
+  it("drops a co-host that becomes the primary host and keeps the others", () => {
+    const hostId = (value: string) => value as Id<"invoiceGroups">;
+    const other = { hostGroupId: hostId("a"), additionalHostGroupIds: [hostId("x"), hostId("y")] };
+    expect(withSharedDayFields(other, { hostGroupId: hostId("x") }, ["hostGroupId"])).toEqual({
+      hostGroupId: hostId("x"),
+      additionalHostGroupIds: [hostId("y")],
+    });
+    expect(
+      withSharedDayFields(
+        { hostGroupId: hostId("x") },
+        { additionalHostGroupIds: [hostId("x")] },
+        ["additionalHostGroupIds"],
+      ),
+    ).toEqual({ hostGroupId: hostId("x") });
   });
 });
 

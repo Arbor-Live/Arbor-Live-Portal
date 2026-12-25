@@ -47,6 +47,7 @@ import {
 import {
   eventGroupKind,
   groupDayNoun,
+  groupSpreadLabels,
   setupApplyOutcome,
   type SeriesEditScope,
 } from "@/lib/event-series";
@@ -56,12 +57,14 @@ import type { SaveStatus } from "@/hooks/use-convex-form";
 import { useBeforeUnload } from "@/hooks/use-before-unload";
 import { useNavigationGuard } from "@/hooks/use-navigation-guard";
 import {
+  baselineAfterSave,
   buildEventUpdatePatch,
   changedDraftKeys,
   dirtySections,
   draftFromEvent,
   EMPTY_EVENT_DRAFT,
   eventTypeHasLogistics,
+  patchForScopePrompt,
   type DraftSection,
   type EventDraft,
   type ShiftDraft,
@@ -132,9 +135,11 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const [hydratedScheduleKey, setHydratedScheduleKey] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [editScopeRequest, setEditScopeRequest] = useState<
-    ((scope: SeriesEditScope | null) => void) | null
-  >(null);
+  // `fields` outlives `resolve` so the list stays put while the dialog closes.
+  const [editScopeRequest, setEditScopeRequest] = useState<{
+    fields: string[];
+    resolve: ((scope: SeriesEditScope | null) => void) | null;
+  }>({ fields: [], resolve: null });
   const hydratedEventIdRef = useRef<string | null>(null);
   // Bumped to re-hydrate from the server (e.g. after "Reset to series"); a ref
   // alone cannot re-run the effect once the updated query has already arrived.
@@ -394,11 +399,14 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     router.replace(getEventEditorTabPath(eventId, "overview"));
   }, [activeTab, baseline, visibleTabs, eventId, router]);
 
-  function requestEditScope() {
+  function requestEditScope(fields: string[]) {
     return new Promise<SeriesEditScope | null>((resolve) => {
-      setEditScopeRequest(() => (scope: SeriesEditScope | null) => {
-        setEditScopeRequest(null);
-        resolve(scope);
+      setEditScopeRequest({
+        fields,
+        resolve: (scope) => {
+          setEditScopeRequest({ fields, resolve: null });
+          resolve(scope);
+        },
       });
     });
   }
@@ -470,9 +478,17 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
         return failSave("Set when the event starts and ends.");
       }
     }
+    const patch = buildEventUpdatePatch(draftSnapshot, keys, {
+      isAdmin,
+      hasOperationsAccess,
+      effectivePrimaryHostGroupId,
+      savedAdditionalHostGroupIds: baseline?.additionalHostGroupIds ?? [],
+    });
+    // A save that only touches this day's own fields has nothing to spread.
+    const spreadFields = groupSpreadLabels(seriesMeta, patchForScopePrompt(patch, keys));
     let editScope: SeriesEditScope | undefined;
-    if (keys.length > 0 && seriesMeta && !seriesMeta.seriesDetached) {
-      const scope = await requestEditScope();
+    if (spreadFields.length > 0) {
+      const scope = await requestEditScope(spreadFields);
       if (!scope) return;
       editScope = scope;
     }
@@ -480,13 +496,8 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
     setSaveError(null);
     try {
       if (keys.length > 0) {
-        const patch = buildEventUpdatePatch(draftSnapshot, keys, {
-          isAdmin,
-          hasOperationsAccess,
-          effectivePrimaryHostGroupId,
-        });
         await updateEvent({ id: eventId, ...patch, editScope });
-        setBaseline(draftSnapshot);
+        setBaseline((prev) => (prev ? baselineAfterSave(prev, draftSnapshot, keys) : prev));
       }
     } catch (error) {
       return failSave(`Couldn’t save event details: ${getConvexErrorMessage(error)}`);

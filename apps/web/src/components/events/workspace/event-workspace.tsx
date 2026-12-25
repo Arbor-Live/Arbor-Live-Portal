@@ -1,13 +1,21 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarDotsIcon, RepeatIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import {
+  ArrowSquareOutIcon,
+  CalendarDotsIcon,
+  RepeatIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react";
 import type { Id } from "@/lib/convex-api";
 import { activeTabFromPathname, type EventEditorTabId } from "@/lib/event-editor-tabs";
+import { getEventGroupTabPath } from "@/lib/event-group-tabs";
 import { eventGroupKind, groupScopeLabels, type SeriesEditScope } from "@/lib/event-series";
 import { ApplyDaySetupDialog } from "@/components/events/apply-day-setup-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -54,14 +62,15 @@ function SeriesEditScopeDialog() {
   const kind = eventGroupKind(seriesMeta);
   const labels = groupScopeLabels(kind);
   const multiDay = kind === "multi_day";
+  const { fields, resolve } = editScopeRequest;
   return (
     <Dialog
-      open={editScopeRequest !== null}
+      open={resolve !== null}
       onOpenChange={(open) => {
-        if (!open) editScopeRequest?.(null);
+        if (!open) resolve?.(null);
       }}
     >
-      <DialogContent>
+      <DialogContent data-testid="series-edit-scope-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {multiDay ? (
@@ -73,17 +82,38 @@ function SeriesEditScopeDialog() {
           </DialogTitle>
           <DialogDescription>
             {multiDay
-              ? "This day is part of a multi-day booking. Other days take the shared details (venue, type, host, people); their own title, times and costs stay."
-              : "This event is part of a recurring series. Crew scheduling is never updated in bulk."}
+              ? "This day is part of a multi-day booking. The days you choose take these changes:"
+              : "This event is part of a recurring series. The occurrences you choose take these changes:"}
           </DialogDescription>
         </DialogHeader>
+        <ul className="flex flex-wrap gap-1.5" data-testid="series-edit-scope-fields">
+          {fields.map((field) => (
+            <li key={field}>
+              <Badge variant="outline">{field}</Badge>
+            </li>
+          ))}
+        </ul>
         <div className="flex flex-col gap-2">
           {(["this", "future", "all"] as SeriesEditScope[]).map((scope) => (
-            <Button key={scope} type="button" variant="outline" onClick={() => editScopeRequest?.(scope)}>
+            <Button key={scope} type="button" variant="outline" onClick={() => resolve?.(scope)}>
               {labels[scope]}
             </Button>
           ))}
         </div>
+        {seriesMeta ? (
+          <p className="text-xs text-muted-foreground">
+            Crew is set per day here. To change crew for many days, use the{" "}
+            <Link
+              href={getEventGroupTabPath(seriesMeta._id, "crew")}
+              target="_blank"
+              className="inline-flex items-center gap-0.5 text-primary hover:underline"
+            >
+              Crew template
+              <ArrowSquareOutIcon className="size-3" aria-hidden />
+            </Link>{" "}
+            on the {multiDay ? "booking" : "series"} page.
+          </p>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
