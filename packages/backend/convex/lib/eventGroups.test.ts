@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Doc, Id } from "../_generated/dataModel";
 import { groupTitleFromDayTitles, planMultiDayMembership } from "./eventGroups";
-import { planDaySetup, planUnlinkedShiftCopy, selectDaysInScope } from "./eventGroupTemplates";
 import {
+  planDaySetup,
+  planUnlinkedShiftCopy,
+  selectDaysForSetupApply,
+  selectDaysInScope,
+} from "./eventGroupTemplates";
+import {
+  blockIdsByTemplateIndex,
   editedSharedDayFields,
   shiftsToTemplates,
   withSharedDayFields,
@@ -69,6 +75,35 @@ describe("selectDaysInScope", () => {
   it("this day only reaches exactly that day, and never an overridden one", () => {
     expect(ids(selectDaysInScope(days, "this", 1, NOW))).toEqual([eventId("day-1")]);
     expect(ids(selectDaysInScope(days, "this", 2, NOW))).toEqual([]);
+  });
+});
+
+describe("selectDaysForSetupApply", () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const withEnd = (row: TestDay) => ({ ...row, endAt: row.startAt + 3 * HOUR_MS });
+  const days = [
+    withEnd(day(0, { startAt: NOW - DAY_MS })),
+    withEnd(day(1, { startAt: NOW - HOUR_MS })),
+    withEnd(day(2)),
+    withEnd(day(3, { status: "cancelled" })),
+  ];
+  const ids = (rows: TestDay[]) => rows.map((row) => row._id);
+
+  it("all days leaves out days that are over, and keeps the one in progress", () => {
+    expect(ids(selectDaysForSetupApply(days, "all", 0, NOW))).toEqual([
+      eventId("day-1"),
+      eventId("day-2"),
+    ]);
+  });
+
+  it("applies to a past day picked by hand", () => {
+    expect(ids(selectDaysForSetupApply(days, "this", 0, NOW))).toEqual([eventId("day-0")]);
+  });
+
+  it("from this day on matches the shared scope rule", () => {
+    expect(ids(selectDaysForSetupApply(days, "future", 0, NOW))).toEqual(
+      ids(selectDaysInScope(days, "future", 0, NOW)),
+    );
   });
 });
 
@@ -168,7 +203,15 @@ describe("shiftsToTemplates for copying a day", () => {
   const HOUR = 60 * 60 * 1000;
   const start = 1_000_000_000;
   const blockId = "block" as Id<"eventScheduleBlocks">;
-  const blocks = [{ _id: blockId, startsAt: start }];
+  const blocks = [
+    {
+      _id: blockId,
+      blockType: "setup" as const,
+      label: "Setup",
+      startsAt: start,
+      endsAt: start + 2 * HOUR,
+    },
+  ];
   const blockTemplates = [
     { blockType: "setup" as const, label: "Setup", dayIndex: 0, offsetMs: 0, durationMs: 2 * HOUR },
   ];
@@ -206,6 +249,47 @@ describe("shiftsToTemplates for copying a day", () => {
     expect(
       shiftsToTemplates([trainee], blocks, blockTemplates, start, { copyingDay: true }),
     ).toEqual([]);
+  });
+});
+
+describe("blockIdsByTemplateIndex", () => {
+  const HOUR = 60 * 60 * 1000;
+  const id = (value: string) => value as Id<"eventScheduleBlocks">;
+  const template = (blockType: "setup" | "show" | "custom", label: string, from: number, to: number) => ({
+    blockType,
+    label,
+    dayIndex: 0,
+    offsetMs: from * HOUR,
+    durationMs: (to - from) * HOUR,
+  });
+  const dayBlock = (value: string, from: ReturnType<typeof template>) => ({
+    _id: id(value),
+    blockType: from.blockType,
+    label: from.label,
+    startsAt: from.offsetMs,
+    endsAt: from.offsetMs + from.durationMs,
+  });
+
+  it("tells apart two sections that start together", () => {
+    const foh = template("custom", "FOH", -2, 0);
+    const stage = template("custom", "Stage", -2, 2);
+    const byIndex = blockIdsByTemplateIndex(
+      [dayBlock("stage", stage), dayBlock("foh", foh)],
+      [foh, stage],
+      0,
+    );
+    expect([byIndex.get(0), byIndex.get(1)]).toEqual([id("foh"), id("stage")]);
+  });
+
+  it("never stands a block in for a template by its place alone", () => {
+    const setup = template("setup", "Setup", -2, 0);
+    const catering = dayBlock("catering", template("custom", "Catering", 0, 1));
+    const byIndex = blockIdsByTemplateIndex(
+      [dayBlock("setup", setup), catering],
+      [setup, template("custom", "Meet and greet", 2, 3)],
+      0,
+    );
+    expect([byIndex.get(0), byIndex.get(1)]).toEqual([id("setup"), undefined]);
   });
 });
 

@@ -22,6 +22,8 @@ import { groupDayNoun } from "@/lib/event-series";
 import { eventSeriesCostsSchema, type EventSeriesCostsFormValues } from "@/lib/validations/event";
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 import { useEventGroup } from "@/components/events/group/event-group-context";
+import { CreateQuoteButton } from "@/components/events/create-quote-button";
+import { bookingQuoteStart } from "@/lib/event-linked-invoices";
 
 type GroupDoc = NonNullable<ReturnType<typeof useEventGroup>["data"]>["series"];
 
@@ -75,7 +77,7 @@ export function EventGroupBudgetTab({
   /** Reports unsaved budget edits (the group page marks the tab). */
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { groupId, data, kind } = useEventGroup();
+  const { groupId, data, kind, dirtyTabs } = useEventGroup();
   const router = useRouter();
   const shell = useSessionShell();
   const viewer = useSessionViewer();
@@ -100,6 +102,8 @@ export function EventGroupBudgetTab({
   }, [series, costsForm]);
 
   const costsDirty = costsForm.formState.isDirty;
+  // Creating a quote leaves the page, which would drop edits on any tab.
+  const hasUnsavedEdits = costsDirty || dirtyTabs.size > 0;
   useEffect(() => {
     onDirtyChange?.(costsDirty);
   }, [costsDirty, onDirtyChange]);
@@ -119,6 +123,11 @@ export function EventGroupBudgetTab({
   const noun = groupDayNoun(kind);
   const invoiceLinkId = invoiceLinkOverride ?? series.invoiceId ?? "";
   const linkedInvoiceNumber = data.invoiceNumber ?? "Linked invoice";
+  // A void invoice bills nothing, so the booking can get a new quote.
+  const hasLiveInvoice = Boolean(series.invoiceId) && !(multiDay && data.invoiceIsVoid);
+  const quoteStart = bookingQuoteStart(data.occurrences, series.invoiceId);
+  // Admins and Operations edit every event; a booking's quote covers all its days.
+  const canCreateQuote = viewer?.isAdmin || (viewer?.verticals.includes("Operations") ?? false);
 
   const onSaveCosts = costsForm.submitMutation(async (values) => {
     await updateSeriesCosts({
@@ -159,7 +168,7 @@ export function EventGroupBudgetTab({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {series.invoiceId ? (
+          {hasLiveInvoice ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm">
                 Linked invoice: <span className="font-medium">{linkedInvoiceNumber}</span>
@@ -205,7 +214,35 @@ export function EventGroupBudgetTab({
               ) : null}
             </div>
           ) : multiDay ? (
-            <p className="text-sm text-muted-foreground">No invoice is linked to these days.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-muted-foreground">
+                {!series.invoiceId
+                  ? "No invoice is linked to these days."
+                  : quoteStart?.kind === "link"
+                    ? `${linkedInvoiceNumber} is void. Create a new invoice in Ops Center and link it from each day's Billing tab.`
+                    : `${linkedInvoiceNumber} is void.`}
+              </p>
+              {canCreateQuote && quoteStart?.kind === "request" ? (
+                hasUnsavedEdits ? (
+                  <Button type="button" size="sm" disabled data-testid="create-quote-from-request">
+                    <ReceiptIcon />
+                    Create quote from the booking request
+                  </Button>
+                ) : (
+                  <Button type="button" size="sm" asChild data-testid="create-quote-from-request">
+                    <Link href={`/dashboard/ops-center/requests/${quoteStart.requestId}`}>
+                      <ReceiptIcon />
+                      Create quote from the booking request
+                    </Link>
+                  </Button>
+                )
+              ) : canCreateQuote && quoteStart?.kind === "create" ? (
+                <CreateQuoteButton eventId={quoteStart.eventId as Id<"events">} disabled={hasUnsavedEdits} />
+              ) : null}
+              {canCreateQuote && hasUnsavedEdits && quoteStart && quoteStart.kind !== "link" ? (
+                <span className="text-xs text-muted-foreground">Save your changes first.</span>
+              ) : null}
+            </div>
           ) : (
             <div className="flex flex-wrap items-end gap-2">
               <Button

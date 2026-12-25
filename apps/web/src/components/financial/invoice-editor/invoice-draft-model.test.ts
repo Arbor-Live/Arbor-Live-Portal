@@ -3,9 +3,17 @@ import { ARTIST_TBD_VALUE } from "@/components/bands/artist-select";
 import { applyCrewDayRates } from "@/lib/invoice-crew-from-event";
 import {
   adoptServerArtistChanges,
+  artistRowsFromLineup,
+  buildInvoiceLineItems,
+  buildInvoicePayload,
   crewLineRateUsd,
+  emptyDraftFields,
+  emptyDraftLines,
   layoutArtistBill,
+  pullListNotOnQuote,
+  savedBaselineSignature,
   type ArtistRow,
+  type LineupAct,
   type ServerArtistLines,
 } from "./invoice-draft-model";
 
@@ -92,6 +100,12 @@ describe("layoutArtistBill", () => {
     expect(layoutArtistBill([], [position("headliner", ["other"])], "inv")).toEqual([]);
   });
 
+  it("shows a void quote its own line, though the position no longer lists it", () => {
+    expect(layoutArtistBill([{ needId: "headliner" }], [position("headliner")], "void-quote")).toEqual([
+      { kind: "line", idx: 0 },
+    ]);
+  });
+
   it("shows a position this quote stopped pricing as open again", () => {
     expect(layoutArtistBill([], [position("headliner", ["inv"])], "inv")).toEqual([
       { kind: "open", position: expect.objectContaining({ needId: "headliner" }) },
@@ -116,5 +130,147 @@ describe("crewLineRateUsd with day rates", () => {
     const dt = applyCrewDayRates(row("past_regular", "22"), true);
     expect(dt.label).toContain("· DT after 8 hrs");
     expect(crewLineRateUsd(dt, "normal", "", settings)).toBe(44);
+  });
+});
+
+describe("buildInvoiceLineItems", () => {
+  it("saves each crew line with the source it has, and none when it has none", () => {
+    const lines = {
+      ...emptyDraftLines(),
+      crewRows: [
+        { label: "Setup — Sound (Open slot)", quantity: "3", source: "event" as const },
+        { label: "Late strike", quantity: "2", source: "manual" as const },
+        { label: "Stage manager", quantity: "4", source: "typed" as const },
+        { label: "Older line", quantity: "1" },
+      ],
+    };
+    const saved = buildInvoiceLineItems(lines, {
+      packageNameById: () => undefined,
+      typeLabelById: () => undefined,
+      crewRateMode: "normal",
+      customCrewRateUsd: "",
+      settings: { crewNormalRateUsd: 20 },
+    });
+    expect(saved.map((line) => line.crewSource)).toEqual(["event", "manual", "typed", undefined]);
+    expect("crewSource" in saved[3]!).toBe(false);
+  });
+});
+
+describe("buildInvoicePayload client name", () => {
+  const fields = { ...emptyDraftFields("2026-12-25"), managerUserId: "manager", managerName: "Sam Staff" };
+  const lineItems = [{ section: "fee" as const, order: 0, label: "Load-in", quantity: 1, rateUsd: 50 }];
+  const groups = [{ _id: "g1", name: "Chess Club", type: "vso" as const }];
+  const individual = { clientGroupName: "Jane Doe", clientGroupType: "individual" as const };
+  const client = (payload: ReturnType<typeof buildInvoicePayload>) => [
+    payload?.groupId,
+    payload?.clientGroupName,
+    payload?.clientGroupType,
+  ];
+
+  it("keeps the client a booking request named when the quote has no host", () => {
+    expect(client(buildInvoicePayload(fields, lineItems, groups, [], individual))).toEqual([
+      undefined,
+      "Jane Doe",
+      "individual",
+    ]);
+  });
+
+  it("takes the host staff pick over the stored name", () => {
+    expect(client(buildInvoicePayload({ ...fields, groupId: "g1" }, lineItems, groups, [], individual))).toEqual([
+      "g1",
+      "Chess Club",
+      "vso",
+    ]);
+  });
+
+  it("sends no client when staff clear a stored host, or the quote never named one", () => {
+    const hosted = { groupId: "g1", clientGroupName: "Chess Club", clientGroupType: "vso" as const };
+    expect(client(buildInvoicePayload(fields, lineItems, groups, [], hosted))).toEqual([undefined, undefined, undefined]);
+    expect(client(buildInvoicePayload(fields, lineItems, groups, []))).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("savedBaselineSignature", () => {
+  const payloadSignature = '{"lineItems":[1]}';
+  const live = { isVoid: false };
+
+  it("is empty for a quote stored with no lines, so what the link fills in is unsaved", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, ...live, payloadSignature })).toBe("");
+  });
+
+  it("is empty and ready for a quote stored with no lines even when no payload can be built yet", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, ...live, payloadSignature: null })).toBe("");
+  });
+
+  it("is what the editor rebuilt for a quote with stored lines, as before", () => {
+    expect(savedBaselineSignature({ storedLineCount: 3, ...live, payloadSignature })).toBe(payloadSignature);
+  });
+
+  it("waits for a payload on a quote with stored lines, as before", () => {
+    expect(savedBaselineSignature({ storedLineCount: 3, ...live, payloadSignature: null })).toBeNull();
+  });
+
+  it("is what the editor rebuilt for a void quote with no lines, so it never opens as unsaved", () => {
+    expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature })).toBe(payloadSignature);
+    expect(savedBaselineSignature({ storedLineCount: 0, isVoid: true, payloadSignature: null })).toBeNull();
+  });
+});
+
+describe("artistRowsFromLineup", () => {
+  const act = (fields: Partial<LineupAct>): LineupAct => ({
+    organizationId: "org-a",
+    bandName: "The Foos",
+    eventId: "friday",
+    needId: "n1",
+    price: { pricingMode: "fixed_total", totalUsd: 500 },
+    payment: null,
+    ...fields,
+  });
+  const position = (invoiceIds: string[]) => [{ needId: "n1", invoiceIds }];
+  const fill = (lineup: LineupAct[], positions = position([])) => artistRowsFromLineup(lineup, positions, "this-quote");
+
+  it("fills an act that holds a priced position nobody else bills, at the booking's price", () => {
+    expect(fill([act({})])).toMatchObject([
+      { organizationId: "org-a", label: "The Foos", eventId: "friday", needId: "n1", rateUsd: "500", fixedTotal: true },
+    ]);
+  });
+
+  it("leaves out an act with no position, which saving would seat", () => {
+    expect(fill([act({ needId: null })])).toEqual([]);
+  });
+
+  it("leaves out an act whose position has no price, so nobody's profile rate becomes the booking", () => {
+    expect(fill([act({ price: null })])).toEqual([]);
+  });
+
+  it("leaves out an act another invoice already bills, and keeps one only this quote bills", () => {
+    expect(fill([act({})], position(["other-quote"]))).toEqual([]);
+    expect(fill([act({})], position(["this-quote", "other-quote"]))).toEqual([]);
+    expect(fill([act({})], position(["this-quote"]))).toHaveLength(1);
+  });
+
+  it("leaves out an act whose unpaid payout is at another amount, which saving would change and unsign", () => {
+    expect(fill([act({ payment: { totalUsd: 450, status: "confirmed" } })])).toEqual([]);
+  });
+
+  it("fills an act whose payout is at the agreed price, or already paid", () => {
+    expect(fill([act({ payment: { totalUsd: 500, status: "confirmed" } })])).toHaveLength(1);
+    expect(fill([act({ payment: { totalUsd: 450, status: "paid" } })])).toHaveLength(1);
+  });
+
+  it("leaves out an act whose position isn't among the ones read", () => {
+    expect(fill([act({})], [])).toEqual([]);
+  });
+});
+
+describe("pullListNotOnQuote", () => {
+  it("shows while a billed day has gear and the quote bills no equipment, even when only one day has any", () => {
+    expect(pullListNotOnQuote({ daysWithPullListGear: 1, equipmentLineCount: 0 })).toBe(true);
+    expect(pullListNotOnQuote({ daysWithPullListGear: 2, equipmentLineCount: 0 })).toBe(true);
+  });
+
+  it("goes once staff add an equipment line, and never shows without gear", () => {
+    expect(pullListNotOnQuote({ daysWithPullListGear: 1, equipmentLineCount: 1 })).toBe(false);
+    expect(pullListNotOnQuote({ daysWithPullListGear: 0, equipmentLineCount: 0 })).toBe(false);
   });
 });

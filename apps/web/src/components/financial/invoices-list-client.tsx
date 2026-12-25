@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -34,9 +34,10 @@ import { getConvexErrorMessage } from "@/lib/convex-error";
 import {
   INVOICE_GROUPS,
   invoiceLifecycle,
-  lifecycleLabel,
+  lifecycleStatusText,
   lifecycleTone,
   LIFECYCLE_OPTIONS,
+  parseStageParam,
 } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
 import { academicPeriod } from "@/lib/academic-periods";
@@ -83,14 +84,6 @@ function issuedBuckets(issueDate: string, todayKey: string, periods: ReturnType<
   ];
 }
 
-function statusText(invoice: InvoiceRow) {
-  const lifecycle = invoiceLifecycle(invoice);
-  if (lifecycle === "overdue" && invoice.daysOverdue > 0) {
-    return `Overdue · ${invoice.daysOverdue} day${invoice.daysOverdue === 1 ? "" : "s"}`;
-  }
-  return lifecycleLabel(lifecycle);
-}
-
 /**
  * Every invoice, grouped by what it needs: Arbor's turn first, then the
  * client's, then closed. Rows open a side panel; the full editor is one click
@@ -104,10 +97,18 @@ export function InvoicesListClient() {
   const payments = usePaymentActions();
   const [selectedId, setSelectedId] = useSheetParam("invoice");
 
-  // Starts on the active view, shown as a chip so paid and void are one click away.
-  const [filters, setFilters] = useState<FilterState>({
-    stage: { operator: "is_not", values: ["paid", "void"] },
-  });
+  // A `?stage=` link (the Ops Center's "View all") opens on exactly that stage. Otherwise it starts
+  // on the active view, shown as a chip so paid and void are one click away.
+  const stageParam = parseStageParam(useSearchParams().get("stage"));
+  const stageFilter = (stage: typeof stageParam): FilterState[string] =>
+    stage ? { operator: "is", values: [stage] } : { operator: "is_not", values: ["paid", "void"] };
+  const [filters, setFilters] = useState<FilterState>({ stage: stageFilter(stageParam) });
+  const [seenStageParam, setSeenStageParam] = useState(stageParam);
+  if (seenStageParam !== stageParam) {
+    // The tabs and links change `?stage=` without remounting this page.
+    setSeenStageParam(stageParam);
+    setFilters((current) => ({ ...current, stage: stageFilter(stageParam) }));
+  }
   const [search, setSearch] = useState("");
   const todayKey = usePacificToday();
   const periods = useMemo(() => issuedPeriods(todayKey), [todayKey]);
@@ -335,7 +336,7 @@ export function InvoicesListClient() {
                           tone={lifecycleTone(lifecycle)}
                           className="hidden h-6 w-44 shrink-0 justify-center sm:inline-flex"
                         >
-                          {statusText(invoice)}
+                          {lifecycleStatusText(lifecycle, invoice.daysPastDue)}
                         </StatusPill>
                       </ListRow>
                     );

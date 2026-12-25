@@ -13,23 +13,16 @@ import {
   SheetFields,
   SheetSection,
 } from "@/components/list-page";
-import { StatusPill, type Tone } from "@/components/page-header";
+import { StatusPill } from "@/components/page-header";
 import { useAppDialog } from "@/components/ui/app-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
 import { formatDate, formatUsd } from "@/lib/format";
-import { invoiceLifecycle, lifecycleLabel, lifecycleTone, type InvoiceLifecycle } from "@/lib/invoice-lifecycle";
+import { invoiceLifecycle, lifecycleStatusText, lifecycleTone } from "@/lib/invoice-lifecycle";
 import { notify } from "@/lib/notify";
-
-const PAYMENT_STATUS: Record<string, { label: string; tone: Tone; lifecycle: InvoiceLifecycle | null }> = {
-  not_applicable: { label: "Not approved yet", tone: "neutral", lifecycle: null },
-  payment_pending: { label: "Waiting on payment", tone: "blue", lifecycle: "payment_pending" },
-  proof_submitted: { label: "Proof to verify", tone: "amber", lifecycle: "proof_received" },
-  overdue: { label: "Overdue", tone: "rose", lifecycle: "overdue" },
-  payment_received: { label: "Paid", tone: "emerald", lifecycle: "paid" },
-};
+import { receivedAmountText } from "@/lib/received-amount";
 
 /**
  * A `?invoice=` param as an id, or null. `invoices.get` validates its id and
@@ -105,12 +98,12 @@ function InvoiceSheetBody({
   }
 
   const { invoice, series, additionallyLinkedEvents } = data;
-  const paymentStatus = payment ? PAYMENT_STATUS[payment.status] : undefined;
   const lifecycle = invoiceLifecycle({
     status: invoice.status,
     clientApprovalStatus: invoice.clientApprovalStatus,
-    paymentStatus: paymentStatus?.lifecycle ?? null,
+    paymentStage: payment?.paymentStage ?? null,
   });
+  const stageText = lifecycleStatusText(lifecycle, payment?.daysPastDue ?? 0);
   const client = invoice.clientGroupName?.trim() || invoice.clientContactName?.trim() || "No client yet";
   const received = Boolean(payment?.paymentReceivedAt);
   const busy = payments.busyInvoiceId === invoiceId;
@@ -155,7 +148,7 @@ function InvoiceSheetBody({
         title={invoice.invoiceNumber}
         pill={
           <StatusPill tone={lifecycleTone(lifecycle)} className="h-6">
-            {lifecycleLabel(lifecycle)}
+            {stageText}
           </StatusPill>
         }
         description={`${client} · ${formatUsd(invoice.totalUsd)} · managed by ${invoice.managerName}`}
@@ -219,15 +212,13 @@ function InvoiceSheetBody({
       {payment && payment.status !== "not_applicable" ? (
         <SheetSection title="Payment">
           <div className="flex flex-wrap items-center gap-2" data-testid="invoice-sheet-payment">
-            {paymentStatus ? (
-              <StatusPill tone={paymentStatus.tone} className="h-6">
-                {paymentStatus.label}
-              </StatusPill>
-            ) : null}
+            <StatusPill tone={lifecycleTone(lifecycle)} className="h-6">
+              {stageText}
+            </StatusPill>
             {payment.dueAt ? (
               <span className="text-sm text-muted-foreground">Due {formatDate(payment.dueAt)}</span>
             ) : null}
-            {payment.isOverdue && payment.lateFeeUsd > 0 ? (
+            {payment.paymentOpen && payment.isOverdue && payment.lateFeeUsd > 0 ? (
               <span className="text-sm text-destructive">Late fees {formatUsd(payment.lateFeeUsd)}</span>
             ) : null}
           </div>
@@ -245,6 +236,20 @@ function InvoiceSheetBody({
           ) : !received ? (
             <p className="text-sm text-muted-foreground">No payment proof submitted yet.</p>
           ) : null}
+          {received ? (
+            <p className="text-sm" data-testid="invoice-sheet-received">
+              Received {formatDate(payment.paymentReceivedAt!)}
+              {payment.paymentReceivedAmountUsd != null
+                ? ` · ${receivedAmountText(payment.paymentReceivedAmountUsd, payment.totalUsd)}`
+                : ""}
+              {payment.paymentReceivedReference ? ` · ${payment.paymentReceivedReference}` : ""}
+            </p>
+          ) : !payment.paymentOpen ? (
+            <p className="text-sm text-muted-foreground">
+              Payment isn&apos;t open yet. It opens when the final invoice is sent. If the client paid early, you can still
+              record it.
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground">
             {payment.hasReceipt ? "Receipt attached." : "No receipt attached."}
             {payment.invalidatedSubmissions.length
@@ -257,9 +262,19 @@ function InvoiceSheetBody({
                 type="button"
                 size="sm"
                 disabled={busy}
-                onClick={() => void payments.markReceived(invoiceId, invoice.invoiceNumber)}
+                onClick={() => payments.markReceived(invoiceId)}
               >
-                Mark payment received
+                {payment.paymentOpen ? "Mark payment received" : "Record payment anyway"}
+              </Button>
+            ) : payments.canUndo ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void payments.undoReceived(invoiceId, invoice.invoiceNumber)}
+              >
+                Undo received
               </Button>
             ) : null}
             {payment.submission && !received ? (

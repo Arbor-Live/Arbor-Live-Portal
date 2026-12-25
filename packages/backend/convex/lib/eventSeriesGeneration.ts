@@ -1,4 +1,6 @@
 import {
+  matchSections,
+  repairCrewSlotSections,
   occurrenceEndAtFromAnchor,
   occurrenceStartAt,
   addPacificWeeks,
@@ -7,8 +9,8 @@ import {
 } from "@arbor/format";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { syncEventCrewCostUsd } from "./crewCost";
-import { isTraineeShift } from "./crewShiftKinds";
+import { crewCostNeighborEventIds, syncEventCrewCostUsd } from "./crewCost";
+import { isShiftFilled, isTraineeShift } from "./crewShiftKinds";
 import { appError } from "./errors";
 import { detachInvoiceFromAdditionalLinks } from "./eventInvoiceLinks";
 import {
@@ -28,7 +30,7 @@ import {
 import { artistTypesOf } from "./artistNeedTypes";
 import { removePositionRow } from "./positionRows";
 import { isActBlock, syncNeedBlocks } from "./runOfShow";
-import type { ScheduleBlockType } from "./scheduleBlockTypes";
+import { isSectionBlockType, type ScheduleBlockType } from "./scheduleBlockTypes";
 import { isMultiDayGroup } from "./eventGroupKind";
 import { listGroupDays, selectDaysInScope, type GroupApplyScope } from "./eventGroupDays";
 import { formatPacificShortDate } from "./bookingDayLoad";
@@ -76,22 +78,38 @@ export function sortedBlockTemplates(templates: EventSeriesBlockTemplate[]) {
   return templates.slice().sort((a, b) => a.offsetMs - b.offsetMs);
 }
 
+type DayBlock = Pick<
+  Doc<"eventScheduleBlocks">,
+  "_id" | "blockType" | "label" | "startsAt" | "endsAt"
+>;
+
+/**
+ * Which of a day's blocks stands for each block template, keyed by the
+ * template's place in offset order (what `blockTemplateIndex` refers to).
+ * Paired by `matchSections` without its guessing rounds: a block stands for a
+ * template only by name and times, by name, or by times. Each block is claimed
+ * once, so two sections that start together are told apart. A template with no
+ * such block on the day has no entry.
+ */
 export function blockIdsByTemplateIndex(
-  blocks: Array<{ _id: Id<"eventScheduleBlocks">; startsAt: number }>,
+  blocks: readonly DayBlock[],
   blockTemplates: EventSeriesBlockTemplate[] | undefined,
   occurrenceStartAt: number,
 ) {
   const byIndex = new Map<number, Id<"eventScheduleBlocks">>();
   if (!blockTemplates || blockTemplates.length === 0) return byIndex;
-  const sortedTemplates = sortedBlockTemplates(blockTemplates);
+  const templateSections = sortedBlockTemplates(blockTemplates).map((template) => ({
+    blockType: template.blockType,
+    label: template.label,
+    startsAt: occurrenceStartAt + template.offsetMs,
+    endsAt: occurrenceStartAt + template.offsetMs + template.durationMs,
+  }));
   const sortedBlocks = blocks.slice().sort((a, b) => a.startsAt - b.startsAt);
-  for (let index = 0; index < sortedTemplates.length; index += 1) {
-    const template = sortedTemplates[index]!;
-    const expectedStartsAt = occurrenceStartAt + template.offsetMs;
-    const matched =
-      sortedBlocks.find((block) => block.startsAt === expectedStartsAt) ?? sortedBlocks[index];
-    if (matched) byIndex.set(index, matched._id);
-  }
+  matchSections(templateSections, sortedBlocks, { exactOnly: true }).forEach(
+    (counterpart, index) => {
+      if (counterpart !== undefined) byIndex.set(index, sortedBlocks[counterpart]!._id);
+    },
+  );
   return byIndex;
 }
 
@@ -114,7 +132,7 @@ export function shiftsToTemplates(
     estimatedHourlyRateUsd?: number;
     notes?: string;
   }>,
-  blocks: Array<{ _id: Id<"eventScheduleBlocks">; startsAt: number }>,
+  blocks: readonly DayBlock[],
   blockTemplates: EventSeriesBlockTemplate[] | undefined,
   occurrenceStartAt: number,
   /**
@@ -162,8 +180,18 @@ export function shiftsToTemplates(
 }
 
 /**
- * Add open crew slots at millisecond offsets from occurrence start, consuming
- * one matching staffed shift per template (same trimmed role and times).
+ * Add open crew slots at millisecond offsets from occurrence start. A slot an
+ * assigned shift already fills is not added, so re-applying never puts an open
+ * duplicate next to staffed crew. A staffed shift fills a slot of its role, each
+ * shift once, in three rounds over all slots: on the slot's section at its
+ * exact times, then at its exact times, then on its section. Times come before
+ * the section alone because series saved before crew slots followed their
+ * sections (`remapCrewSlots`) can point a slot at the wrong section, and
+ * someone else may be on that one. The section alone still counts, for a slot
+ * whose stored times went stale when its section moved. Slots are put back on
+ * their sections first (`repairCrewSlotSections`), so such a series applies
+ * correctly even if its Run of Show template is never saved again.
+ *
  * Matching reads at most 500 shifts and 500 blocks. Existing open slots are
  * not deduplicated. A positive template rate takes precedence over the default;
  * Billed hours use the template override or the duration in hours, rounded to
@@ -188,26 +216,45 @@ export async function insertShiftsFromTemplates(
   ).filter((block) => !isActBlock(block));
   const blockIdByIndex = blockIdsByTemplateIndex(blocks, blockTemplates, occurrenceStartAt);
 
-  // A slot an assigned shift already fills (same role and times) stays filled:
-  // re-applying never adds an open duplicate next to staffed crew.
-  const covered = (
+  const staffed = (
     await ctx.db
       .query("eventCrewShifts")
       .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
       .take(500)
   ).filter((shift) => Boolean(shift.userId?.trim()));
-  for (const template of shiftTemplates) {
+  const slots = repairCrewSlotSections(blockTemplates ?? [], shiftTemplates).map((template) => {
     const startsAt = occurrenceStartAt + template.offsetMs;
-    const endsAt = startsAt + template.durationMs;
-    const role = template.role.trim();
-    const fillIndex = covered.findIndex(
-      (shift) => shift.role.trim() === role && shift.startsAt === startsAt && shift.endsAt === endsAt,
-    );
-    if (fillIndex >= 0) {
-      covered.splice(fillIndex, 1);
-      continue;
-    }
-    const scheduleBlockId = blockIdByIndex.get(template.blockTemplateIndex);
+    return {
+      template,
+      role: template.role.trim(),
+      startsAt,
+      endsAt: startsAt + template.durationMs,
+      scheduleBlockId: blockIdByIndex.get(template.blockTemplateIndex),
+    };
+  });
+  type Slot = (typeof slots)[number];
+  type Staffed = (typeof staffed)[number];
+  const onSection = (slot: Slot, shift: Staffed) =>
+    slot.scheduleBlockId !== undefined && shift.scheduleBlockId === slot.scheduleBlockId;
+  const atTimes = (slot: Slot, shift: Staffed) =>
+    shift.startsAt === slot.startsAt && shift.endsAt === slot.endsAt;
+  const rounds: Array<(slot: Slot, shift: Staffed) => boolean> = [
+    (slot, shift) => onSection(slot, shift) && atTimes(slot, shift),
+    atTimes,
+    onSection,
+  ];
+  let open = slots;
+  for (const fills of rounds) {
+    open = open.filter((slot) => {
+      const index = staffed.findIndex(
+        (shift) => shift.role.trim() === slot.role && fills(slot, shift),
+      );
+      if (index >= 0) staffed.splice(index, 1);
+      return index < 0;
+    });
+  }
+
+  for (const { template, role, startsAt, endsAt, scheduleBlockId } of open) {
     const estimatedHourlyRateUsd =
       template.estimatedHourlyRateUsd !== undefined && template.estimatedHourlyRateUsd > 0
         ? template.estimatedHourlyRateUsd
@@ -217,7 +264,7 @@ export async function insertShiftsFromTemplates(
     await ctx.db.insert("eventCrewShifts", {
       eventId,
       scheduleBlockId,
-      role: template.role.trim(),
+      role,
       startsAt,
       endsAt,
       hours: template.hours ?? hoursBetween(startsAt, endsAt),
@@ -333,11 +380,13 @@ export async function insertScheduleBlocksFromTemplates(
   templates: EventSeriesBlockTemplate[] | undefined,
   now: number,
 ) {
-  if (!templates || templates.length === 0) return;
-  for (const template of templates) {
+  const inserted: Array<
+    Pick<Doc<"eventScheduleBlocks">, "_id" | "blockType" | "label" | "startsAt" | "endsAt">
+  > = [];
+  for (const template of templates ?? []) {
     const startsAt = occurrenceStartAt + template.offsetMs;
     const endsAt = startsAt + template.durationMs;
-    await ctx.db.insert("eventScheduleBlocks", {
+    const _id = await ctx.db.insert("eventScheduleBlocks", {
       eventId,
       blockType: template.blockType,
       label: template.label,
@@ -348,9 +397,25 @@ export async function insertScheduleBlocksFromTemplates(
       createdAt: now,
       updatedAt: now,
     });
+    inserted.push({ _id, blockType: template.blockType, label: template.label, startsAt, endsAt });
   }
+  return inserted;
 }
 
+/**
+ * Replace a day's sections with the template's, among its first 500 blocks and
+ * 500 shifts. Crew move with their section: every shift on a replaced section
+ * is relinked to its counterpart (`matchSections`) and takes that
+ * section's times, unless its own times were customized. Its call time moves
+ * by as much as its start. A shift whose section
+ * has no counterpart is kept and unlinked, so the crew board shows it. When a
+ * shift's times moved, crew cost is recalculated here and on the events that
+ * shared its time. Acts' soundcheck/set blocks belong to the day's lineup and
+ * are never touched.
+ *
+ * Returns how many assigned shifts are on no section once the apply is done,
+ * including ones that were already unlinked.
+ */
 export async function replaceScheduleBlocksFromTemplates(
   ctx: MutationCtx,
   eventId: Id<"events">,
@@ -358,16 +423,79 @@ export async function replaceScheduleBlocksFromTemplates(
   templates: EventSeriesBlockTemplate[] | undefined,
   now: number,
 ) {
-  const existingBlocks = await ctx.db
-    .query("eventScheduleBlocks")
+  const replaced = (
+    await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", eventId))
+      .take(500)
+  ).filter((block) => !isActBlock(block));
+  const inserted = (
+    await insertScheduleBlocksFromTemplates(ctx, eventId, occurrenceStartAt, templates, now)
+  ).sort((a, b) => a.startsAt - b.startsAt);
+  const counterparts = matchSections(replaced, inserted);
+  const nextByReplacedId = new Map(
+    replaced.map((block, position) => {
+      const counterpart = counterparts[position];
+      return [block._id, counterpart === undefined ? undefined : inserted[counterpart]] as const;
+    }),
+  );
+  const replacedById = new Map(replaced.map((block) => [block._id, block]));
+
+  const shifts = await ctx.db
+    .query("eventCrewShifts")
     .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
     .take(500);
-  for (const block of existingBlocks) {
-    // An act's soundcheck/set blocks belong to this occurrence's lineup.
-    if (isActBlock(block)) continue;
+  const moves = shifts.flatMap((shift) => {
+    const block = shift.scheduleBlockId ? replacedById.get(shift.scheduleBlockId) : undefined;
+    if (!block) return [];
+    const next = nextByReplacedId.get(block._id);
+    const followsSection =
+      next !== undefined &&
+      !shift.timesOverridden &&
+      shift.startsAt === block.startsAt &&
+      shift.endsAt === block.endsAt &&
+      (next.startsAt !== block.startsAt || next.endsAt !== block.endsAt);
+    return [{ shift, next, followsSection }];
+  });
+  const shiftTimesMove = moves.some((move) => move.followsSection);
+  const previousNeighborEventIds = shiftTimesMove
+    ? await crewCostNeighborEventIds(ctx, eventId)
+    : undefined;
+
+  const sectionIdByShiftId = new Map(shifts.map((shift) => [shift._id, shift.scheduleBlockId]));
+  for (const { shift, next, followsSection } of moves) {
+    sectionIdByShiftId.set(shift._id, next?._id);
+    await ctx.db.patch(shift._id, {
+      scheduleBlockId: next?._id,
+      ...(next && followsSection
+        ? {
+            startsAt: next.startsAt,
+            endsAt: next.endsAt,
+            hours: hoursBetween(next.startsAt, next.endsAt),
+            callTime:
+              shift.callTime === undefined
+                ? undefined
+                : shift.callTime + (next.startsAt - shift.startsAt),
+          }
+        : {}),
+      updatedAt: now,
+    });
+  }
+  for (const block of replaced) {
     await ctx.db.delete(block._id);
   }
-  await insertScheduleBlocksFromTemplates(ctx, eventId, occurrenceStartAt, templates, now);
+  if (shiftTimesMove) {
+    await syncEventCrewCostUsd(ctx, eventId, now, { previousNeighborEventIds });
+  }
+
+  const sectionIds = new Set(
+    inserted.filter((block) => isSectionBlockType(block.blockType)).map((block) => block._id),
+  );
+  const unplacedCrewCount = shifts.filter((shift) => {
+    const sectionId = sectionIdByShiftId.get(shift._id);
+    return isShiftFilled(shift) && !(sectionId && sectionIds.has(sectionId));
+  }).length;
+  return { unplacedCrewCount };
 }
 
 /** An occurrence's positions, failing loudly past the cap rather than missing some. */
