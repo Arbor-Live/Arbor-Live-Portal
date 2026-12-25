@@ -44,7 +44,7 @@ export function defaultAcceptForPurpose(
     case "gdtf":
       return ".gdtf,.zip,application/zip,application/octet-stream";
     case "artifact":
-      return "image/jpeg,image/png,image/webp,image/gif,image/svg+xml,application/pdf,.pdf,.zip,.md,.txt,.doc,.docx,.xls,.xlsx";
+      return "image/jpeg,image/png,image/webp,image/gif,image/svg+xml,application/pdf,.pdf,.zip,.md,.txt,.doc,.docx,.xls,.xlsx,.snap,.show,.scn,.msz";
   }
 }
 

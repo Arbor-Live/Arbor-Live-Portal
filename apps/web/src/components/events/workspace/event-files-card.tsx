@@ -124,6 +124,7 @@ function AddFileForm({ eventId, onDone }: { eventId: Id<"events">; onDone: () =>
         onUploaded={setLinkUrl}
         onUrlChange={setLinkUrl}
         onClear={() => setLinkUrl("")}
+        helperText="An image, a document, or a desk file (.snap, .show, .scn, .msz)."
       />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onDone}>

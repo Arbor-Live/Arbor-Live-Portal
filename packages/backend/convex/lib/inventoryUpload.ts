@@ -250,7 +250,25 @@ export function validateEventArtifactUploadRequest(args: {
     validateImageUpload(contentType, args.contentLength);
     return;
   }
+  if (isDeskFileName(lowerName)) {
+    if (args.contentLength > DOCUMENT_MAX_BYTES) {
+      appError("UPLOAD_DOCUMENT_TOO_LARGE", "Event file must be 25 MB or smaller.");
+    }
+    return;
+  }
   validateDocumentUpload(contentType, args.contentLength, fileName, "Event file");
+}
+
+/**
+ * Mixing-desk files crew bring back from the console: WING `.snap` / `.show`,
+ * X32 / X Air `.scn`, Mixing Station `.msz`. Browsers send no useful MIME type
+ * for these, so they are recognised by extension.
+ */
+export const DESK_FILE_EXTENSIONS = [".snap", ".show", ".scn", ".msz"] as const;
+
+export function isDeskFileName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  return DESK_FILE_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 export function validateVenueDocumentUploadRequest(args: {
