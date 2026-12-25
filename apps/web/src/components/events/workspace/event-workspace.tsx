@@ -185,9 +185,10 @@ function WorkspaceRainWarning() {
 }
 
 function WorkspaceBody() {
-  const { eventData, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
+  const { eventData, baseline, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
 
-  if (eventData === undefined) {
+  // The form fills in just after the event arrives; until then its fields would read as empty ("No venue").
+  if (eventData === undefined || (eventData && !baseline)) {
     return (
       <div className="space-y-4" aria-busy="true">
         <Skeleton className="h-6 w-24" />
