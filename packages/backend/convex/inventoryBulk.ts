@@ -275,9 +275,24 @@ export const restorePlacement = mutation({
         } else plan.push({ entry, item });
       }
 
+      // A container goes back before what it holds, so its location cascade can't undo a unit restored first.
+      const planIds = new Set(plan.map(({ entry }) => entry.id));
+      const depthOf = (entry: Placed) => {
+        let depth = 0;
+        let pointer = entry.before.containedInAssetId;
+        const seen = new Set<Id<"inventoryItems">>();
+        while (pointer && planIds.has(pointer) && !seen.has(pointer)) {
+          seen.add(pointer);
+          depth += 1;
+          pointer = plan.find((candidate) => candidate.entry.id === pointer)?.entry.before.containedInAssetId;
+        }
+        return depth;
+      };
+      const ordered = [...plan].sort((a, b) => depthOf(a.entry) - depthOf(b.entry));
+
       const restored: Id<"inventoryItems">[] = [];
       const now = Date.now();
-      for (const { entry, item } of plan) {
+      for (const { entry, item } of ordered) {
         const container = entry.before.containedInAssetId ? await ctx.db.get(entry.before.containedInAssetId) : null;
         const nestable =
           container !== null &&
@@ -285,14 +300,26 @@ export const restorePlacement = mutation({
           !(await isInContainmentChain(ctx, container._id, item._id));
         // A shelf that was deleted since is no longer a place to go back to.
         const shelf = entry.before.storageLocationId ? await ctx.db.get(entry.before.storageLocationId) : null;
-        const storageLocationId = nestable ? (container.storageLocationId ?? shelf?._id) : shelf?._id;
-        await ctx.db.patch(item._id, {
+        const target: Slot = {
           containedInAssetId: nestable ? container._id : undefined,
-          storageLocationId,
-          updatedAt: now,
-        });
-        await cascadeLocationToDescendants(ctx, item._id, storageLocationId);
-        restored.push(item._id);
+          storageLocationId: nestable ? (container.storageLocationId ?? shelf?._id) : shelf?._id,
+        };
+        const fresh = await ctx.db.get(item._id);
+        if (fresh && !sameSlot(slotOf(fresh), target)) {
+          await ctx.db.patch(item._id, { ...target, updatedAt: now });
+          await cascadeLocationToDescendants(ctx, item._id, target.storageLocationId);
+        }
+        // Count it only if something about it really changed, whether by its own patch or its case's.
+        const final = await ctx.db.get(item._id);
+        if (final && !sameSlot(slotOf(final), slotOf(item))) restored.push(item._id);
+        else {
+          skipped.push({
+            id: item._id,
+            reason: entry.before.containedInAssetId
+              ? `${itemLabel(item)} stays with its case.`
+              : `${itemLabel(item)} is already there.`,
+          });
+        }
       }
       return { restored, skipped };
     });

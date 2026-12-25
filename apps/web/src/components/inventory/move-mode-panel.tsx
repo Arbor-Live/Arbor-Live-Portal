@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { ArrowUUpLeftIcon, XIcon } from "@phosphor-icons/react";
 import { api, type Id } from "@/lib/convex-api";
@@ -35,6 +35,8 @@ export function MoveModePanel({
   const [entries, setEntries] = useState<MovedEntry[]>([]);
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [nextKey, setNextKey] = useState(1);
+  const [undoing, setUndoing] = useState<Set<number>>(() => new Set());
+  const undoingRef = useRef<Set<number>>(new Set());
   const location = locations.find((option) => option.value === locationId);
   const live = entries.filter((entry) => entry.state === "live");
 
@@ -71,6 +73,10 @@ export function MoveModePanel({
   }
 
   async function undo(entry: MovedEntry) {
+    // A double tap must not send a second undo: it would find the unit already back and call it "moved since".
+    if (undoingRef.current.has(entry.key)) return;
+    undoingRef.current.add(entry.key);
+    setUndoing(new Set(undoingRef.current));
     try {
       const result = await restorePlacement({ entries: [entry.placed] });
       const reason = result.skipped[0]?.reason;
@@ -80,6 +86,9 @@ export function MoveModePanel({
       setMessage(reason ? { tone: "info", text: reason } : null);
     } catch (error) {
       setMessage({ tone: "error", text: getConvexErrorMessage(error, "Could not undo it.") });
+    } finally {
+      undoingRef.current.delete(entry.key);
+      setUndoing(new Set(undoingRef.current));
     }
   }
 
@@ -125,7 +134,7 @@ export function MoveModePanel({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={live.length === 0}
+              disabled={live.length === 0 || undoing.has(live[0]!.key)}
               onClick={() => void undo(live[0]!)}
             >
               <ArrowUUpLeftIcon />
@@ -148,9 +157,15 @@ export function MoveModePanel({
                 {entry.state === "undone" ? (
                   <span className="text-xs text-muted-foreground">Put back</span>
                 ) : entry.state === "kept" ? (
-                  <span className="text-xs text-muted-foreground">Moved since, left as is</span>
+                  <span className="text-xs text-muted-foreground">Left as is</span>
                 ) : (
-                  <Button type="button" variant="ghost" size="sm" onClick={() => void undo(entry)}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={undoing.has(entry.key)}
+                    onClick={() => void undo(entry)}
+                  >
                     Undo
                   </Button>
                 )}

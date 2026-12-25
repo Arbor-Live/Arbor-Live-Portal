@@ -31,6 +31,7 @@ export function useDebouncedAutosave<V>({
   });
 
   const run = useCallback(async (): Promise<void> => {
+    // Waiting on a save that fails rethrows its failure here, so the caller doesn't retry it at once.
     while (inFlightRef.current) await inFlightRef.current;
     const snapshot = Object.entries(draftRef.current);
     if (snapshot.length === 0) return;
@@ -50,10 +51,11 @@ export function useDebouncedAutosave<V>({
         throw error;
       }
     })();
+    inFlightRef.current = attempt;
     const settled = () => {
-      inFlightRef.current = null;
+      if (inFlightRef.current === attempt) inFlightRef.current = null;
     };
-    inFlightRef.current = attempt.then(settled, settled);
+    attempt.then(settled, settled);
     await attempt;
   }, []);
 
@@ -90,13 +92,15 @@ export function useDebouncedAutosave<V>({
     }
   }, []);
 
-  /** Save what is waiting now. Rejects if the save fails. */
+  /** Save until nothing is waiting, so a value typed during a save still goes out. Rejects with the failure of a save it waited on. */
   const flush = useCallback(async () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    await run();
+    do {
+      await run();
+    } while (Object.keys(draftRef.current).length > 0 || inFlightRef.current);
   }, [run]);
 
   useEffect(

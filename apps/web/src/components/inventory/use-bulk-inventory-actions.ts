@@ -4,10 +4,8 @@ import { useCallback, useState } from "react";
 import { useMutation } from "convex/react";
 import { api, type Id } from "@/lib/convex-api";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { chunk, chunkKeepingCasesTogether } from "@/lib/bulk-chunks";
 import { notify } from "@/lib/notify";
-
-/** The backend moves at most this many units per call. */
-const CALL_SIZE = 100;
 
 type Slot = { storageLocationId?: Id<"storageLocations">; containedInAssetId?: Id<"inventoryItems"> };
 
@@ -16,50 +14,6 @@ export type PlacedEntry = { id: Id<"inventoryItems">; before: Slot; after: Slot 
 
 type Skipped = { id: Id<"inventoryItems">; reason: string };
 type MoveResult = { moved: PlacedEntry[]; skipped: Skipped[] };
-
-function chunk<T>(rows: T[]): T[][] {
-  const out: T[][] = [];
-  for (let index = 0; index < rows.length; index += CALL_SIZE) out.push(rows.slice(index, index + CALL_SIZE));
-  return out;
-}
-
-/**
- * Split a selection into calls without parting a selected case from its
- * selected contents, since the server keeps contents in a case only when both
- * travel in the same call.
- */
-export function chunkKeepingCasesTogether(
-  ids: Id<"inventoryItems">[],
-  parentOf: (id: Id<"inventoryItems">) => Id<"inventoryItems"> | undefined,
-): Id<"inventoryItems">[][] {
-  const selected = new Set(ids);
-  const rootOf = (id: Id<"inventoryItems">) => {
-    let root = id;
-    for (let hops = 0; hops < 50; hops += 1) {
-      const parent = parentOf(root);
-      if (!parent || !selected.has(parent)) break;
-      root = parent;
-    }
-    return root;
-  };
-  const groups = new Map<Id<"inventoryItems">, Id<"inventoryItems">[]>();
-  for (const id of ids) {
-    const root = rootOf(id);
-    groups.set(root, [...(groups.get(root) ?? []), id]);
-  }
-  const calls: Id<"inventoryItems">[][] = [];
-  let current: Id<"inventoryItems">[] = [];
-  for (const group of groups.values()) {
-    if (current.length && current.length + group.length > CALL_SIZE) {
-      calls.push(current);
-      current = [];
-    }
-    current.push(...group);
-    while (current.length > CALL_SIZE) calls.push(current.splice(0, CALL_SIZE));
-  }
-  if (current.length) calls.push(current);
-  return calls;
-}
 
 function plural(count: number, noun: string) {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
@@ -74,13 +28,14 @@ export function useBulkInventoryActions(
   const setManyInRepair = useMutation(api.inventoryLifecycle.setManyInRepair);
   const [pending, setPending] = useState(false);
 
+  /** Undo a move one call at a time, in the groups the move used, so a case and its contents go back together. */
   const undoPlacement = useCallback(
-    async (entries: PlacedEntry[]) => {
+    async (groups: PlacedEntry[][]) => {
       let restored = 0;
       const left: Skipped[] = [];
       try {
-        for (const part of chunk(entries)) {
-          const result = await restorePlacement({ entries: part });
+        for (const group of groups) {
+          const result = await restorePlacement({ entries: group });
           restored += result.restored.length;
           left.push(...result.skipped);
         }
@@ -102,26 +57,29 @@ export function useBulkInventoryActions(
       destination: string,
     ): Promise<boolean> => {
       setPending(true);
-      const moved: PlacedEntry[] = [];
+      const groups: PlacedEntry[][] = [];
       const skipped: MoveResult["skipped"] = [];
+      const movedCount = () => groups.reduce((sum, group) => sum + group.length, 0);
       try {
         for (const part of chunkKeepingCasesTogether(ids, parentOf)) {
           const result = await run(part);
-          moved.push(...result.moved);
+          if (result.moved.length) groups.push(result.moved);
           skipped.push(...result.skipped);
         }
       } catch (error) {
         notify.error(getConvexErrorMessage(error, "Could not move the items."));
-        if (moved.length) notify.undoable(`Moved ${plural(moved.length, "item")} before it stopped.`, () => undoPlacement(moved));
+        if (groups.length) {
+          notify.undoable(`Moved ${plural(movedCount(), "item")} before it stopped.`, () => undoPlacement(groups));
+        }
         return false;
       } finally {
         setPending(false);
       }
-      if (moved.length) notify.undoable(`Moved ${plural(moved.length, "item")} ${destination}.`, () => undoPlacement(moved));
+      if (groups.length) notify.undoable(`Moved ${plural(movedCount(), "item")} ${destination}.`, () => undoPlacement(groups));
       if (skipped.length) {
         notify.warning(`${plural(skipped.length, "item")} skipped: ${skipped[0]!.reason}`);
       }
-      return moved.length > 0;
+      return groups.length > 0;
     },
     [parentOf, undoPlacement],
   );
