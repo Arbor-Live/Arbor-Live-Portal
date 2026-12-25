@@ -336,6 +336,33 @@ describe("pickOutUnit", () => {
     expect(pickOutUnit([packed({ returnStatus: "manual" })])).toBeNull();
   });
 
+  test("a missing or damaged return counts as processed, so the unit isn't out", () => {
+    expect(pickOutUnit([packed({ returnStatus: "missing" })])).toBeNull();
+    expect(pickOutUnit([packed({ returnStatus: "damaged" })])).toBeNull();
+    expect(pickOutUnit([packed({ returnStatus: "no_tag" })])).toBeNull();
+  });
+
+  test("two rentals both still out: the one that completed last is the one it's on", () => {
+    const older = packed({ _id: "a" as Id<"eventRentalUnits"> }, { status: "completed", completedAt: 100 });
+    const newer = packed({ _id: "b" as Id<"eventRentalUnits"> }, { status: "completed", completedAt: 200 });
+    expect(pickOutUnit([older, newer])?.unit._id).toBe("b");
+    expect(pickOutUnit([newer, older])?.unit._id).toBe("b");
+  });
+
+  test("a late return on the earlier rental doesn't hide the later one still out", () => {
+    const earlierReturnedLate = packed(
+      { _id: "a" as Id<"eventRentalUnits">, returnStatus: "scanned", updatedAt: 9_999 },
+      { status: "completed", completedAt: 100 },
+    );
+    const laterStillOut = packed({ _id: "b" as Id<"eventRentalUnits">, updatedAt: 1 }, { status: "completed", completedAt: 200 });
+    expect(pickOutUnit([laterStillOut, earlierReturnedLate])?.unit._id).toBe("b");
+  });
+
+  test("a delivery without a completion time is dated by when it started, not by row edits", () => {
+    const noCompletedAt = packed({ updatedAt: 9_999 }, { status: "completed", completedAt: undefined, startedAt: 50 });
+    expect(pickOutUnit([noCompletedAt])?.since).toBe(50);
+  });
+
   test("gear still being packed, or never packed, is not out", () => {
     expect(pickOutUnit([packed({}, { status: "in_progress" })])).toBeNull();
     expect(pickOutUnit([packed({}, null)])).toBeNull();
@@ -658,6 +685,25 @@ describe("out on a rental: one rule for the list, the panel and the QR bar", () 
 
     const { panel } = await answers(t, staff, lastId);
     expect(panel?.outOnRental).toMatchObject({ eventTitle: "Late rental" });
+  });
+
+  test("artists get no out state from the panel or the Out filter", async () => {
+    const t = makeTest();
+    const staff = await arborStaff(t);
+    const band = await bandMember(t);
+    const typeId = await seedType(t, "Mic");
+    const [mic] = await seedUnits(t, typeId, 1);
+    await addRow(t, mic!, await rental(t, "Gala rental"));
+    expect((await asUser(t, staff).query(api.inventoryItems.get, { id: mic! }))?.outOnRental).not.toBeNull();
+
+    const detail = await asUser(t, band).query(api.inventoryItems.get, { id: mic! });
+    expect(detail?.outOnRental).toBeNull();
+    expect(detail?.outInCase).toBeNull();
+    const out = await asUser(t, band).query(api.inventoryItems.list, {
+      paginationOpts: { numItems: 50, cursor: null },
+      out: { operator: "is", values: ["out"] },
+    });
+    expect(out.page).toEqual([]);
   });
 
   async function seedManyOut(t: Test, count: number) {

@@ -961,9 +961,9 @@ export const resolveByScan = query({
 });
 
 /**
- * Every unit out on a rental right now, and the units riding in a case that
- * is, for the items list rows. One lookup however many rows are loaded.
- * `truncated` when the oldest gear out may be missing. Staff only; empty for
+ * Every unit out on a rental right now, by its own rental rows, for the items
+ * list rows. One lookup however many rows are loaded. `truncated` when a cap
+ * was hit and some gear that's out may still show as in. Staff only; empty for
  * everyone else.
  */
 export const listOut = query({

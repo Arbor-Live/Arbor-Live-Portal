@@ -30,7 +30,7 @@ const ROWS_PER_UNIT = 50;
  * `inventoryItems.list` with the Out filter adds its scan, then type, location
  * and container gets (assuming at most 500 types, 200 locations and 500
  * containers in view): 1 + 500 + 500 + 200 + 500 = 1701 calls and 2000
- * documents plus those gets. Together about 3100 calls (limit 4096) and 7500
+ * documents plus those gets. Together about 3100 calls (limit 4096) and 8100
  * documents (limit 16384).
  */
 export const OUT_CAP = 300;
@@ -57,7 +57,7 @@ export function pickOutUnit(rows: PackedUnit[]): { unit: Doc<"eventRentalUnits">
   for (const { unit, fulfillment } of rows) {
     if (unit.outboundStatus !== "scanned" || !unit.inventoryItemId) continue;
     if (fulfillment?.status !== "completed") continue;
-    const entry = { unit, since: fulfillment.completedAt ?? unit.updatedAt };
+    const entry = { unit, since: fulfillment.completedAt ?? fulfillment.startedAt };
     delivered.push(entry);
     if (!returnProcessed(unit) && (!candidate || entry.since > candidate.since)) candidate = entry;
   }
@@ -66,17 +66,19 @@ export function pickOutUnit(rows: PackedUnit[]): { unit: Doc<"eventRentalUnits">
   return delivered.some((row) => row.since > since && returnProcessed(row.unit)) ? null : candidate;
 }
 
-/** Fulfillments and events each read once, however many units share them; deliveries stop at the cap. */
+const SKIPPED = "skipped" as const;
+
+/** Fulfillments and events each read once, however many units share them; deliveries stop at the cap (then `SKIPPED`). */
 function sharedLookups(ctx: QueryCtx, maxDeliveries = Infinity) {
   const fulfillments = new Map<string, Promise<Doc<"eventRentalFulfillments"> | null>>();
   const events = new Map<string, Promise<Doc<"events"> | null>>();
   const lookups = {
     capped: false,
-    fulfillment(id: Id<"eventRentalFulfillments">) {
+    fulfillment(id: Id<"eventRentalFulfillments">): Promise<Doc<"eventRentalFulfillments"> | null | typeof SKIPPED> {
       if (!fulfillments.has(id)) {
         if (fulfillments.size >= maxDeliveries) {
           lookups.capped = true;
-          return Promise.resolve(null);
+          return Promise.resolve(SKIPPED);
         }
         fulfillments.set(id, ctx.db.get(id));
       }
@@ -106,7 +108,11 @@ async function resolveFromRows(
   // Rows already in hand count even when staged rows pushed them out of the recent few.
   const units = [...recent, ...known.filter((row) => !recent.some((other) => other._id === row._id))];
   const fulfillments = await Promise.all(units.map((unit) => lookups.fulfillment(unit.fulfillmentId)));
-  const out = pickOutUnit(units.map((unit, index) => ({ unit, fulfillment: fulfillments[index] ?? null })));
+  // A delivery the cap skipped may hold this unit's return, so don't call it out.
+  if (fulfillments.includes(SKIPPED)) return { rental: null, units };
+  const out = pickOutUnit(
+    units.map((unit, index) => ({ unit, fulfillment: fulfillments[index] as Doc<"eventRentalFulfillments"> | null })),
+  );
   const event = out ? await lookups.event(out.unit.eventId) : null;
   return { rental: out && event ? { eventId: event._id, eventTitle: event.title, since: out.since } : null, units };
 }
