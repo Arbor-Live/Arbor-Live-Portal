@@ -78,7 +78,7 @@ const CONVERSATION_THREAD_LIMIT = 8;
 export async function conversationThreads(ctx: QueryCtx, thread: Doc<"emailThreads">) {
   const found = new Map<Id<"emailThreads">, Doc<"emailThreads">>([[thread._id, thread]]);
   let current = thread;
-  for (let hop = 0; hop < MERGE_HOPS && current.mergingIntoId; hop++) {
+  while (found.size < CONVERSATION_THREAD_LIMIT && current.mergingIntoId) {
     const next = await ctx.db.get(current.mergingIntoId);
     if (!next || found.has(next._id)) break;
     found.set(next._id, next);
@@ -90,8 +90,9 @@ export async function conversationThreads(ctx: QueryCtx, thread: Doc<"emailThrea
     const sources = await ctx.db
       .query("emailThreads")
       .withIndex("by_mergingIntoId", (q) => q.eq("mergingIntoId", into._id))
-      .take(CONVERSATION_THREAD_LIMIT - found.size);
+      .take(CONVERSATION_THREAD_LIMIT);
     for (const source of sources) {
+      if (found.size >= CONVERSATION_THREAD_LIMIT) break;
       if (found.has(source._id)) continue;
       found.set(source._id, source);
       queue.push(source);

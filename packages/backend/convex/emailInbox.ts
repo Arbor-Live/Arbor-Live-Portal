@@ -592,8 +592,8 @@ async function detachFromThread(ctx: MutationCtx, message: Doc<"emailMessages">)
   });
 }
 
-/** Copies of one email's attachments looked at when it moves; far more than an email carries. */
-const COPIED_FILE_LIMIT = 50;
+/** Copies of one email's attachments looked at when it moves: one per attachment per event, so far fewer. */
+const COPIED_FILE_LIMIT = 1000;
 
 /**
  * Events that still have a file copied from this email. Moving the email leaves

@@ -1,12 +1,13 @@
 import type { EmailId } from "@convex-dev/resend";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalAction,
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { resendClient } from "./email/resendClient";
 import { buildThreadReferences } from "./lib/bookingEmail";
@@ -25,8 +26,33 @@ export const MESSAGE_ID_RETRY_DELAYS_MS = [10_000, 60_000, 5 * 60_000, 10 * 60_0
 
 /** Rows read from each end of the thread; enough to find ids when some messages have none yet. */
 const HEADER_SCAN_LIMIT = 30;
-/** Roughly how much email that read may load (as JSON), shared by the threads of a merge. */
-const HEADER_READ_BYTES = 6_000_000;
+/**
+ * Roughly how much email that read may load from each end (as JSON), shared by
+ * the threads of a merge. Every thread gives at least one email per end, so the
+ * total can pass this by that much and still stay under Convex's 16 MiB.
+ */
+const HEADER_READ_BYTES = 3_000_000;
+
+/** One end of a thread, up to `HEADER_SCAN_LIMIT` emails or `maxBytes`, or until `done`. */
+async function readThreadEnd(
+  ctx: QueryCtx,
+  threadId: Id<"emailThreads">,
+  order: "asc" | "desc",
+  maxBytes: number,
+  done: (message: Doc<"emailMessages">) => boolean = () => false,
+) {
+  const read: Doc<"emailMessages">[] = [];
+  let bytes = 0;
+  for await (const message of ctx.db
+    .query("emailMessages")
+    .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", threadId))
+    .order(order)) {
+    read.push(message);
+    bytes += docBytes(message);
+    if (done(message) || read.length >= HEADER_SCAN_LIMIT || bytes >= maxBytes) break;
+  }
+  return read;
+}
 
 /**
  * The `In-Reply-To` / `References` ids for the next message on a thread: the
@@ -53,27 +79,11 @@ export const getThreadHeaders = internalQuery({
     const threadIds = thread ? (await conversationThreads(ctx, thread)).map((row) => row._id) : [threadId];
     const oldest: Doc<"emailMessages">[] = [];
     const newest: Doc<"emailMessages">[] = [];
+    const maxBytes = HEADER_READ_BYTES / threadIds.length;
     for (const id of threadIds) {
       // The root is the first email with an id: usually the first one read.
-      let read = 0;
-      for await (const message of ctx.db
-        .query("emailMessages")
-        .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", id))) {
-        oldest.push(message);
-        read += 1;
-        if (message.messageId || read >= HEADER_SCAN_LIMIT) break;
-      }
-      let recent = 0;
-      let bytes = 0;
-      for await (const message of ctx.db
-        .query("emailMessages")
-        .withIndex("by_threadId_and_receivedAt", (q) => q.eq("threadId", id))
-        .order("desc")) {
-        newest.push(message);
-        recent += 1;
-        bytes += docBytes(message);
-        if (recent >= HEADER_SCAN_LIMIT || bytes >= HEADER_READ_BYTES / threadIds.length) break;
-      }
+      oldest.push(...(await readThreadEnd(ctx, id, "asc", maxBytes, (message) => Boolean(message.messageId))));
+      newest.push(...(await readThreadEnd(ctx, id, "desc", maxBytes)));
     }
     const byTime = (a: Doc<"emailMessages">, b: Doc<"emailMessages">) => a.receivedAt - b.receivedAt;
     oldest.sort(byTime);

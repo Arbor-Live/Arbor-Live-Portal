@@ -149,7 +149,7 @@ from there (see [Staff replies](#staff-replies)).
   this way (`matchedBy: "sender"`,
   [`lib/emailSenderMatch.ts`](../packages/backend/convex/lib/emailSenderMatch.ts)).
   The message shows **Matched by sender**, **Right booking** (`confirmBooking`,
-  which makes it `manual`) and a **Wrong booking?** control that
+  which makes it `manual`, as making a change request from it does) and a **Wrong booking?** control that
   moves it (`emailInbox.fileEmail`) or sends it back to Unmatched
   (`unfileEmail`). Only mail matched by sender or filed by staff can be moved;
   the server refuses the rest, since the client sent it to that booking. Files

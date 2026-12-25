@@ -528,6 +528,8 @@ export const makeChangeRequest = mutation({
     await ctx.db.patch(message._id, {
       changeRequestedAt: Date.now(),
       changeRequestedByUserId: getUserId(user),
+      // Acting on it for this quote says the sender match was right (`emailInbox.confirmBooking`).
+      ...(message.matchedBy === "sender" ? { matchedBy: "manual" as const } : {}),
     });
     return null;
   },

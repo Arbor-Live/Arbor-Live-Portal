@@ -291,8 +291,43 @@ describe("getThreadHeaders", () => {
     const headers = await t.query(internal.emailOutbound.getThreadHeaders, { threadId });
     expect(headers.inReplyTo).toBe("m30@x.test");
     expect(headers.references[0]).toBe("m1@x.test");
-    // The root, then the newest seven (6 MB of 900 kB emails).
-    expect(headers.references).toHaveLength(8);
+    // The root, then the newest four (3 MB of 900 kB emails).
+    expect(headers.references).toHaveLength(5);
+  });
+
+  it("stops at the same size limit looking for the first id among long emails", async () => {
+    const t = makeTest();
+    const { threadId } = await seedThread(t);
+    for (let n = 1; n <= 20; n += 1) await insertMessage(t, threadId, n, n % 10 === 0 ? `m${n}@x.test` : undefined);
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("emailMessages").collect()) {
+        await ctx.db.patch(row._id, { fullText: "x".repeat(900_000) });
+      }
+    });
+    // Reaching m10 from the oldest end would load 9 MB, so neither end reads it.
+    expect(await t.query(internal.emailOutbound.getThreadHeaders, { threadId })).toEqual({
+      inReplyTo: "m20@x.test",
+      references: ["m20@x.test"],
+    });
+  });
+
+  it("finds the newest email on any of seven threads emptying into one", async () => {
+    const t = makeTest();
+    const { threadId: into } = await seedThread(t);
+    await insertMessage(t, into, 1, "m1@x.test");
+    const sources: Id<"emailThreads">[] = [];
+    for (let n = 2; n <= 8; n += 1) {
+      const source = await t.run((ctx) =>
+        ctx.db.insert("emailThreads", { lastMessageAt: 0, messageCount: 1, createdAt: 0, mergingIntoId: into }),
+      );
+      await insertMessage(t, source, n, `m${n}@x.test`);
+      sources.push(source);
+    }
+    for (const threadId of [into, sources[0]!, sources[6]!]) {
+      const headers = await t.query(internal.emailOutbound.getThreadHeaders, { threadId });
+      expect(headers.inReplyTo).toBe("m8@x.test");
+      expect(headers.references).toHaveLength(8);
+    }
   });
 
   it("is empty for a thread with no messages", async () => {
