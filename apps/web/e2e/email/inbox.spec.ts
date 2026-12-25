@@ -126,7 +126,10 @@ test.describe("email inbox", () => {
     const envelope = dialog.getByTestId("email-preview-envelope");
     await expect(envelope).toContainText("maya.rivera@stanford.edu", { timeout: 45_000 });
     await expect(envelope).toContainText("tara@stanford.edu");
-    await expect(dialog.frameLocator("iframe").getByText("Load-in at 2pm is confirmed.")).toBeVisible();
+    // Exact: the hidden inbox-preview line starts with the same words.
+    await expect(
+      dialog.frameLocator("iframe").getByText("Load-in at 2pm is confirmed.", { exact: true }),
+    ).toBeVisible();
   });
 
   test("offers the sender's bookings for unmatched mail, and moves a misfiled email", async ({ page }) => {
