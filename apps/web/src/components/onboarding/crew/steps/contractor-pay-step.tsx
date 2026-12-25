@@ -16,7 +16,7 @@ export function ContractorPayStep({
       <p className="text-sm text-foreground/70">
         You&apos;re set up on external payroll. Email a completed W9 to{" "}
         <a
-          className="font-medium text-primary underline-offset-4 hover:underline"
+          className="font-medium text-link underline-offset-4 hover:underline"
           href={`mailto:${CONTRACTOR_PAY_INFO.w9Email}`}
         >
           {CONTRACTOR_PAY_INFO.w9Email}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { api, type Id } from "@/lib/convex-api";
 import { FormSaveBar } from "@/components/forms";
 import { Form } from "@/components/ui/form";
@@ -11,7 +11,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/inventory/searchable-select";
-import { useConvexForm } from "@/hooks/use-convex-form";
+import { useConfirmCrewTimes } from "@/components/events/crew-time-changes";
+import { SaveCalledOffError, useConvexForm } from "@/hooks/use-convex-form";
+import { applyWithCrewTimes } from "@/lib/crew-time-changes";
 import type { TimelineBlockDraft } from "@/components/events/event-timeline-scheduler";
 import { RunOfShowEditor } from "@/components/events/workspace/run-of-show/run-of-show-editor";
 import type { RunOfShowAct } from "@/lib/run-of-show";
@@ -124,6 +126,8 @@ export function EventSeriesShiftEditor({
     description ??
     `Define open crew slots once for cost estimation. Applying syncs the Run of Show sections and replaces open slots on the selected ${groupDayNoun(kind, true)}; staffed shifts stay on their sections.`;
   const invoiceSettings = useQuery(api.invoiceSettings.get, {});
+  const convex = useConvex();
+  const confirmCrewTimes = useConfirmCrewTimes();
   const regenerateShifts = useMutation(api.eventSeries.regenerateFutureShifts);
   const importShifts = useMutation(api.eventSeries.importShiftsFromOccurrence);
   const localShiftCounterRef = useRef(0);
@@ -279,13 +283,23 @@ export function EventSeriesShiftEditor({
       throw new Error(`Pick a ${groupDayNoun(kind)} to apply from.`);
     }
     const sentOverride = shiftsOverride;
-    const result = await regenerateShifts({
+    const target = {
       id: seriesId,
       scope: values.applyScope,
       fromOccurrenceIndex: parsedFromIndex,
-      shiftTemplates: templates,
-      madeAgainstBlockTemplates: blockTemplates,
+    };
+    const result = await applyWithCrewTimes({
+      preview: () => convex.query(api.eventCrewTimes.forTemplateApply, { ...target, now: Date.now() }),
+      confirm: confirmCrewTimes,
+      apply: (crewTimesShown) =>
+        regenerateShifts({
+          ...target,
+          shiftTemplates: templates,
+          madeAgainstBlockTemplates: blockTemplates,
+          crewTimesShown,
+        }),
     });
+    if (!result) throw new SaveCalledOffError();
     onMessage(
       result.updatedCount === 0
         ? `Saved crew template. ${setupApplyOutcome(kind, result)}`

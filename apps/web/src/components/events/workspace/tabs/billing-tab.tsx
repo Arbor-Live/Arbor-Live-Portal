@@ -27,13 +27,12 @@ import { Switch } from "@/components/ui/switch";
 import { DraftTextInput } from "@/components/forms/draft-text-input";
 import type { SearchableSelectOption } from "@/components/inventory/searchable-select";
 import { CreateQuoteButton } from "@/components/events/create-quote-button";
-import { bookingQuoteStart } from "@/lib/event-linked-invoices";
+import { bookingQuoteStart, linkedInvoicesBilling } from "@/lib/event-linked-invoices";
 import { EventLinkedInvoicesField } from "@/components/events/event-linked-invoices-field";
 import { formatDateTime, formatHours, formatUsd } from "@/lib/format";
 import {
   arborEarnedRevenueUsd,
   eventPassThroughCostUsd,
-  invoicePassThroughUsd,
   netProfitCostUsd,
   netProfitFromInvoiceUsd,
 } from "@/lib/invoice-profit";
@@ -178,18 +177,16 @@ export function BillingTab() {
       ...draft.additionalInvoiceIds.filter((id) => id && id !== draft.invoiceId),
     ];
     if (ids.length === 0) return null;
-    let totalUsd = 0;
-    let passThroughUsd = 0;
+    const linked = [];
     for (const id of ids) {
       const detail = linkedInvoice?._id === id ? linkedInvoice : null;
       const fromList = (invoices ?? []).find((row) => row._id === id);
       const fromEvent = (eventData?.linkedInvoices ?? []).find((row) => row._id === id);
       const source = detail ?? fromList ?? fromEvent;
       if (!source) return null;
-      totalUsd += source.totalUsd;
-      passThroughUsd += invoicePassThroughUsd(source.artistsSubtotalUsd, source.externalRentalsSubtotalUsd);
+      linked.push(source);
     }
-    return { totalUsd, passThroughUsd, count: ids.length };
+    return { ...linkedInvoicesBilling(linked), count: ids.length };
   }, [draft.additionalInvoiceIds, draft.invoiceId, eventData?.linkedInvoices, invoices, linkedInvoice]);
 
   const margin = linkedBilling
@@ -320,7 +317,7 @@ export function BillingTab() {
                   <span className="truncate">{invoicePrimaryHostName || "Set a host on the linked invoice."}</span>
                   <Link
                     href={`/dashboard/ops-center/invoices/${draft.invoiceId}`}
-                    className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+                    className="inline-flex shrink-0 items-center gap-1 text-xs text-link hover:underline"
                   >
                     Edit on invoice
                     <ArrowSquareOutIcon className="size-3" />

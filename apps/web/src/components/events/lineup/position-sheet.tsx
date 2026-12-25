@@ -492,7 +492,7 @@ function PlatformAct({
             <dd className="space-y-0.5">
               {contact.name ? <p>{contact.name}</p> : null}
               {contact.email ? (
-                <a className="text-primary hover:underline" href={`mailto:${contact.email}`}>
+                <a className="text-link hover:underline" href={`mailto:${contact.email}`}>
                   {contact.email}
                 </a>
               ) : null}
@@ -693,7 +693,7 @@ function PerformanceTimes({
       />
       <Link
         href={getEventEditorTabPath(eventId, "schedule")}
-        className="text-xs text-primary underline-offset-4 hover:underline"
+        className="text-xs text-link underline-offset-4 hover:underline"
       >
         See it in the Run of Show
       </Link>

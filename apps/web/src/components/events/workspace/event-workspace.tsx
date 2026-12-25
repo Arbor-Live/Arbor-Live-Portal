@@ -106,7 +106,7 @@ function SeriesEditScopeDialog() {
             <Link
               href={getEventGroupTabPath(seriesMeta._id, "crew")}
               target="_blank"
-              className="inline-flex items-center gap-0.5 text-primary hover:underline"
+              className="inline-flex items-center gap-0.5 text-link hover:underline"
             >
               Crew template
               <ArrowSquareOutIcon className="size-3" aria-hidden />
@@ -185,9 +185,10 @@ function WorkspaceRainWarning() {
 }
 
 function WorkspaceBody() {
-  const { eventData, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
+  const { eventData, baseline, readOnly, activeTab, myShift, myShiftLoading } = useEventWorkspace();
 
-  if (eventData === undefined) {
+  // The form fills in just after the event arrives; until then its fields would read as empty ("No venue").
+  if (eventData === undefined || (eventData && !baseline)) {
     return (
       <div className="space-y-4" aria-busy="true">
         <Skeleton className="h-6 w-24" />

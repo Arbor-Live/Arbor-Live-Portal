@@ -11,11 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api, type Id } from "@/lib/convex-api";
 import { useSessionShell, useSessionViewer } from "@/components/session-shell-provider";
 import { useAppDialog } from "@/components/ui/app-dialog";
+import { useApplyDaySetup, type ApplyDaySetupArgs } from "@/components/events/apply-day-setup-dialog";
+import { CrewTimeChanges, crewTimeWarning } from "@/components/events/crew-time-changes";
 import type { TimelineBlockDraft } from "@/components/events/event-timeline-scheduler";
 import type { UserSelectOption } from "@/components/users/user-select";
 import { assignableCrewSelectOptions } from "@/lib/user-select-description";
@@ -52,6 +54,7 @@ import {
   type SeriesEditScope,
 } from "@/lib/event-series";
 import { getConvexErrorMessage } from "@/lib/convex-error";
+import { applyWithCrewTimes, type ConfirmCrewTimes } from "@/lib/crew-time-changes";
 import { notify } from "@/lib/notify";
 import type { SaveStatus } from "@/hooks/use-convex-form";
 import { useBeforeUnload } from "@/hooks/use-before-unload";
@@ -101,6 +104,7 @@ function getBlockRef(block: TimelineBlockDraft) {
 
 function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTabId) {
   const router = useRouter();
+  const convex = useConvex();
   const { confirm } = useAppDialog();
   const shell = useSessionShell();
   const viewer = useSessionViewer();
@@ -123,7 +127,7 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   const upsertShifts = useMutation(api.eventCrew.upsertShifts);
   const deleteUnassignedShifts = useMutation(api.eventCrew.deleteUnassignedShifts);
   const reattachOccurrence = useMutation(api.eventSeries.reattachOccurrence);
-  const applyDaySetupMutation = useMutation(api.eventSeries.applyDaySetup);
+  const applyDaySetup = useApplyDaySetup();
   const [applySetupOpen, setApplySetupOpen] = useState(false);
 
   const [draft, setDraft] = useState<EventDraft>(EMPTY_EVENT_DRAFT);
@@ -547,14 +551,10 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
    * Apply this day's setup (Run of Show sections, open crew slots, positions,
    * pull list) to the other days of its group, through the group template.
    */
-  async function applySetupToOtherDays(args: {
-    scope: "all" | "future";
-    schedule: boolean;
-    positions: boolean;
-    pullList: boolean;
-  }) {
+  async function applySetupToOtherDays(args: ApplyDaySetupArgs, confirmTimes: ConfirmCrewTimes) {
     try {
-      const result = await applyDaySetupMutation({ eventId, ...args });
+      const result = await applyDaySetup(eventId, args, confirmTimes);
+      if (!result) return false;
       const count = result.updatedCount;
       const kind = eventGroupKind(seriesMeta);
       const applied = `Applied this day's setup to ${count} other ${groupDayNoun(kind, count !== 1)}.`;
@@ -571,18 +571,36 @@ function useEventWorkspaceState(eventId: Id<"events">, activeTab: EventEditorTab
   async function resetToSeries() {
     if (readOnly) return;
     const multiDay = eventGroupKind(seriesMeta) === "multi_day";
-    const shouldReset = await confirm({
-      title: multiDay
-        ? "Reset this day to the booking template?"
-        : "Reset this occurrence to the series template?",
-      description: multiDay
-        ? "This restores the shared details, Run of Show sections, open crew slots and open positions from the booking template, and clears the detached state. Times, assigned crew and booked acts are kept."
-        : "This restores overview fields, times, schedule blocks, and unassigned crew shifts, and clears the detached state. Assigned crew shifts are kept.",
-      confirmLabel: "Reset",
-    });
-    if (!shouldReset) return;
+    const resets = multiDay
+      ? "This restores the shared details, Run of Show sections, open crew slots and open positions from the booking template, and clears the detached state. The day's times, assigned crew and booked acts are kept."
+      : "This restores overview fields, times, schedule blocks, and unassigned crew shifts, and clears the detached state. Assigned crew shifts are kept.";
     try {
-      await reattachOccurrence({ eventId });
+      const reset = await applyWithCrewTimes({
+        alwaysAsk: true,
+        preview: () => convex.query(api.eventCrewTimes.forReset, { eventId }),
+        confirm: (changes, stale) => {
+          const warning = changes.length > 0 || stale ? crewTimeWarning(changes, stale) : null;
+          return confirm({
+            title: multiDay
+              ? "Reset this day to the booking template?"
+              : "Reset this occurrence to the series template?",
+            description: resets,
+            details: warning ? (
+              <>
+                <p>
+                  <span className="font-medium">{warning.statement}</span> {warning.description}
+                </p>
+                <CrewTimeChanges changes={changes} />
+              </>
+            ) : undefined,
+            confirmLabel: "Reset",
+          });
+        },
+        apply: async (crewTimesShown) => ({
+          eventId: await reattachOccurrence({ eventId, crewTimesShown }),
+        }),
+      });
+      if (!reset) return;
       // Re-hydrate local form state from the restored occurrence.
       setHydrationToken((token) => token + 1);
       notify.success(multiDay ? "Day reset to the booking template." : "Occurrence reset to series template.");

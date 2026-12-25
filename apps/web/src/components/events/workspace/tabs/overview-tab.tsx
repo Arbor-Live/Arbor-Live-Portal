@@ -71,7 +71,7 @@ function DetailsCard() {
                 <span className="tabular-nums">
                   {formatDateTimeRange(eventData.event.startAt, eventData.event.endAt)}
                 </span>
-                <Link href={`${HASHING_BASE_PATH}/setup`} className="text-primary hover:underline">
+                <Link href={`${HASHING_BASE_PATH}/setup`} className="text-link hover:underline">
                   Set in Hashing
                 </Link>
               </p>

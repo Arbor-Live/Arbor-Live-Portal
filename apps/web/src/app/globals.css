@@ -161,6 +161,7 @@
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
+  --color-link: var(--link);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
@@ -182,6 +183,8 @@
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.153 0.006 107.1);
   --primary: oklch(0.527 0.154 150.069);
+  /* Link text. Dark mode has its own shade: --primary is a button fill there, too dark to read as text. */
+  --link: var(--primary);
   --primary-foreground: oklch(0.982 0.018 155.826);
   --secondary: oklch(0.967 0.001 286.375);
   --secondary-foreground: oklch(0.21 0.006 285.885);
@@ -230,6 +233,7 @@
   --popover: oklch(0.228 0.013 107.4);
   --popover-foreground: oklch(0.988 0.003 106.5);
   --primary: oklch(0.448 0.119 151.328);
+  --link: oklch(0.74 0.16 151.3);
   --primary-foreground: oklch(0.982 0.018 155.826);
   --secondary: oklch(0.274 0.006 286.033);
   --secondary-foreground: oklch(0.985 0 0);

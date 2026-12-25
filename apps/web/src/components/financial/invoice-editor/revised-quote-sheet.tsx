@@ -53,7 +53,10 @@ export function RevisedQuoteSheet({
   onSend: (message: string, sendAs: SendAsArgs) => Promise<void>;
 }) {
   const { choice, picked, setPicked, sendAs } = useSendAs(manager);
-  const livePreview = useQuery(api.invoices.revisedQuotePreview, open ? { id: invoiceId } : "skip");
+  const livePreview = useQuery(
+    api.invoices.revisedQuotePreview,
+    open ? { id: invoiceId, ...(hasUnsavedEdits ? { savesLinesFirst: true } : {}) } : "skip",
+  );
   // Sending changes what the preview compares against; keep showing what was sent while the sheet closes.
   const [sentPreview, setSentPreview] = useState<typeof livePreview>(undefined);
   const preview = sentPreview ?? livePreview;

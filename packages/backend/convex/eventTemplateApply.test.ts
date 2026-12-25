@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { syncEventCrewCostUsd } from "./lib/crewCost";
+import type { CrewTimeChange } from "./lib/crewTimeChanges";
 import type { EventSeriesBlockTemplate } from "./lib/eventSeriesGeneration";
 import type { ScheduleBlockType } from "./lib/scheduleBlockTypes";
 import {
@@ -56,12 +57,54 @@ async function staffMember(t: Test) {
   return asUser(t, user);
 }
 
+type Staff = Awaited<ReturnType<typeof staffMember>>;
+type TemplateTarget = {
+  id: Id<"eventSeries">;
+  scope: "this" | "future" | "all";
+  fromOccurrenceIndex: number;
+};
+type RunOfShowApply = TemplateTarget & { blockTemplates?: EventSeriesBlockTemplate[] };
+type CrewApply = TemplateTarget & {
+  shiftTemplates?: SlotTemplate[];
+  madeAgainstBlockTemplates?: EventSeriesBlockTemplate[];
+};
+type SlotTemplate = { role: string; blockTemplateIndex: number; offsetMs: number; durationMs: number };
+
+function previewApply(
+  staff: Staff,
+  { id, scope, fromOccurrenceIndex, blockTemplates }: RunOfShowApply,
+) {
+  return staff.query(api.eventCrewTimes.forTemplateApply, {
+    id,
+    scope,
+    fromOccurrenceIndex,
+    blockTemplates,
+    now: Date.now(),
+  });
+}
+
+/**
+ * Apply as the page does: preview, then apply with what the preview showed. The
+ * apply refuses any other crew time change, so every test that goes through
+ * these also proves its preview right.
+ */
+async function applyRunOfShow(staff: Staff, args: RunOfShowApply) {
+  const crewTimesShown = await previewApply(staff, args);
+  return await staff.mutation(api.eventSeries.regenerateFutureBlocks, { ...args, crewTimesShown });
+}
+
+async function applyCrew(staff: Staff, args: CrewApply) {
+  const { id, scope, fromOccurrenceIndex } = args;
+  const crewTimesShown = await previewApply(staff, { id, scope, fromOccurrenceIndex });
+  return await staff.mutation(api.eventSeries.regenerateFutureShifts, { ...args, crewTimesShown });
+}
+
 async function seedGroup(
   t: Test,
   options: {
     kind?: "recurring" | "multi_day";
     blockTemplates?: EventSeriesBlockTemplate[];
-    shiftTemplates?: Array<{ role: string; blockTemplateIndex: number; offsetMs: number; durationMs: number }>;
+    shiftTemplates?: SlotTemplate[];
   } = {},
 ) {
   return await t.run(async (ctx) => {
@@ -255,7 +298,7 @@ test("applying the Run of Show template keeps crew on their sections at the new 
     });
   });
 
-  const result = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const result = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -288,7 +331,7 @@ test("crew whose section the template drops stay on the day, unlinked", async ()
     shifts: [{ on: "Show", userId: "maya" }, { on: "Strike", userId: "kay" }, { on: "Strike" }],
   });
 
-  const result = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const result = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -316,7 +359,7 @@ test("applying the crew template keeps a staffed section at its headcount", asyn
   });
   const setupSlot = { role: "Crew", blockTemplateIndex: 0, offsetMs: -3 * HOUR, durationMs: 3 * HOUR };
 
-  const result = await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  const result = await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -346,7 +389,7 @@ test("a crew template whose slot times are stale still counts the person on the 
     shifts: [{ on: "Setup", userId: "sam" }],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -392,13 +435,13 @@ test("adding a section in front keeps the crew template on its sections", async 
     ],
   });
 
-  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const saved = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
     blockTemplates: [template(LOAD_IN), template(SETUP), template(SHOW)],
   });
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -456,7 +499,7 @@ test("removing a section takes its slots off the crew template and says so", asy
   });
   await seedDay(t, { groupId, index: 0, sections: [SETUP, SHOW, STRIKE], shifts: [] });
 
-  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const saved = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -490,13 +533,13 @@ test("moving a section repairs crew slots numbered before they followed their se
     ],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
     blockTemplates: [template(LOAD_IN), template(SETUP), template({ ...SHOW, from: 1, to: 4 })],
   });
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -521,7 +564,7 @@ test("a slot numbered past the last section survives a Run of Show save", async 
   });
   await seedDay(t, { groupId, index: 0, sections: [SETUP, SHOW], shifts: [] });
 
-  const saved = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const saved = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -545,7 +588,7 @@ test("a crew template drafted against older sections is saved on today's section
   await seedDay(t, { groupId, index: 0, sections: [LOAD_IN, SETUP, SHOW], shifts: [] });
   const lateShowHand = { ...crewSlot(1, SHOW), offsetMs: 0.5 * HOUR, durationMs: 2.5 * HOUR };
 
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -613,7 +656,7 @@ test("a slot lands on its own section when two sections start together", async (
     shifts: [{ on: "FOH", userId: "sam" }],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -642,7 +685,7 @@ test("a crew template saved with stale section numbers adds no slots to a staffe
     ],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -669,7 +712,7 @@ test("a person on their section keeps their slot when another section shares its
     shifts: [{ on: "Load in", userId: "maya" }],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureShifts, {
+  await applyCrew(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -693,7 +736,7 @@ test("a call time moves with the shift when its section moves", async () => {
     shifts: [{ on: "Setup", crewApplicationId: trainee, callAt: -2.5 }],
   });
 
-  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -728,7 +771,7 @@ test("an apply reports assigned crew who were already off a section", async () =
     ],
   });
 
-  const result = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const result = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -792,7 +835,7 @@ test("moving a section re-prices the other event that shared the person's time",
   const otherEventCost = () => t.run(async (ctx) => (await ctx.db.get(otherEventId))?.crewCostUsd);
   expect(await otherEventCost()).toBe(20);
 
-  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -831,10 +874,13 @@ test("applying a day's setup keeps the other days' crew on their sections", asyn
   });
   const endedSections = await sectionsOnDay(t, ended.eventId);
 
-  const result = await staff.mutation(api.eventSeries.applyDaySetup, {
-    eventId: source.eventId,
-    scope: "all",
+  const setup = { eventId: source.eventId, scope: "all" as const };
+  const crewTimesShown = await staff.query(api.eventCrewTimes.forDaySetup, {
+    ...setup,
+    now: Date.now(),
   });
+  expect(crewTimesShown.map((change) => change.name)).toEqual(["sam"]);
+  const result = await staff.mutation(api.eventSeries.applyDaySetup, { ...setup, crewTimesShown });
 
   expect(await crewOnDay(t, target)).toEqual([
     { who: "kay", section: null, from: 3, to: 4, hours: 1 },
@@ -865,7 +911,7 @@ test("a template applied to all days leaves a day that is over alone", async () 
   const endedSections = await sectionsOnDay(t, ended.eventId);
   const blockTemplates = [template(SETUP), template(SHOW), template(STRIKE)];
 
-  const all = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const all = await applyRunOfShow(staff, {
     id: groupId,
     scope: "all",
     fromOccurrenceIndex: 0,
@@ -880,7 +926,7 @@ test("a template applied to all days leaves a day that is over alone", async () 
     "Strike",
   ]);
 
-  const picked = await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+  const picked = await applyRunOfShow(staff, {
     id: groupId,
     scope: "this",
     fromOccurrenceIndex: 0,
@@ -937,4 +983,299 @@ test("deleting unlinked shifts removes empty slots and keeps everyone assigned",
     "nobody",
     "sam",
   ]);
+});
+
+/** Everything an apply could write on one day of a group, as stored. */
+async function storedState(t: Test, groupId: Id<"eventSeries">, eventId: Id<"events">) {
+  return await t.run(async (ctx) => ({
+    group: await ctx.db.get(groupId),
+    event: await ctx.db.get(eventId),
+    sections: await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+      .take(100),
+    shifts: await ctx.db
+      .query("eventCrewShifts")
+      .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+      .take(100),
+  }));
+}
+
+/** The error a refused apply throws, as the page receives it. */
+async function refusalOf(apply: Promise<unknown>) {
+  const error = await apply.then(
+    () => null,
+    (thrown: { data?: { code: string; crewTimeChanges: CrewTimeChange[] } }) => thrown,
+  );
+  expect(error?.data?.code).toBe("CREW_TIMES_NOT_SHOWN");
+  return error!.data!.crewTimeChanges;
+}
+
+const who = (changes: CrewTimeChange[]) => changes.map((change) => change.name).sort();
+
+test("the preview lists exactly the people whose times the apply changes", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const trainee = await seedTrainee(t);
+  const groupId = await seedGroup(t);
+  const days = [];
+  for (const index of [0, 1]) {
+    days.push(
+      await seedDay(t, {
+        groupId,
+        index,
+        sections: [SETUP, SHOW, STRIKE],
+        shifts: [
+          { on: "Setup", userId: "sam", callAt: -2.5 },
+          { on: "Setup", crewApplicationId: trainee },
+          { on: "Setup", userId: "own-times", from: -1, to: 0, timesOverridden: true },
+          { on: "Setup" },
+          { on: "Show", userId: "same-section" },
+          { on: "Strike", userId: "section-removed" },
+          { userId: "off-section", from: -2, to: 0 },
+        ],
+      }),
+    );
+  }
+  const apply = {
+    id: groupId,
+    scope: "all" as const,
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 }), template(SHOW)],
+  };
+  const before = await Promise.all(days.map((day) => storedState(t, groupId, day.eventId)));
+
+  const preview = await previewApply(staff, apply);
+
+  expect(await Promise.all(days.map((day) => storedState(t, groupId, day.eventId)))).toEqual(before);
+  await staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+    ...apply,
+    crewTimesShown: preview,
+  });
+  const after = await Promise.all(days.map((day) => storedState(t, groupId, day.eventId)));
+  const timesOf = (state: (typeof before)[number], shiftId: Id<"eventCrewShifts">) => {
+    const { startsAt, endsAt, callTime } = state.shifts.find((shift) => shift._id === shiftId)!;
+    return { startsAt, endsAt, ...(callTime === undefined ? {} : { callTime }) };
+  };
+  const changed = days.flatMap((_day, index) =>
+    before[index]!.shifts.flatMap((shift) => {
+      const from = timesOf(before[index]!, shift._id);
+      const to = timesOf(after[index]!, shift._id);
+      const isSame = JSON.stringify(from) === JSON.stringify(to);
+      const hasSomeone = shift.userId !== undefined || shift.crewApplicationId !== undefined;
+      return isSame || !hasSomeone ? [] : [{ shiftId: shift._id, name: shift.personName, from, to }];
+    }),
+  );
+  expect(preview.map(({ shiftId, name, from, to }) => ({ shiftId, name, from, to }))).toEqual(changed);
+  expect(who(preview)).toEqual(["Trainee", "Trainee", "sam", "sam"]);
+  const sam = preview.find((change) => change.name === "sam")!;
+  expect(sam).toMatchObject({ section: "Setup", dayStartAt: days[0]!.startAt });
+  expect((sam.to.callTime! - days[0]!.startAt) / HOUR).toBe(-3.5);
+});
+
+test("an apply that would change times nobody was shown writes nothing", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, { blockTemplates: [template(SETUP), template(SHOW)] });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [{ on: "Setup", userId: "sam" }],
+  });
+  const before = await storedState(t, groupId, day.eventId);
+
+  const refused = await refusalOf(
+    staff.mutation(api.eventSeries.regenerateFutureBlocks, {
+      id: groupId,
+      scope: "all",
+      fromOccurrenceIndex: 0,
+      blockTemplates: [template({ ...SETUP, from: -3, to: 0 }), template(SHOW)],
+    }),
+  );
+
+  expect(who(refused)).toEqual(["sam"]);
+  expect(await storedState(t, groupId, day.eventId)).toEqual(before);
+});
+
+test("an apply refuses a preview the schedule has moved on from, then runs with the current one", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [{ on: "Setup", userId: "sam" }, { on: "Setup" }],
+  });
+  const apply = {
+    id: groupId,
+    scope: "all" as const,
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 }), template(SHOW)],
+  };
+  const stale = await previewApply(staff, apply);
+  expect(who(stale)).toEqual(["sam"]);
+  await t.run(async (ctx) => {
+    const shifts = await ctx.db
+      .query("eventCrewShifts")
+      .withIndex("by_eventId", (q) => q.eq("eventId", day.eventId))
+      .take(10);
+    const open = shifts.find((shift) => !shift.userId)!;
+    await ctx.db.patch(open._id, { userId: "maya", personName: "maya" });
+  });
+  const before = await storedState(t, groupId, day.eventId);
+
+  const current = await refusalOf(
+    staff.mutation(api.eventSeries.regenerateFutureBlocks, { ...apply, crewTimesShown: stale }),
+  );
+
+  expect(who(current)).toEqual(["maya", "sam"]);
+  expect(await storedState(t, groupId, day.eventId)).toEqual(before);
+  await staff.mutation(api.eventSeries.regenerateFutureBlocks, { ...apply, crewTimesShown: current });
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "maya", section: "Setup", from: -3, to: 0, hours: 3 },
+    { who: "sam", section: "Setup", from: -3, to: 0, hours: 3 },
+  ]);
+});
+
+test("a person taken off after the preview stops the apply too", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP],
+    shifts: [{ on: "Setup", userId: "sam" }],
+  });
+  const apply = {
+    id: groupId,
+    scope: "all" as const,
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 })],
+  };
+  const stale = await previewApply(staff, apply);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(stale[0]!.shiftId, { userId: undefined, personName: undefined });
+  });
+
+  expect(
+    await refusalOf(
+      staff.mutation(api.eventSeries.regenerateFutureBlocks, { ...apply, crewTimesShown: stale }),
+    ),
+  ).toEqual([]);
+  expect((await crewOnDay(t, day)).map((row) => row.from)).toEqual([-2]);
+});
+
+test("resetting a day to its template shows, then makes, the same crew time changes", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, {
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 }), template(SHOW)],
+  });
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP, SHOW],
+    shifts: [
+      { on: "Setup", userId: "sam" },
+      { on: "Show", userId: "maya" },
+    ],
+  });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(day.eventId, { seriesDetached: true });
+  });
+  const before = await storedState(t, groupId, day.eventId);
+
+  const preview = await staff.query(api.eventCrewTimes.forReset, { eventId: day.eventId });
+
+  expect(who(preview)).toEqual(["sam"]);
+  expect(
+    await refusalOf(
+      staff.mutation(api.eventSeries.reattachOccurrence, { eventId: day.eventId }),
+    ),
+  ).toEqual(preview);
+  expect(await storedState(t, groupId, day.eventId)).toEqual(before);
+
+  await t.run(async (ctx) => ctx.db.patch(groupId, { blockTemplates: [] }));
+  expect(
+    await refusalOf(
+      staff.mutation(api.eventSeries.reattachOccurrence, {
+        eventId: day.eventId,
+        crewTimesShown: preview,
+      }),
+    ),
+  ).toEqual([]);
+  await t.run(async (ctx) =>
+    ctx.db.patch(groupId, { blockTemplates: before.group!.blockTemplates }),
+  );
+
+  await staff.mutation(api.eventSeries.reattachOccurrence, {
+    eventId: day.eventId,
+    crewTimesShown: preview,
+  });
+  expect(await crewOnDay(t, day)).toEqual([
+    { who: "maya", section: "Show", from: 0, to: 3, hours: 3 },
+    { who: "sam", section: "Setup", from: -3, to: 0, hours: 3 },
+  ]);
+});
+
+test("moving someone's shift with a template emails nobody", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const sam = await createUser(t, { name: "Sam Lee" });
+  const groupId = await seedGroup(t);
+  const day = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SETUP],
+    shifts: [{ on: "Setup", userId: sam._id }],
+  });
+
+  await applyRunOfShow(staff, {
+    id: groupId,
+    scope: "all",
+    fromOccurrenceIndex: 0,
+    blockTemplates: [template({ ...SETUP, from: -3, to: 0 })],
+  });
+
+  expect((await crewOnDay(t, day)).map((row) => row.from)).toEqual([-3]);
+  expect(await t.run(async (ctx) => ctx.db.query("emailNotifications").take(10))).toEqual([]);
+});
+
+test("resetting to a series with no crew template prices the day's own crew", async () => {
+  const t = makeTest();
+  const staff = await staffMember(t);
+  const groupId = await seedGroup(t, { blockTemplates: [template(SHOW)] });
+  const staffed = await seedDay(t, {
+    groupId,
+    index: 0,
+    sections: [SHOW],
+    shifts: [{ on: "Show", userId: "sam" }],
+  });
+  const empty = await seedDay(t, { groupId, index: 1, sections: [SHOW], shifts: [] });
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    await ctx.db.insert("userCompensationRates", {
+      userId: "sam",
+      rateMode: "custom",
+      hourlyRateUsd: 20,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.patch(groupId, { occurrenceBudgetCrewCostUsd: 500 });
+    for (const day of [staffed, empty]) {
+      await ctx.db.patch(day.eventId, { seriesDetached: true, crewCostUsd: 60 });
+    }
+  });
+
+  for (const day of [staffed, empty]) {
+    await staff.mutation(api.eventSeries.reattachOccurrence, { eventId: day.eventId });
+  }
+
+  const costs = await t.run(async (ctx) =>
+    Promise.all([staffed, empty].map(async (day) => (await ctx.db.get(day.eventId))?.crewCostUsd)),
+  );
+  expect(costs).toEqual([60, 500]);
 });

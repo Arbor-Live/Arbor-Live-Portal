@@ -303,7 +303,7 @@ function DayCell({ events }: { events: DashboardEvent[] }) {
       {overflow > 0 ? (
         <button
           type="button"
-          className="w-full rounded-md px-1 py-1 text-left text-2xs font-medium text-primary hover:bg-accent/40"
+          className="w-full rounded-md px-1 py-1 text-left text-2xs font-medium text-link hover:bg-accent/40"
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >

@@ -1,7 +1,8 @@
 import { pacificDayIndexFromAnchor } from "@arbor/format";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { syncEventCrewCostUsd } from "./crewCost";
+import { requireCrewTimesShown, type CrewTimeChange } from "./crewTimeChanges";
 import { appError } from "./errors";
 import {
   applyPositionTemplates,
@@ -58,7 +59,9 @@ export function assertValidReferenceIndex(referenceIndex: number) {
  * Empty schedule templates leave blocks alone; empty crew templates clear open
  * non-trainee slots, and empty position templates remove unlocked template
  * positions. Crew application also recalculates the day's crew cost.
- * Returns how many assigned shifts are on no section after a schedule apply.
+ * Returns how many assigned shifts are on no section after a schedule apply,
+ * and whose times it changed: the caller must pass those to
+ * `requireCrewTimesShown`.
  * Throws when position application exceeds 100 existing positions or 200 acts.
  */
 export async function applyGroupTemplatesToDay(
@@ -71,8 +74,9 @@ export async function applyGroupTemplatesToDay(
   const { now } = options;
   const blockTemplates = group.blockTemplates ?? undefined;
   let unplacedCrewCount = 0;
+  let crewTimeChanges: CrewTimeChange[] = [];
   if (parts.schedule && blockTemplates && blockTemplates.length > 0) {
-    ({ unplacedCrewCount } = await replaceScheduleBlocksFromTemplates(
+    ({ unplacedCrewCount, crewTimeChanges } = await replaceScheduleBlocksFromTemplates(
       ctx,
       day._id,
       day.startAt,
@@ -97,20 +101,27 @@ export async function applyGroupTemplatesToDay(
   if (parts.positions) {
     await applyPositionTemplates(ctx, day._id, day.startAt, group.positionTemplates ?? [], now);
   }
-  return { unplacedCrewCount };
+  return { unplacedCrewCount, crewTimeChanges };
 }
 
 /**
  * Apply selected templates to days chosen by `selectDaysForSetupApply`, from at
  * most 200 group members. Returns the number of days selected, even if no parts
  * changed, and how many assigned shifts are on no section afterwards.
- * Throws for an invalid reference index or a template application failure;
+ * Throws for an invalid reference index, a template application failure, or
+ * crew whose times would change without staff having seen it (`crewTimesShown`);
  * `now` is Unix milliseconds for scope selection and write timestamps.
  */
 export async function applyGroupTemplates(
   ctx: MutationCtx,
   group: Doc<"eventSeries">,
-  args: { scope: GroupApplyScope; referenceIndex: number; parts: GroupTemplateParts; now: number },
+  args: {
+    scope: GroupApplyScope;
+    referenceIndex: number;
+    parts: GroupTemplateParts;
+    crewTimesShown?: CrewTimeChange[];
+    now: number;
+  },
 ) {
   assertValidReferenceIndex(args.referenceIndex);
   const days = selectDaysForSetupApply(
@@ -123,14 +134,33 @@ export async function applyGroupTemplates(
     ? await resolveDefaultCrewHourlyRateUsd(ctx)
     : undefined;
   let unplacedCrewCount = 0;
+  const crewTimeChanges: CrewTimeChange[] = [];
   for (const day of days) {
     const applied = await applyGroupTemplatesToDay(ctx, group, day, args.parts, {
       now: args.now,
       defaultHourlyRateUsd,
     });
     unplacedCrewCount += applied.unplacedCrewCount;
+    crewTimeChanges.push(...applied.crewTimeChanges);
   }
+  await requireCrewTimesShown(ctx, crewTimeChanges, args.crewTimesShown);
   return { updatedCount: days.length, unplacedCrewCount };
+}
+
+/** The days one day's setup is applied to: the scope's, without the day itself. */
+export async function listDaySetupTargets(
+  ctx: QueryCtx | MutationCtx,
+  groupId: Id<"eventSeries">,
+  sourceDay: Pick<Doc<"events">, "_id" | "occurrenceIndex">,
+  scope: GroupApplyScope,
+  now: number,
+) {
+  return selectDaysForSetupApply(
+    await listGroupDays(ctx, groupId),
+    scope,
+    sourceDay.occurrenceIndex ?? 0,
+    now,
+  ).filter((day) => day._id !== sourceDay._id);
 }
 
 export type CapturedDayTemplates = {
@@ -157,6 +187,22 @@ function withinCap<T>(rows: T[], what: string, max: number = MAX_DAY_ROWS): T[] 
   return rows;
 }
 
+/** A day's Run of Show sections and the templates they make. */
+export async function captureDaySections(
+  ctx: QueryCtx | MutationCtx,
+  day: Pick<Doc<"events">, "_id" | "startAt">,
+) {
+  // An act's soundcheck/set blocks belong to one day's lineup, not the group.
+  const blocks = withinCap(
+    await ctx.db
+      .query("eventScheduleBlocks")
+      .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", day._id))
+      .take(MAX_DAY_ROWS + 1),
+    "Run of Show blocks",
+  ).filter((block) => !isActBlock(block));
+  return { blocks, blockTemplates: blocksToTemplates(blocks, day.startAt) };
+}
+
 /**
  * Capture selected setup as templates with millisecond offsets from day start.
  * Schedule or crew capture includes non-act blocks; crew capture also includes
@@ -175,15 +221,7 @@ export async function captureDayTemplates(
 ): Promise<CapturedDayTemplates> {
   const captured: CapturedDayTemplates = {};
   if (parts.schedule || parts.crew) {
-    // An act's soundcheck/set blocks belong to one day's lineup, not the group.
-    const blocks = withinCap(
-      await ctx.db
-        .query("eventScheduleBlocks")
-        .withIndex("by_eventId_and_startsAt", (q) => q.eq("eventId", day._id))
-        .take(MAX_DAY_ROWS + 1),
-      "Run of Show blocks",
-    ).filter((block) => !isActBlock(block));
-    const blockTemplates = blocksToTemplates(blocks, day.startAt);
+    const { blocks, blockTemplates } = await captureDaySections(ctx, day);
     captured.blockTemplates = blockTemplates;
     if (parts.crew) {
       const shifts = withinCap(
